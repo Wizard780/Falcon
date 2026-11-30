@@ -6,6 +6,7 @@
  */
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { schema } from '../schema';
+import { repairNode } from '../repair';
 
 export type QuickCard = {
   id: string;
@@ -26,28 +27,40 @@ const EVENT = 'falcon-qc';
 /** Sent with the reason when the cards couldn't be written (storage full or off), for the app to say so. */
 export const QC_ERROR_EVENT = 'falcon-qc-error';
 
-/** The card's paragraphs, or null when its JSON doesn't fit Falcon's schema. */
+/** The card's paragraphs, repaired the way a live session's are (repair.ts), or null when nothing usable is in it. */
+function parse(content: unknown): Fragment | null {
+  if (!Array.isArray(content) || !content.length) return null;
+  const nodes: PMNode[] = [];
+  for (const j of content) {
+    let n: PMNode | null;
+    try { n = schema.nodeFromJSON(j); } catch { continue; } // unknown types, bad marks, nesting too deep: that block is left out
+    if (n.isInline) n = n.isText ? schema.nodes.paragraph.create(null, n) : null;
+    else n = repairNode(n, true);
+    if (n) nodes.push(n);
+  }
+  if (!nodes.length) return null;
+  try { const f = Fragment.from(nodes); schema.node('doc', null, f).check(); return f; } catch { return null; }
+}
+const parsed = new WeakMap<object, Fragment | null>();
+/** The card's paragraphs, parsed once per card object (the ghost asks on every keystroke). */
 export function cardContent(c: { content: unknown }): Fragment | null {
-  if (!Array.isArray(c.content) || !c.content.length) return null;
-  try {
-    const nodes = c.content.map((j) => schema.nodeFromJSON(j));
-    if (nodes.some((n) => !n.isBlock)) return null;
-    const f = Fragment.from(nodes);
-    schema.node('doc', null, f).check();
-    return f;
-  } catch { return null; }
+  if (parsed.has(c)) return parsed.get(c)!;
+  const f = parse(c.content);
+  parsed.set(c, f);
+  return f;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 /** A stored or imported card made safe: right types, a key without whitespace, content that parses. Null when it can't be. */
 export function cleanCard(v: unknown): QuickCard | null {
   const o = v as Partial<QuickCard> | null;
-  if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !cardContent(o as QuickCard)) return null;
+  const f = o && typeof o === 'object' && typeof o.id === 'string' ? parse(o.content) : null;
+  if (!o || !f) return null;
   const now = Date.now();
   return {
-    id: o.id, name: str(o.name).trim() || 'Untitled', key: str(o.key).replace(/\s+/g, ''),
+    id: o.id as string, name: str(o.name).trim() || 'Untitled', key: str(o.key).replace(/\s+/g, ''),
     tags: Array.isArray(o.tags) ? o.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim()) : [],
-    content: o.content as object[], source: str(o.source),
+    content: f.toJSON() as object[], source: str(o.source), // what's kept is the repaired content
     createdAt: Number.isFinite(o.createdAt) ? o.createdAt! : now, updatedAt: Number.isFinite(o.updatedAt) ? o.updatedAt! : now,
   };
 }

@@ -20,7 +20,8 @@ import {
 import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { DecorationSet, type EditorView } from 'prosemirror-view';
 import { EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-state';
-import { imageSrc, PARA_STYLES, schema } from '../editor/schema';
+import { schema } from '../editor/schema';
+import { repairNode } from '../editor/repair';
 import { liveHooks } from '../editor/live-hooks';
 
 export type Peer = { name: string; color: string };
@@ -150,7 +151,7 @@ export function repairDoc(doc: PMNode, known?: Map<PMNode, number>): PMNode {
   const kids: PMNode[] = [];
   let changed = false;
   doc.forEach((c) => {
-    const r = known?.has(c) ? c : c.isInline ? schema.nodes.paragraph.create(null, c.isText ? c : null) : repair(c);
+    const r = known?.has(c) ? c : c.isInline ? schema.nodes.paragraph.create(null, c.isText ? c : null) : repairNode(c);
     if (r !== c) changed = true;
     if (r) kids.push(r);
   });
@@ -158,43 +159,6 @@ export function repairDoc(doc: PMNode, known?: Map<PMNode, number>): PMNode {
   if (changed) repaired = true;
   return changed ? schema.topNodeType.create(doc.attrs, kids) : doc;
 }
-const MAX_SPAN = 63;
-const spanOf = (v: unknown) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_SPAN ? (v as number) : 1);
-/** A picture's size: a positive number of pixels a page can hold, else null (its own size). */
-const px = (v: unknown) => (typeof v === 'number' && v > 0 && v <= 5000 ? v : null);
-/** `n` as Falcon can lay it out; null to leave it out (a picture whose source isn't an embedded or web picture). */
-function repair(n: PMNode): PMNode | null {
-  if (n.type === schema.nodes.image) {
-    const src = imageSrc(n.attrs.src);
-    if (!src) return null; // not data: or http(s) (a file: or anything else): nothing to draw
-    const width = px(n.attrs.width), height = width ? px(n.attrs.height) : null;
-    return src === n.attrs.src && width === n.attrs.width && height === n.attrs.height ? n : n.type.create({ ...n.attrs, src, width, height }, null, n.marks);
-  }
-  if (n.isLeaf) return n;
-  let kids: PMNode[] | null = null;
-  n.forEach((c, _o, i) => {
-    const r = repair(c);
-    if (r !== c && !kids) { kids = []; n.forEach((x, _p, j) => { if (j < i) kids!.push(x); }); }
-    if (r) kids?.push(r);
-  });
-  let attrs = n.attrs;
-  const role = n.type.spec.tableRole;
-  if (role === 'cell' || role === 'header_cell') {
-    const cw = n.attrs.colwidth, colspan = spanOf(n.attrs.colspan), rowspan = spanOf(n.attrs.rowspan);
-    const colwidth = Array.isArray(cw) && cw.length === colspan && cw.every((x) => typeof x === 'number' && x >= 0 && x < 1e5) ? cw : null;
-    if (colspan !== n.attrs.colspan || rowspan !== n.attrs.rowspan || colwidth !== cw) attrs = { ...attrs, colspan, rowspan, colwidth };
-  } else if (n.type === schema.nodes.paragraph) {
-    const style = (PARA_STYLES as readonly unknown[]).includes(n.attrs.style) ? n.attrs.style : 'normal';
-    const indent = Number.isInteger(n.attrs.indent) && n.attrs.indent >= 0 && n.attrs.indent <= 8 ? n.attrs.indent : 0;
-    if (style !== n.attrs.style || indent !== n.attrs.indent) attrs = { ...attrs, style, indent };
-  }
-  const content = kids ? Fragment.fromArray(kids) : n.content;
-  if (attrs === n.attrs && content === n.content && n.type.validContent(content)) return n;
-  if (n.type.validContent(content)) return n.type.create(attrs, content, n.marks);
-  // content this node can't hold: what's missing is filled in (a cell with no paragraph gets one), else it becomes its text
-  return n.type.createAndFill(attrs, content, n.marks) ?? n.type.createAndFill(attrs) ?? schema.nodes.paragraph.create(null, n.textContent ? schema.text(n.textContent) : null);
-}
-
 /**
  * An edit that starts its own undo step in a plain doc (closeHistory: a card inserted, a send to speech; or a paste or a
  * drop) starts one in a live doc too. Loro's UndoManager merges by time alone, so a card inserted within 500 ms of

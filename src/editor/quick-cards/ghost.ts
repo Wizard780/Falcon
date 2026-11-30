@@ -16,7 +16,8 @@ import { exactCard, qcPrefix, rankCards, triggerWord, wordBefore } from './match
 import { cardContent, loadCards, onCards, type QuickCard } from './store';
 import './quick-cards.css';
 
-type Session = { from: number; to: number; word: string; after: boolean; list: QuickCard[]; i: number };
+/** `phantom`: where the picked card is drawn faintly (null for a snippet), worked out once per change, not per redraw. */
+type Session = { from: number; to: number; word: string; after: boolean; list: QuickCard[]; i: number; phantom: number | null };
 type State = { session: Session | null; dismissed: number | null; wash: (Wash & { id?: number }) | null };
 type Meta = { step?: number; dismiss?: boolean; unwash?: boolean; redraw?: boolean };
 export const qcKey = new PluginKey<State>('quickCards');
@@ -34,9 +35,16 @@ function sessionFor(state: EditorState, prev: State, meta: Meta | undefined, dis
   if (old && old.from === w.from) {
     const was = old.list[old.i];
     if (meta?.step) i = (old.i + meta.step + list.length) % list.length;
-    else if (was) i = Math.max(0, list.indexOf(was)); // the card picked with the arrows stays picked while it still matches
+    // the card picked with the arrows stays picked while it still matches (by id: a save in another window makes new objects)
+    else if (was) i = Math.max(0, list.findIndex((c) => c.id === was.id));
   }
-  return { ...w, list, i };
+  const card = list[i];
+  let phantom: number | null = null;
+  if (!isSnippet(card)) {
+    const land = landing(state, w.from, w.to);
+    phantom = land.kind === 'replace' ? land.pos + state.doc.nodeAt(land.pos)!.nodeSize : land.pos;
+  }
+  return { ...w, list, i, phantom };
 }
 
 const serializer = () => DOMSerializer.fromSchema(schema);
@@ -78,10 +86,8 @@ function decorations(state: EditorState): DecorationSet {
   if (s) {
     const card = s.list[s.i];
     decos.push(Decoration.widget(s.to, () => ghostDom(s), { side: 1, marks: [], ignoreSelection: true, key: `qc-g:${card.id}:${s.word}:${s.i}/${s.list.length}:${s.after}` }));
-    if (!isSnippet(card)) {
-      const land = landing(state, s.from, s.to);
-      const at = land.kind === 'replace' ? land.pos + state.doc.nodeAt(land.pos)!.nodeSize : land.pos;
-      decos.push(Decoration.widget(at, () => phantomDom(card), { side: -1, marks: [], ignoreSelection: true, key: `qc-p:${card.id}:${card.updatedAt}` }));
+    if (s.phantom !== null) {
+      decos.push(Decoration.widget(s.phantom, () => phantomDom(card), { side: -1, marks: [], ignoreSelection: true, key: `qc-p:${card.id}:${card.updatedAt}` }));
     }
   }
   const w = st.wash;
@@ -142,7 +148,8 @@ export const quickCardsPlugin = new Plugin<State>({
       // Expand on space: a whole shortcut, whatever it starts with
       if (e.key === ' ' && !e.shiftKey && pref(P.qcSpace)) {
         const w = wordBefore(state), hit = w && exactCard(loadCards(), w.word);
-        if (w && hit) return take(view, hit, w.from, w.to, true);
+        // a word Esc dismissed stays as typed, space included
+        if (w && hit && qcKey.getState(state)?.dismissed !== w.from) return take(view, hit, w.from, w.to, true);
       }
       const s = qcKey.getState(state)?.session;
       if (!s || e.shiftKey) return false;
@@ -152,7 +159,9 @@ export const quickCardsPlugin = new Plugin<State>({
         return true;
       }
       // Enter takes a shortcut being typed; a card found only by name or text needs Tab, so Enter stays a new line
-      if (e.key === 'Tab' || (e.key === 'Enter' && s.list[s.i].key.toLowerCase().startsWith(s.word.toLowerCase()))) return take(view, s.list[s.i], s.from, s.to);
+      // (and not the bare prefix: a line ending in "!" then Enter is just a new line)
+      const typing = s.word.length > qcPrefix().length && s.list[s.i].key.toLowerCase().startsWith(s.word.toLowerCase());
+      if (e.key === 'Tab' || (e.key === 'Enter' && typing)) return take(view, s.list[s.i], s.from, s.to);
       if (e.key === 'Escape') { view.dispatch(state.tr.setMeta(qcKey, { dismiss: true } satisfies Meta)); return true; }
       return false;
     },

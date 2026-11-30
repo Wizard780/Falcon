@@ -28,7 +28,6 @@ export function sectionEnd(doc: PMNode, i: number): number {
   return end;
 }
 const isBlank = (n: PMNode) => n.type === schema.nodes.paragraph && !n.content.size;
-const posOf = (doc: PMNode, index: number) => { let p = 0; for (let k = 0; k < index; k++) p += doc.child(k).nodeSize; return p; };
 
 /** The card's content with {date} filled in, and where {cursor} was (an offset into its first paragraph's content), when it was there. */
 function filled(card: QuickCard): { content: Fragment; cursor: number | null } | null {
@@ -68,7 +67,11 @@ export function landing(state: EditorState, from: number, to: number): { kind: '
   const rest = para.textBetween(0, a, undefined, ' ') + para.textBetween(b, para.content.size, undefined, ' ');
   // nothing else on the line: no other words, and no picture or footnote either
   if ($f.depth === 1 && !rest.trim() && para.content.size === to - from) return { kind: 'replace', pos: $f.before(1) };
-  return { kind: 'after', pos: posOf(doc, sectionEnd(doc, i)) };
+  // counted from the caret's own block, not the doc's start: this runs on every keystroke while the ghost shows
+  const end = sectionEnd(doc, i);
+  let pos = $f.after(1);
+  for (let k = i + 1; k < end; k++) pos += doc.child(k).nodeSize;
+  return { kind: 'after', pos };
 }
 
 /** Put `card` in for the shortcut at [from, to) (from === to: no shortcut, the command center's insert at the caret).

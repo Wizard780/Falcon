@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { undo } from 'prosemirror-history';
 import { TextSelection, type EditorState } from 'prosemirror-state';
+import { DOMSerializer } from 'prosemirror-model';
 import { schema } from '../src/editor/schema';
 import { markMap } from '../src/editor/editor';
 import { P, setPref, clearPref } from '../src/editor/prefs';
-import { CARDS_KEY, QC_ERROR_EVENT, addCard, deleteCards, keyNote, loadCards, makeKey, saveCards, updateCard, type QuickCard } from '../src/editor/quick-cards/store';
+import { CARDS_KEY, QC_ERROR_EVENT, addCard, cardContent, deleteCards, keyNote, loadCards, makeKey, saveCards, updateCard, type QuickCard } from '../src/editor/quick-cards/store';
 import { exactCard, qcPrefix, rankCards, triggerWord } from '../src/editor/quick-cards/match';
 import { landCard, today } from '../src/editor/quick-cards/land';
 import { exportFile, readImport } from '../src/editor/quick-cards/transfer';
@@ -216,6 +217,34 @@ describe('storage', () => {
   });
 });
 
+describe('content that would not lay out', () => {
+  beforeEach(() => { localStorage.clear(); saveCards([]); });
+  it('a stored card is repaired: unknown styles, huge spans, pictures from outside the page', () => {
+    const cell = (colspan: number) => ({ type: 'table_cell', attrs: { colspan, rowspan: 1, colwidth: null, background: null }, content: [para('normal', 'c')] });
+    const bad = {
+      id: 'bad', name: 'Bad', key: '!bad', tags: [], source: '', createdAt: 1, updatedAt: 1,
+      content: [
+        { type: 'paragraph', attrs: { style: 'cite_line', indent: 99 }, content: [{ type: 'text', text: 'odd style' }] },
+        { type: 'table', attrs: { borders: true }, content: [{ type: 'table_row', content: [cell(1e9)] }] },
+        { type: 'paragraph', attrs: { style: 'normal', indent: 0 }, content: [
+          { type: 'image', attrs: { src: 'file:///etc/passwd' } }, { type: 'image', attrs: { src: 'http://example.com/x.png' } },
+          { type: 'image', attrs: { src: 'data:image/png;base64,AAAA' } }, { type: 'text', text: 'pics' }] },
+      ],
+    };
+    localStorage.setItem(CARDS_KEY, JSON.stringify([bad]));
+    dispatchEvent(new StorageEvent('storage', { key: CARDS_KEY }));
+    const [c] = loadCards();
+    const f = cardContent(c)!;
+    expect(f.child(0).attrs).toEqual({ style: 'normal', indent: 0 });
+    expect(f.child(1).firstChild!.firstChild!.attrs.colspan).toBe(1);
+    const srcs: string[] = [];
+    f.child(2).forEach((n) => { if (n.type.name === 'image') srcs.push(n.attrs.src); });
+    expect(srcs).toEqual(['data:image/png;base64,AAAA']);
+    expect(() => DOMSerializer.fromSchema(schema).serializeFragment(f)).not.toThrow();
+    expect(cardContent(c)).toBe(f); // parsed once per card
+  });
+});
+
 describe('import', () => {
   const file = readFileSync('tests/fixtures/cardmirror-quick-cards.json', 'utf8');
   const docOf = (c: QuickCard) => markMap(schema.node('doc', null, (c.content as object[]).map((j) => schema.nodeFromJSON(j))));
@@ -248,6 +277,31 @@ describe('import', () => {
   it('reads Falcon\'s own export back, keeping its shortcuts', () => {
     const r = readImport(JSON.stringify(exportFile([NUKE, PERM])), [], '!');
     expect(r.ok && r.cards.map((c) => [c.name, c.key, c.content])).toEqual([[NUKE.name, '!nuke', NUKE.content], [PERM.name, '!perm', PERM.content]]);
+  });
+  it('a malformed CardMirror card is left out, never thrown', () => {
+    let deep: object = { type: 'text', text: 'x' };
+    for (let i = 0; i < 5000; i++) deep = { type: 'card', content: [deep] };
+    const file = JSON.stringify({ version: 1, cards: [
+      { name: 'a', contentJson: { content: [null] } },
+      { name: 'b', contentJson: { content: 'x' } },
+      { name: 'c', contentJson: { content: [{ type: 'card_body', content: [{ type: 'text', text: 'ok', marks: 'bad' }] }] } },
+      { name: 'd', contentJson: { content: [deep] } },
+      null,
+      { name: 'e', contentJson: { content: [{ type: 'tag', attrs: null, content: [null, { type: 'text', text: 'T', marks: [null, { type: 'cite_mark' }] }] }] } },
+    ] });
+    const r = readImport(file, [], '!');
+    if (!r.ok) throw new Error(r.error);
+    expect(r.cards.map((c) => c.name)).toEqual(['c', 'e']);
+    expect(r.skipped).toBe(4);
+  });
+  it('a Falcon export with an unknown style or node imports repaired, or is skipped', () => {
+    const file = JSON.stringify({ app: 'Falcon', cards: [
+      { name: 'x', key: '!x', content: [{ type: 'paragraph', attrs: { style: 'cite_line' }, content: [{ type: 'text', text: 'y' }] }] },
+      { name: 'z', key: '!z', content: [{ type: 'mystery' }] },
+    ] });
+    const r = readImport(file, [], '!');
+    expect(r.ok && r.cards.map((c) => (c.content[0] as { attrs: { style: string } }).attrs.style)).toEqual(['normal']);
+    expect(r.ok && r.skipped).toBe(1);
   });
   it('refuses what is not a quick cards file', () => {
     expect(readImport('nope', [], '!')).toMatchObject({ ok: false });

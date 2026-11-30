@@ -6,7 +6,7 @@
  */
 import { Mark } from 'prosemirror-model';
 import { HIGHLIGHTS, schema, type ParaStyle } from '../schema';
-import { cardContent, cleanCard, makeKey, newId, type QuickCard } from './store';
+import { cleanCard, makeKey, newId, type QuickCard } from './store';
 
 export type QuickCardsFile = { app: 'Falcon'; kind: 'quick-cards'; version: 1; cards: QuickCard[] };
 export const exportFile = (cards: QuickCard[]): QuickCardsFile => ({ app: 'Falcon', kind: 'quick-cards', version: 1, cards });
@@ -18,6 +18,8 @@ const STYLE: Record<string, ParaStyle> = {
   pocket: 'pocket', hat: 'hat', block: 'block', tag: 'tag', analytic: 'analytic', undertag: 'undertag',
   cite_paragraph: 'normal', card_body: 'normal', paragraph: 'normal',
 };
+/** How deep CardMirror's containers go (a card in a table cell is 5): past this, a file is broken or built to hang us. */
+const MAX_DEPTH = 32;
 const hex = (v: unknown) => (typeof v === 'string' && /^#?[0-9a-f]{6}$/i.test(v) ? `#${v.replace('#', '').toUpperCase()}` : null);
 
 /** One CardMirror mark as Falcon's, or null when Falcon has none like it. */
@@ -47,16 +49,18 @@ function markOf(m: J): J | null {
 }
 
 /** A paragraph's inline content: text with Falcon's marks, line breaks kept; pictures and the rest dropped. */
-function inline(nodes: J[] = []): J[] {
+function inline(nodes: unknown, depth = 0): J[] {
   const out: J[] = [];
-  for (const n of nodes) {
+  if (!Array.isArray(nodes) || depth > MAX_DEPTH) return out;
+  for (const n of nodes as J[]) {
+    if (!n || typeof n !== 'object') continue;
     if (n.type === 'text' && typeof n.text === 'string' && n.text) {
       // in Falcon's order, one of each (underline and emphasis replace each other)
       let set = Mark.none;
-      for (const m of (n.marks ?? []).map(markOf)) if (m) set = schema.mark(m.type!, m.attrs).addToSet(set);
+      for (const m of (Array.isArray(n.marks) ? n.marks : []).map((x) => (x && typeof x === 'object' ? markOf(x) : null))) if (m) set = schema.mark(m.type!, m.attrs).addToSet(set);
       out.push(set.length ? { type: 'text', text: n.text, marks: set.map((m) => m.toJSON()) } : { type: 'text', text: n.text });
     } else if (n.type === 'hard_break') out.push({ type: 'hard_break' });
-    else if (n.content) out.push(...inline(n.content));
+    else if (n.content) out.push(...inline(n.content, depth + 1));
   }
   return out;
 }
@@ -65,17 +69,20 @@ function inline(nodes: J[] = []): J[] {
 const indentOf = (v: unknown) => Math.max(0, Math.min(8, Math.round((Number(v) || 0) / 720)));
 
 /** CardMirror blocks as Falcon paragraphs: containers (card, analytic unit, tables) open up into their paragraphs. */
-function paragraphs(nodes: J[] = []): J[] {
+function paragraphs(nodes: unknown, depth = 0): J[] {
   const out: J[] = [];
-  for (const n of nodes) {
+  if (!Array.isArray(nodes) || depth > MAX_DEPTH) return out;
+  for (const n of nodes as J[]) {
+    if (!n || typeof n !== 'object') continue;
+    const kids = Array.isArray(n.content) ? n.content : [];
     const style = n.type ? STYLE[n.type] : undefined;
     // a known paragraph type, or an unknown one that holds text (it becomes a normal paragraph)
-    if (style || n.content?.some((k) => k.type === 'text' || k.type === 'hard_break')) {
-      const p: J = { type: 'paragraph', attrs: { style: style ?? 'normal', indent: indentOf(n.attrs?.indent) } };
-      const content = inline(n.content);
+    if (style || kids.some((k) => k?.type === 'text' || k?.type === 'hard_break')) {
+      const p: J = { type: 'paragraph', attrs: { style: style ?? 'normal', indent: indentOf(n.attrs && typeof n.attrs === 'object' ? n.attrs.indent : 0) } };
+      const content = inline(kids);
       if (content.length) p.content = content;
       out.push(p);
-    } else if (n.content) out.push(...paragraphs(n.content));
+    } else if (kids.length) out.push(...paragraphs(kids, depth + 1));
   }
   return out;
 }
@@ -84,7 +91,7 @@ function paragraphs(nodes: J[] = []): J[] {
 export function fromCardMirror(contentJson: unknown): object[] | null {
   let j = contentJson;
   if (typeof j === 'string') { try { j = JSON.parse(j); } catch { return null; } }
-  const top = (j as J | null)?.content;
+  const top = j && typeof j === 'object' ? (j as J).content : null;
   if (!Array.isArray(top)) return null;
   const paras = paragraphs(top);
   // the schema has the last word: anything that still won't build is dropped
@@ -109,21 +116,29 @@ export function readImport(text: string, existing: QuickCard[], prefix: string):
   let skipped = 0;
   const now = Date.now();
   for (const raw of o.cards as Record<string, unknown>[]) {
-    const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Untitled';
-    const content = falcon ? (cardContent({ content: raw?.content }) ? raw.content as object[] : null) : fromCardMirror(raw?.contentJson);
-    if (!content) { skipped++; continue; }
-    const card = cleanCard({
-      id: newId(), name, content, key: '',
-      tags: Array.isArray(raw.tags) ? raw.tags : [],
-      source: typeof raw.source === 'string' ? raw.source : typeof raw.sourceName === 'string' ? raw.sourceName : '',
-      createdAt: Number(raw.createdAt) || now, updatedAt: Number(raw.updatedAt) || now,
-    });
+    // one broken card is left out, not the whole file
+    let card: QuickCard | null = null;
+    try { card = readOne(raw, falcon, now); } catch { card = null; }
     if (!card) { skipped++; continue; }
     // Falcon's own file keeps its shortcuts unless another card has it; everything else gets one from the name
     const own = falcon && typeof raw.key === 'string' ? raw.key.replace(/\s+/g, '') : '';
-    card.key = own && !taken.some((t) => t.key.toLowerCase() === own.toLowerCase()) ? own : makeKey(name, prefix, taken);
+    card.key = own && !taken.some((t) => t.key.toLowerCase() === own.toLowerCase()) ? own : makeKey(card.name, prefix, taken);
     taken.push(card);
     cards.push(card);
   }
   return { ok: true, from: falcon ? 'Falcon' : 'CardMirror', cards, skipped };
+}
+
+function readOne(raw: Record<string, unknown>, falcon: boolean, now: number): QuickCard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Untitled';
+  // Falcon's content is checked and repaired by cleanCard, like a stored card's
+  const content = falcon ? raw.content : fromCardMirror(raw.contentJson);
+  if (!content) return null;
+  return cleanCard({
+    id: newId(), name, content, key: '',
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    source: typeof raw.source === 'string' ? raw.source : typeof raw.sourceName === 'string' ? raw.sourceName : '',
+    createdAt: Number(raw.createdAt) || now, updatedAt: Number(raw.updatedAt) || now,
+  });
 }

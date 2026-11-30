@@ -78,6 +78,31 @@ describe('the ghost', () => {
     key('Enter'); // the editor's own Enter: a new line, no card
     expect(lines()).toEqual(['tag: Impact', 'normal: !okafor', 'normal: ']);
   });
+  it('a word Esc dismissed does not expand on space either', () => {
+    type('!nuke');
+    key('Escape');
+    type(' ');
+    expect(lines()).toEqual(['tag: Impact', 'normal: !nuke ']);
+  });
+  it('Enter after a bare prefix is a new line', () => {
+    type('!');
+    expect(session()).not.toBe(null); // the ghost shows the newest card
+    key('Enter');
+    expect(lines()).toEqual(['tag: Impact', 'normal: !', 'normal: ']);
+  });
+  it('the arrow-picked card stays picked when another window saves the cards', () => {
+    type('!nu');
+    key('ArrowDown');
+    expect(session()!.list[session()!.i].id).toBe('!nukewar');
+    saveCards(JSON.parse(JSON.stringify([NUKE, NUKEWAR, PERM]))); // fresh objects, the same cards
+    expect(session()!.list[session()!.i].id).toBe('!nukewar');
+  });
+  it('works out where the faint card goes once per change, in the session', () => {
+    type('!nu');
+    const s = session()!;
+    expect(s.phantom).toBe(view.state.doc.content.size); // after the empty line it replaces: the end of the doc
+    expect(view.dom.querySelector('.qc-phantom')).not.toBe(null);
+  });
   it('mid-word never triggers', () => {
     type('war!nu');
     expect(session()).toBe(null);

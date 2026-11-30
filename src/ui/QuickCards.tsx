@@ -170,7 +170,8 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
   const pick = (id: string) => { if (id === picked) return; if (changed && !save()) return; setPicked(id); };
   const remove = (ids: string[]) => { if (deleteCards(ids)) { setChecked((s) => new Set([...s].filter((id) => !ids.includes(id)))); setArmed(false); setBulkArmed(false); flash(ids.length === 1 ? 'Deleted 1 quick card' : `Deleted ${ids.length} quick cards`); } };
   const importFile = async (f: File) => {
-    const r = readImport(await f.text(), loadCards(), qcPrefix());
+    let r: ReturnType<typeof readImport>;
+    try { r = readImport(await f.text(), loadCards(), qcPrefix()); } catch (e) { flash(`Couldn't read ${f.name}: ${(e as Error).message}`); return; }
     if (!r.ok) { flash(r.error); return; }
     if (!r.cards.length) { flash('That file has no quick cards Falcon can read.'); return; }
     if (!saveCards([...r.cards, ...loadCards()])) return;
@@ -225,7 +226,7 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
             <button className="st-btn" disabled={!cards.length} onClick={() => download(cards, 'falcon-quick-cards.json')}>Export all</button>
             <button className="sb-ico" aria-label="Close quick cards" title="Close (Esc)" onClick={close}><SvgIcon name="x" /></button>
             <input ref={fileRef} type="file" accept=".json,application/json" hidden aria-label="Quick cards file"
-              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importFile(f); }} />
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importFile(f).catch((err: Error) => flash(`Couldn't import ${f.name}: ${err.message}`)); }} />
           </div>
           {card ? (
             <div className="qcm-det" onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }}>
