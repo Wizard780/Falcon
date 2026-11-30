@@ -10,7 +10,10 @@ import { levelOf } from '../src/editor/schema';
 import { cardContent, findCard, shortCite } from '../src/ui/card-search';
 import { make } from './helpers';
 
-const { parseDocx, rank, createCardIndex } = createRequire(import.meta.url)('../electron/cards.cjs');
+const req = createRequire(import.meta.url);
+const { parseDocx, createCardIndex } = req('../electron/cards.cjs');
+const CS = req('../electron/card-search.cjs');
+const { rank } = req('./cards-reference.cjs');
 
 const FILE = make([
   ['pocket', '1AC'],
@@ -60,36 +63,94 @@ describe('parseDocx', () => {
   });
 });
 
-describe('rank', () => {
-  const h = (tag: string, cite: string, extra: Partial<{ heads: string; name: string; mtime: number; path: string }> = {}) =>
-    ({ path: extra.path ?? tag, i: 0, mtime: extra.mtime ?? 0, tag: tag.toLowerCase(), cite: cite.toLowerCase(), heads: extra.heads ?? '', name: extra.name ?? '' });
+type Card = [string, string, string];
+type F = { path: string; mtime: number; cards: Card[] };
+const SEP = '\u0001';
+const nameOf = (p: string) => path.basename(p).replace(/\.docx$/i, '').toLowerCase();
+const indexOf = (fs: F[]) => CS.build(fs.map((f) => ({ ...f, size: 0, bad: false, name: nameOf(f.path) })));
+type Hit = { c: number; copies: number; score: number };
+const search = (ix: ReturnType<typeof indexOf>, q: string, hidden: Uint8Array | null = null, limit = 60) =>
+  CS.query(ix, q, limit, hidden).map((g: Hit) => ({ tag: CS.card(ix, g.c)[0], path: ix.files[ix.fileOf[g.c]].path, copies: g.copies }));
 
+describe('the card index', () => {
   it('needs every word, and puts a whole word ahead of part of one', () => {
-    const hay = [h('Kitchen sink', 'Smith 20'), h('Warming bad', 'Chen 25'), h('Chen is wrong', '')];
-    expect(rank(hay, 'chen').map((g: { h: { tag: string } }) => g.h.tag)).toEqual(['warming bad', 'chen is wrong', 'kitchen sink']);
-    expect(rank(hay, 'chen warming').map((g: { h: { tag: string } }) => g.h.tag)).toEqual(['warming bad']);
-    expect(rank(hay, '   ')).toEqual([]);
-    expect(rank(hay, 'c')).toEqual([]); // one letter: nearly everything, so wait for more
+    const ix = indexOf([{ path: 'x.docx', mtime: 0, cards: [['Kitchen sink', 'Smith 20', ''], ['Warming bad', 'Chen 25', ''], ['Chen is wrong', '', '']] }]);
+    expect(search(ix, 'chen').map((h: { tag: string }) => h.tag)).toEqual(['Warming bad', 'Chen is wrong', 'Kitchen sink']);
+    expect(search(ix, 'chen warming').map((h: { tag: string }) => h.tag)).toEqual(['Warming bad']);
+    expect(search(ix, '   ')).toEqual([]);
+    expect(search(ix, 'c')).toEqual([]); // one letter: nearly everything, so wait for more
   });
 
   it('shows a card saved in several files once, as its newest copy', () => {
-    const hay = [h('Same card', 'Lee 22', { path: 'old', mtime: 1 }), h('Same card', 'Lee 22', { path: 'new', mtime: 5 })];
-    const out = rank(hay, 'lee');
-    expect(out).toHaveLength(1);
-    expect(out[0].h.path).toBe('new');
-    expect(out[0].copies).toBe(2);
+    const ix = indexOf([{ path: 'old', mtime: 1, cards: [['Same card', 'Lee 22', '']] }, { path: 'new', mtime: 5, cards: [['Same card', 'Lee 22', '']] }]);
+    expect(search(ix, 'lee')).toEqual([{ tag: 'Same card', path: 'new', copies: 2 }]);
   });
 
   it('matches headings and the file name too, below tags and cites', () => {
-    const hay = [h('Something else', '', { heads: 'china da', name: 'neg' }), h('China rises', 'Wu 21')];
-    expect(rank(hay, 'china').map((g: { h: { tag: string } }) => g.h.tag)).toEqual(['china rises', 'something else']);
+    const ix = indexOf([{ path: 'neg.docx', mtime: 0, cards: [['Something else', '', `1nc${SEP}china da`], ['China rises', 'Wu 21', '']] }]);
+    expect(search(ix, 'china').map((h: { tag: string }) => h.tag)).toEqual(['China rises', 'Something else']);
+    expect(search(ix, 'neg').map((h: { tag: string }) => h.tag)).toEqual(['China rises', 'Something else']);
+  });
+
+  // The index has to give exactly what reading every card gives (tests/cards-reference.cjs), on text built to hit
+  // the edges: parts of words, accents, curly quotes, emoji, the same card in several files, repeated query words.
+  it('gives exactly what reading every card gives', async () => {
+    let seed = 1; // mulberry32: an LCG's low bits repeat every few calls, which made the cards here all alike
+    const rnd = (n: number) => { let t = (seed = (seed + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % n; };
+    const vocab = ['chen', 'kitchen', 'Chen25', '(chen', 'nuclear', 'NUCLEAR', 'war', 'warming', 'état', 'l’état', 'Russia’s', '’s', 'u.s.', '2024-25', 'de', 'ai', 'the', 'other', 'there', 'x', '🙂war', 'naïve', 'İstanbul', 'prolif', 'proliferation', '—', 'a-b', 'kroenig'];
+    const text = (n: number) => Array.from({ length: n }, () => vocab[rnd(vocab.length)]).join(rnd(4) ? ' ' : '  ');
+    const heads = Array.from({ length: 12 }, () => [text(2), text(1), text(3)].slice(0, 1 + rnd(3)).join(SEP));
+    const files: F[] = [];
+    const pool: Card[] = [];
+    for (let f = 0; f < 30; f++) {
+      const cards: Card[] = [];
+      for (let k = rnd(40); k > 0; k--) {
+        // a third are copies of a card from an earlier file, sometimes in another case
+        const c: Card = pool.length && !rnd(3) ? [...pool[rnd(pool.length)]] : [text(1 + rnd(8)), rnd(4) ? text(1 + rnd(5)) : '', heads[rnd(heads.length)]];
+        if (!rnd(5)) c[0] = c[0].toUpperCase();
+        cards.push(c); pool.push(c);
+      }
+      files.push({ path: `/d${f % 3}/${text(1)} ${f}.docx`, mtime: rnd(5), cards });
+    }
+    const ix = indexOf(files);
+    const qs = new Set<string>(['russia u', 'e war', 'war war', 'war war war', '’s war', 'l’ état', 'itchen', 'chen 25', 'a b', 'u.s', '2024-', '🙂', 'İ', 'i̇stanbul', 'neg x', 'de de', 'zzz', 'the of', 'chen war war', 'war chen war', 'x chen chen', 'state state x']);
+    for (let k = 0; k < 300; k++) { const w = vocab[rnd(vocab.length)].toLowerCase(); qs.add(w.slice(rnd(w.length), 1 + rnd(w.length) + rnd(w.length))); qs.add(`${w} ${vocab[rnd(vocab.length)]}`); }
+    for (const hide of [[], ['/d1']]) {
+      const hay = files.filter((f) => !hide.some((d) => f.path.startsWith(`${d}/`))).flatMap((f) => f.cards.map(([tag, cite, hd], i) =>
+        ({ path: f.path, i, mtime: f.mtime, tag: tag.toLowerCase(), cite: cite.toLowerCase(), heads: hd.toLowerCase(), name: nameOf(f.path) })));
+      const hidden = hide.length ? Uint8Array.from(files, (f) => (hide.some((d) => f.path.startsWith(`${d}/`)) ? 1 : 0)) : null;
+      for (const q of qs) for (const limit of [60, 3]) for (const byCard of [16, 0, Infinity]) {
+        CS.tune.byCard = byCard;
+        const want = rank(hay, q, limit).map((g: { h: { path: string; i: number }; copies: number; score: number }) => `${g.h.path}#${g.h.i}#${g.copies}#${g.score}`);
+        const got = CS.query(ix, q, limit, hidden).map((g: Hit) => `${ix.files[ix.fileOf[g.c]].path}#${g.c - ix.fileFirst[ix.fileOf[g.c]]}#${g.copies}#${g.score}`);
+        expect([q, limit, byCard, ...got]).toEqual([q, limit, byCard, ...want]);
+      }
+    }
+    CS.tune.byCard = 16;
+    // the same after a trip to disk, and after a rebuild that keeps some files and reads others again
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    await CS.save(ix, path.join(dir, 'i.bin'));
+    const back = await CS.load(path.join(dir, 'i.bin'));
+    const again = CS.build(files.map((f, i) => (i % 2 ? { ...f, size: 0, bad: false, name: nameOf(f.path), keep: i } : { ...f, size: 0, bad: false, name: nameOf(f.path) })), back);
+    for (const q of qs) {
+      const want = JSON.stringify(CS.query(ix, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]));
+      expect(JSON.stringify(CS.query(back, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]))).toBe(want);
+      expect(JSON.stringify(CS.query(again, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]))).toBe(want);
+    }
+    expect(CS.cardsOf(again, 5)).toEqual(files[5].cards);
+    // a damaged or foreign file is no index, not a crash
+    fs.writeFileSync(path.join(dir, 'bad.bin'), fs.readFileSync(path.join(dir, 'i.bin')).subarray(0, 5000));
+    expect(await CS.load(path.join(dir, 'bad.bin'))).toBeNull();
+    fs.writeFileSync(path.join(dir, 'bad.bin'), '{"version":1}');
+    expect(await CS.load(path.join(dir, 'bad.bin'))).toBeNull();
+    fs.rmSync(dir, { recursive: true });
   });
 });
 
 describe('createCardIndex', () => {
   it('indexes the folder, reads changed files again, and keeps the index on disk', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
-    const a = path.join(dir, 'Aff.docx'), b = path.join(dir, 'Neg.docx'), store = path.join(dir, 'index.json');
+    const a = path.join(dir, 'Aff.docx'), b = path.join(dir, 'Neg.docx'), store = path.join(dir, 'index.bin');
     fs.writeFileSync(a, await docx());
     fs.writeFileSync(b, 'not a docx');
     const list = async () => [a, b].filter((p) => fs.existsSync(p)).map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs }));
@@ -123,11 +184,11 @@ describe('createCardIndex', () => {
 
   it('reads the index only when searched, lets it go when unused, and reads it back the same', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
-    const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.json');
+    const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.bin');
     fs.writeFileSync(a, await docx());
     const list = async () => [{ path: a, mtime: fs.statSync(a).mtimeMs }];
     await createCardIndex(store, list).scan();
-    const saved = fs.readFileSync(store, 'utf8');
+    const saved = fs.readFileSync(store);
 
     let released = 0;
     const idx = createCardIndex(store, list, { idleMs: 400, onRelease: () => released++ });
@@ -143,8 +204,24 @@ describe('createCardIndex', () => {
     await new Promise((r) => setTimeout(r, 1000));
     expect(idx.status()).toMatchObject({ files: 0, cards: 0, scanning: false });
     expect(released).toBe(1); // so the app can ask for the garbage to be collected
-    expect(fs.readFileSync(store, 'utf8')).toBe(saved); // letting go never touches the file
+    expect(fs.readFileSync(store).equals(saved)).toBe(true); // letting go never touches the file
     expect((await idx.search('chen nature')).hits).toEqual(first.hits);
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe('an older Falcon\'s index', () => {
+  it('is read once, kept as the new kind, and the old file goes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const a = path.join(dir, 'Aff.docx');
+    fs.writeFileSync(a, await docx());
+    const st = fs.statSync(a);
+    fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({ version: 1, files: [[a, st.mtimeMs, st.size, false, parseDocx(fs.readFileSync(a))]] }));
+    const idx = createCardIndex(path.join(dir, 'index.bin'), async () => [{ path: a, mtime: st.mtimeMs }]);
+    expect((await idx.search('chen nature')).hits.map((h: { tag: string }) => h.tag)).toEqual(['Warming causes extinction']);
+    expect(fs.existsSync(path.join(dir, 'index.json'))).toBe(false);
+    const again = createCardIndex(path.join(dir, 'index.bin'), async () => []);
+    expect((await again.search('plan solves')).hits.map((h: { ordinal: number }) => h.ordinal)).toEqual([2]);
     fs.rmSync(dir, { recursive: true });
   });
 });
