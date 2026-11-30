@@ -55,11 +55,11 @@ await f.shot('sent-into-pane');
 // the outline stacks a section per file: names, seam, its own 1-4, the focused one lit
 const secs = () => page.$$eval('.olp .ol-sec', (ss) => ss.map((s) => ({
   name: s.querySelector('.sb-label').textContent, focus: s.hasAttribute('data-focus'), depth: s.querySelector('.lv button[data-on]')?.dataset.lv,
-  rows: s.querySelectorAll('.sb-row.ol').length, glow: getComputedStyle(s.querySelector('.sb-label')).textShadow, seam: getComputedStyle(s, '::before').content })));
+  rows: s.querySelectorAll('.sb-row.ol').length, glow: getComputedStyle(s.querySelector('.sb-label')).textShadow, seam: !!s.previousElementSibling?.matches('.ol-line') && getComputedStyle(s.previousElementSibling, '::after').content !== 'none' })));
 let ss = await secs();
 want(ss.length === 2 && ss[0].name === 'seed' && ss[1].name === 'Speech', `the outline has a section per file, in split order: ${JSON.stringify(ss.map((x) => x.name))}`);
 want(ss[0].rows > 0 && ss[1].rows > 0, `both files' headings show at once: ${ss.map((x) => x.rows)}`);
-want(ss[0].seam === 'none' && ss[1].seam !== 'none', 'a seam sits between the files, not above the first');
+want(!ss[0].seam && ss[1].seam, 'a seam sits between the files, not above the first');
 want(ss[0].focus && !ss[1].focus && ss[0].glow !== 'none' && ss[1].glow === 'none', `the focused file (seed, where the send came from) has the lit name: ${JSON.stringify(ss.map((x) => [x.focus, x.glow]))}`);
 await page.locator('.olp .ol-sec').nth(0).locator('.lv button[data-lv="1"]').click();
 await page.waitForTimeout(300);

@@ -50,13 +50,27 @@ div.findbar { flex-direction: column; align-items: stretch; gap: 2px; }
 
 /* ---- split files: one outline per file, stacked, a soft seam between them; the focused file's name glows ---- */
 .olp[data-stack] .ol-sec { position: relative; padding-bottom: 10px; }
-.olp[data-stack] .ol-sec + .ol-sec { padding-top: 8px; }
-.olp[data-stack] .ol-sec + .ol-sec::before { content: ''; position: absolute; left: 10px; right: 10px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--u-tx) 18%, transparent), transparent); }
+.olp[data-stack] .ol-line + .ol-sec { padding-top: 8px; }
+/* the seam between two files is the handle that resizes them: 9px to grab, the 1px soft line to see */
+.olp[data-stack] .ol-line { position: relative; z-index: 2; flex: none; height: 9px; margin: -4px 0; cursor: row-resize; touch-action: none; outline: none; }
+.olp[data-stack] .ol-line::after { content: ''; position: absolute; left: 10px; right: 10px; top: 4px; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--u-tx) 18%, transparent), transparent); transition: background 150ms ease-out; }
+.olp[data-stack] .ol-line:hover::after { background: var(--u-ctl-on); transition-delay: 150ms; }
+.olp[data-stack] .ol-line:focus-visible::after, .olp[data-stack] .ol-line[data-drag]::after { background: var(--ink-ui); transition-delay: 0s; }
+:root[data-stack-drag], :root[data-stack-drag] * { cursor: row-resize !important; user-select: none !important; }
 .olp[data-stack] .ol-head .sb-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 200ms ease-out, text-shadow 200ms ease-out; }
 .olp[data-stack] .ol-sec[data-focus] .ol-head .sb-label { color: var(--ink); text-shadow: 0 0 10px color-mix(in srgb, var(--ink) 60%, transparent); }
 
 /* files stacked: each file's outline gets an even share of the pane and scrolls on its own, like CardMirror */
 .olp[data-stack] .sb-scroll { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
-.olp[data-stack] .ol-sec { flex: 1 1 0; min-height: 96px; display: flex; flex-direction: column; }
+.olp[data-stack] .ol-sec { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+/* dragged shut: just the name bar and a card count; clicking it opens the file's outline again */
+.olp[data-stack] .ol-sec[data-folded] { flex: none; }
+.olp[data-stack] .ol-sec[data-folded] :is(.ol-body, .lv, .sb-ico, .ol-q, .ol-opts, .ol-count) { display: none; }
+.olp[data-stack] .ol-sec[data-folded] .ol-head { cursor: pointer; }
+.olp[data-stack] .ol-sec[data-folded] .ol-head .sb-label { flex: 1; }
+.olp[data-stack] .ol-sec[data-folded] .ol-head:hover .sb-label { color: var(--u-tx); }
+.ol-fold-ct { padding-right: 10px; font: 12px var(--mono); color: var(--u-mut); font-variant-numeric: tabular-nums; }
+.olp[data-settle] .ol-sec { transition: flex-grow 250ms var(--u-ease); }
+@media (prefers-reduced-motion: reduce) { .olp[data-settle] .ol-sec, .olp[data-stack] .ol-line::after { transition: none; } }
 .olp[data-stack] .ol-body { flex: 1; min-height: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; margin: 0 -12px; padding: 0 12px; }
 .olp[data-stack] .ol-body::-webkit-scrollbar { width: 0; }
