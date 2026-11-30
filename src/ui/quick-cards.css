@@ -1,0 +1,57 @@
+/* Quick cards: Add quick card, and the manager. The Settings sheet's shapes and tokens; the card itself on paper. */
+.qc-fields { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 8px 14px; }
+.qc-fields label, .qc-lab { font-size: 13px; color: var(--u-tx2); }
+.qc-fields .st-text { width: 100%; box-sizing: border-box; height: 34px; font-size: 13.5px; user-select: text; }
+.qc-fields .qc-mono { font: 13px var(--mono); }
+.qc-why { grid-column: 2; margin-top: -3px; font-size: 12px; line-height: 16px; color: var(--u-mut); }
+.qc-why[data-bad] { color: #e5484d; }
+.cf-btns button:disabled { opacity: .45; cursor: default; }
+.cf-btns button:disabled:hover { background: var(--u-ctl2); }
+
+/* a card on paper: the page's own rules (.ProseMirror, .f-*) inside */
+.qc-paper { border-radius: 8px; background: var(--page); color: var(--doc-ink); overflow: auto; }
+.qc-paper .ProseMirror { min-height: 0; padding: 14px 18px; }
+.qc-mini { max-height: 210px; margin-top: 16px; }
+.qc-mini .ProseMirror { zoom: .82; }
+
+.cf.qca { width: min(540px, calc(100vw - 48px)); user-select: none; }
+.cf.qca h2 { margin-bottom: 16px; }
+
+/* the manager: list on the left, the picked card on the right */
+.qcm { width: min(1040px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px)); display: grid; grid-template-columns: 340px 1fr; border-radius: 16px; overflow: hidden;
+  background: var(--u-panel); color: var(--u-tx); box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 200ms var(--u-ease); }
+.qcm-side { display: flex; flex-direction: column; min-height: 0; padding: 20px 10px 10px; background: var(--u-card); }
+.qcm-side h2 { margin: 0 10px 14px; font-size: 15px; font-weight: 600; line-height: 20px; }
+.qcm-find { display: flex; gap: 6px; padding: 0 4px 8px; }
+.qcm-find .st-text { flex: 1; min-width: 0; height: 32px; font-size: 13px; }
+.qcm-find .st-sel select { width: 150px; height: 32px; font-size: 13px; }
+.qcm-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 0; }
+.qcm-row { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 10px; border-radius: 9px; color: var(--u-tx2); cursor: pointer; transition: background 120ms ease-out; }
+.qcm-row:hover { background: var(--u-hover); }
+.qcm-row[data-on] { background: var(--u-raised); box-shadow: var(--u-top); color: var(--u-tx); }
+.qcm-row input { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--u-tx2); cursor: pointer; }
+.qcm-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qcm-nm { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcm-sub { font-size: 11.5px; color: var(--u-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcm-key { flex: none; max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); color: var(--u-mut); }
+.qcm-row[data-on] .qcm-key { color: var(--u-tx2); }
+.qcm-none { margin: 10px; font-size: 13px; line-height: 19px; color: var(--u-mut); }
+.qcm-bulk { display: flex; align-items: center; gap: 6px; padding: 10px 6px 0; font-size: 12.5px; color: var(--u-tx2); }
+.qcm-bulk span { flex: 1; padding-left: 4px; }
+.qcm-bulk .st-btn { height: 28px; font-size: 12.5px; }
+.qcm-main { display: flex; flex-direction: column; min-height: 0; padding: 14px 22px 18px; }
+.qcm-head { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 14px; }
+.qcm-head .st-btn { height: 30px; font-size: 12.5px; }
+.qcm-head .st-btn:disabled { opacity: .45; cursor: default; }
+.qcm-det { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.qcm-det .qc-lab { margin: 16px 0 8px; }
+.qc-edit { flex: 1; min-height: 120px; }
+.qc-edit .ProseMirror { min-height: 100%; box-sizing: border-box; cursor: text; }
+.qcm-det .cf-btns { margin-top: 14px; }
+.cf-btns .qcm-del { margin-right: auto; background: none; box-shadow: none; color: var(--u-tx2); }
+.cf-btns .qcm-del:hover { background: var(--u-hover); color: var(--u-tx); }
+
+/* Settings > Quick cards > Opens with */
+.st-qcp { display: flex; align-items: center; gap: 12px; }
+.st-qcp small { font-size: 12px; color: #e5484d; }
+.st-text.st-qcpre { width: 64px; text-align: center; font-family: var(--mono); }

@@ -22,6 +22,8 @@ import { P, onPrefs, pref, resetPrefs, setPref, setWorkspace, workspace, type Pr
 import { newFileName, speechFileName } from './files';
 import { bridge, setActiveColor, type IndexFolder, type IndexedFile, type LinkedApp } from '../editor/host';
 import { collectHits, hiddenTest, rankHits, type FileHit } from './file-search';
+import { qcPrefix } from '../editor/quick-cards/match';
+import { loadCards } from '../editor/quick-cards/store';
 import { addTemplatePaths, deleteTemplate, editTemplate, fileCount, loadTemplates, newTemplate, pathName, templateName } from './templates';
 import { PinIcon, StarIcon, loadHidden, loadPinned, loadStarred, toggleHidden, togglePinned, toggleStarred } from './starred';
 import { StarTree } from './StarTree';
@@ -54,6 +56,8 @@ type Props = {
   highlight: string | null; onHighlight: (c: string) => void;
   /** close Settings and start the tutorial from its first step */
   onReplay: () => void;
+  /** open the quick cards manager over Settings */
+  onManageQuickCards: () => void;
 };
 type Row = { id?: string; key?: string; lead?: ReactNode; label: string; help?: ReactNode; hint?: string; bad?: boolean; search?: string; preview?: ReactNode; control: ReactNode; path?: boolean; wide?: boolean };
 type Page = { id: string; title: string; icon: string; group?: string; sections: [string, Row[]][] };
@@ -84,6 +88,20 @@ function CountField({ p, label, min, max, unit }: { p: Pref<number>; label: stri
         value={draft ?? saved} onChange={(e) => setDraft(e.target.value.replace(/\D/g, ''))} data-draft={draft === null ? undefined : ''} onBlur={commit}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') setDraft(null); }} />
       <span className="st-unit">{unit}</span>
+    </span>
+  );
+}
+
+/** The quick-card prefix: 1 to 3 characters, no spaces. Saved as it's typed when it fits; Escape or leaving the box puts the saved one back. */
+function PrefixField() {
+  const [draft, setDraft] = useState<string | null>(null);
+  const fits = (v: string) => v.length >= 1 && v.length <= 3 && !/\s/.test(v);
+  return (
+    <span className="st-qcp">
+      {draft !== null && !fits(draft) && <small data-bad="">1 to 3 characters, no spaces</small>}
+      <input className="st-text st-qcpre" aria-label="Opens with" spellCheck={false} maxLength={3} value={draft ?? qcPrefix()} data-draft={draft === null ? undefined : ''}
+        onChange={(e) => { const v = e.target.value; setDraft(v); if (fits(v)) setPref(P.qcPrefix, v); }}
+        onBlur={() => setDraft(null)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setDraft(null); }} />
     </span>
   );
 }
@@ -491,6 +509,13 @@ export function Settings(props: Props) {
       ...(bridge.indexedFiles ? [['Starred and pinned files', [starFind, ...(starRows.length ? starRows : [starNone])]], ['Hidden from search', hiddenRows]] as [string, Row[]][] : []),
     ] },
     { id: 'templates', title: 'Templates', icon: 'open', sections: [['Templates', templateRows]] },
+    { id: 'quickcards', title: 'Quick cards', icon: 'list', sections: [['Quick cards', [
+      { label: 'Opens with', search: 'quick cards prefix trigger shortcut ghost', hint: `Type it at the start of a word and the best quick card finishes itself in gray. Tab takes it. Default ${P.qcPrefix.default}`, control: <PrefixField /> },
+      tog(P.qcSpace, 'Expand on space', 'A whole shortcut then space drops its card in, ghost or not.'),
+      { label: 'Manage quick cards', search: 'quick cards import export cardmirror rename delete edit',
+        hint: `${loadCards().length === 1 ? '1 quick card' : `${loadCards().length} quick cards`}. Add one from the Card menu (${keyLabel('addQuickCard')}). Import reads Falcon's export and CardMirror's.`,
+        control: <button className="st-btn" onClick={props.onManageQuickCards}>Manage quick cards…</button> },
+    ]]] },
     { id: 'appearance', title: 'Appearance', icon: 'contrast', sections: [
       ['Theme', [
         { label: 'Theme', hint: 'The colors of Falcon and the page. + makes your own, starting from the one you have on.', wide: true, control: (

@@ -26,6 +26,7 @@
 .cc-nm b { color: var(--u-tx); font-weight: 650; }
 .cc-row[data-src="arg"] .cc-nm { color: var(--u-tx); font-weight: 550; }
 .cc-meta { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--u-mut); }
+.cc-aside { font-family: var(--mono); }
 
 /* badges: CardMirror's labels, each kind its own tint */
 .cc-badge { --t: var(--u-mut); flex: none; width: 36px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px;

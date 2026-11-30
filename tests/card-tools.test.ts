@@ -46,7 +46,7 @@ beforeEach(() => localStorage.clear());
 
 describe('Card menu', () => {
   it('lists the CardMirror sections and keys', () => {
-    expect(CARD_TOOLS.map((s) => s.title)).toEqual(['Condense', 'Excerpt', 'Highlighting']);
+    expect(CARD_TOOLS.map((s) => s.title)).toEqual(['Condense', 'Excerpt', 'Highlighting', 'Quick cards']);
     expect(CARD_TOOLS[0].items.map((i) => i.key)).toEqual(['F3', 'Alt-F3', 'Mod-Alt-F3', undefined, undefined, 'Mod-Alt-Shift-F3']);
     expect(K['Alt-Shift-F8']).toBe(extractCard);
   });
@@ -61,7 +61,8 @@ describe('Card menu', () => {
   });
   it('editing items do nothing in read mode', () => {
     const s = reading(caret(card(), 'First'));
-    for (const it of CARD_TOOLS.flatMap((x) => x.items)) if (it.label !== 'Create Reference') expect(it.run(s, () => {})).toBe(false);
+    // Create Reference only copies, and quick cards keep a copy or open the manager: none of them edit the doc
+    for (const it of CARD_TOOLS.filter((x) => x.title !== 'Quick cards').flatMap((x) => x.items)) if (it.label !== 'Create Reference') expect(it.run(s, () => {})).toBe(false);
   });
 });
 
