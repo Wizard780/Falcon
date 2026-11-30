@@ -31,6 +31,7 @@ import { footnotePlugin } from './footnotes';
 import { NEAR, WINDOW_META, topSet, windowPlugin } from './window';
 import { smartQuotesPlugin } from './quotes';
 import { cardLinksPlugin } from './card-links';
+import { quickCardsPlugin } from './quick-cards/ghost';
 
 /** Paintbrush: while armed, every mouse selection gets the active color, or loses it if it's already all that color. */
 export const brushKey = new PluginKey<{ kind: 'highlight' | 'shading' | null }>('brush');
@@ -168,6 +169,7 @@ export function createState(doc: PMNode = emptyDoc()) {
     plugins: [
       repeatPlugin, // only watches typing and pastes for Redo's repeat, so it can go ahead of everything
       readPlugin, // first, so its keyboard lock runs before the formatting keys
+      quickCardsPlugin, // a live shortcut's Tab, Enter, arrows and Esc, ahead of the keymap and tables (they're Indent, New line...)
       aiCitePlugin,
       multiSelectionPlugin,
       ...navPlugins, // card numbers, dragging cards on the page
