@@ -108,12 +108,18 @@ const selectionClasses = new Plugin({
   },
 });
 
-/** One analytic or undertag line, as its own open slice. Null for anything else. A triple click also copies the empty start of the next line. */
-function inlineLine(slice: Slice): Slice | null {
-  const { firstChild: first, lastChild: last, childCount } = slice.content;
-  if (!first?.isTextblock || (first.attrs.style !== 'analytic' && first.attrs.style !== 'undertag')) return null;
-  if (childCount === 1) return new Slice(slice.content, 1, 1);
-  return childCount === 2 && !last!.content.size ? new Slice(Fragment.from(first), 1, 1) : null;
+/**
+ * A paste that's one line of text, as an open slice that drops into the line it lands on. `ends` is
+ * set when it came with its line break (a triple click copies the empty start of the next line, the
+ * web and plain text often end in one). Null for more than one line, or a table.
+ */
+function oneLine(slice: Slice): { line: Slice; ends: boolean } | null {
+  const kids: PMNode[] = [];
+  slice.content.forEach((n) => kids.push(n));
+  let ends = false;
+  while (kids.length > 1 && kids[kids.length - 1].isTextblock && !kids[kids.length - 1].content.size) { kids.pop(); ends = true; }
+  if (kids.length !== 1 || !kids[0].isTextblock || !kids[0].content.size) return null;
+  return { line: new Slice(Fragment.from(kids[0]), 1, 1), ends };
 }
 
 /** Does a paste here replace all of a line (or land on an empty one)? */
@@ -126,11 +132,12 @@ const pastePlugin = new Plugin({
   props: {
     clipboardSerializer,
     transformPastedHTML: (html) => cleanPastedHTML(html),
-    // a pasted tag or heading keeps its style instead of melting into the line it lands on.
-    // analytics and undertags are just text, so on a line with words they sit right next to them
+    // one line pasted into a line with words goes right in it, like typing (a few words of a tag too: they
+    // take the line's style). A whole copied line pasted at a line's start still goes in as its own line
+    // above, and on an empty line a pasted tag or heading keeps its style
     transformPasted: (slice, view) => {
-      const line = fillsLine(view.state.selection) ? null : inlineLine(slice);
-      if (line) return line;
+      const sel = view.state.selection, one = fillsLine(sel) ? null : oneLine(slice);
+      if (one && !(one.ends && sel.$from.parentOffset === 0)) return one.line;
       const first = slice.content.firstChild;
       if (slice.openStart > 0 && first?.isTextblock && first.attrs.style !== 'normal') return new Slice(slice.content, 0, slice.openEnd);
       return slice;

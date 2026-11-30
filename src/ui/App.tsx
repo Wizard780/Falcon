@@ -17,7 +17,7 @@ import { ago, releaseNotes } from './update';
 import { HIGHLIGHTS, HIGHLIGHT_NAMES, SHADES, schema, type ParaStyle } from '../editor/schema';
 import { buildOutline, outlineOf, currentItem, readSeconds, readSplit, type OutlineItem, type ReadSplit } from '../editor/outline';
 import { toggleColorMark } from '../editor/commands';
-import { fontSizeOf, setFontSize } from '../editor/font-size';
+import { fontSizeOf, setFontSize, stepFontSize } from '../editor/font-size';
 import { FONT_COLORS } from './swatches';
 import { TIMER_EVENT, type TimerRequest } from './timer-event';
 import { TimerWindow, useRoundClocks } from './TimerWindow';
@@ -2536,7 +2536,7 @@ function Toolbar(props: { who: React.ReactNode; sel: SelState | null; run: (c: C
   const fontSize = fontSizeOf(sel);
   // with nothing selected the size applies to what you type next
   const setSize = (pt: number) => run(setFontSize(pt));
-  const bump = (d: number) => setSize((fontSize ?? 11) + d);
+  const bump = (d: number) => run(stepFontSize(d));
 
   // the round's clocks: the speech timer opens the timer window (speech, our prep, their prep); right-click resets it.
   // The prep button, when Settings shows it, is our prep: click to start or pause, right-click to reset

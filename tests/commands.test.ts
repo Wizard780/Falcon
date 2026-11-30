@@ -250,6 +250,48 @@ describe('shrink, case, condense', () => {
     s = run(s, K['Mod-8']);
     expect(body(s)).toContain('{size:7pt}');
   });
+  it('Mod-8 leaves the cite line, undertags and analytics alone, like CardMirror: only card text shrinks', () => {
+    const c = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag')]),
+      schema.node('paragraph', { style: 'undertag' }, [schema.text('a note')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(', Professor at MIT')]),
+      schema.node('paragraph', null, [schema.text('skipped '), schema.text('read', [schema.marks.underline.create()]), schema.text(' and '), schema.text('lit', [schema.marks.emphasis.create()])]),
+      schema.node('paragraph', { style: 'analytic' }, [schema.text('they drop it')]),
+    ]));
+    expect(map(run(caret(c, 'skipped'), K['Mod-8']))).toBe([
+      'tag: Tag', 'undertag: a note', 'normal: [Smith 24]{cite}, Professor at MIT',
+      'normal: [skipped ]{size:8pt}[read]{underline}[ and ]{size:8pt}[lit]{emphasis}', 'analytic: they drop it',
+    ].join('\n'));
+  });
+  it('Mod-8 shrinks the card text from a caret or a selection in the tag or cite, never the tag or cite', () => {
+    const c = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag words')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(', Professor at MIT')]),
+      schema.node('paragraph', null, [schema.text('skipped '), schema.text('read', [schema.marks.underline.create()]), schema.text(' rest')]),
+    ]));
+    const want = 'tag: Tag words\nnormal: [Smith 24]{cite}, Professor at MIT\nnormal: [skipped ]{size:8pt}[read]{underline}[ rest]{size:8pt}';
+    for (const w of ['words', 'Smith', 'Professor', 'skipped']) expect(map(run(caret(c, w), K['Mod-8']))).toBe(want);
+    for (const w of ['Tag words', 'words', 'Smith 24', 'Professor']) expect(map(run(select(c, w), K['Mod-8']))).toBe(want);
+    // a selection from the tag that ends right at the start of the card text (Shift-Down) still counts as the tag
+    expect(map(run(c.apply(c.tr.setSelection(TextSelection.create(c.doc, at(c, 'Tag'), at(c, 'skipped')))), K['Mod-8']))).toBe(want);
+    // a selection over card text still shrinks just that
+    expect(map(run(select(c, 'skipped'), K['Mod-8'])).split('\n')[2]).toBe('normal: [skipped]{size:8pt} [read]{underline} rest');
+  });
+  it('A up and A down step every run from its own size, whatever its format', async () => {
+    const { stepFontSize } = await import('../src/editor/font-size');
+    const pt = (n: number) => schema.marks.size.create({ pt: n });
+    const s0 = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(' quals')]),
+      schema.node('paragraph', null, [schema.text('small', [pt(8)]), schema.text(' plain '), schema.text('read', [schema.marks.underline.create(), schema.marks.highlight.create({ color: 'yellow' })])]),
+    ]));
+    const all = s0.apply(s0.tr.setSelection(TextSelection.create(s0.doc, 0, s0.doc.content.size)));
+    expect(map(run(all, stepFontSize(-1)))).toBe([
+      'tag: [Tag]{size:12pt}', 'normal: [Smith 24]{cite+size:12pt}[ quals]{size:10pt}',
+      'normal: [small]{size:7pt}[ plain ]{size:10pt}[read]{highlight:yellow+size:10pt+underline}',
+    ].join('\n'));
+    expect(map(run(all, stepFontSize(1))).split('\n')[2]).toBe('normal: [small]{size:9pt}[ plain ]{size:12pt}[read]{highlight:yellow+size:12pt+underline}');
+  });
   it('Mod-8 takes every unread word to 8pt before anything goes smaller', () => {
     const s0 = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'first part'], ['normal', 'second part']]);
     // the card starts at 8pt and the rest is normal: it must not step to 7pt
@@ -476,9 +518,19 @@ describe('pasting an analytic', () => {
     expect(pasteInto(src, ...whole, make([['normal', '']]), (s) => s)).toBe('analytic: Second point');
     expect(pasteInto(src, ...whole, make([['normal', 'old']]), (s) => select(s, 'old'))).toBe('analytic: Second point');
   });
-  it('an undertag goes inline too, and a tag still takes its own line', () => {
+  it('an undertag goes inline too, and so do a tag\'s words', () => {
     expect(pasteInto(make([['undertag', 'Note'], ['normal', 'x']]), 1, 5, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toBe('normal: A Note');
-    expect(pasteInto(make([['tag', 'Tag'], ['normal', 'x']]), 1, 4, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toContain('tag: Tag');
+    expect(pasteInto(make([['tag', 'Tag'], ['normal', 'x']]), 1, 4, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toBe('normal: A Tag');
+    const tag = make([['tag', 'Data centers cause blackouts'], ['normal', 'x']]);
+    expect(pasteInto(tag, 6, 14, make([['normal', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('normal: one centers two');
+    expect(pasteInto(tag, 6, 14, make([['tag', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('tag: one centers two');
+    // triple-clicked (it brings its line break) and pasted mid-line: still on that line
+    expect(pasteInto(tag, 1, 31, make([['normal', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('normal: one Data centers cause blackoutstwo');
+  });
+  it('a whole tag line pasted at a line\'s start, or on an empty line, is its own tag line', () => {
+    const tag = make([['tag', 'Tag'], ['normal', 'x']]);
+    expect(pasteInto(tag, 1, 6, make([['normal', 'Smith 24']]), (s) => caret(s, '', 0)).split('\n')).toEqual(['tag: Tag', 'normal: Smith 24']);
+    expect(pasteInto(tag, 1, 4, make([['normal', '']]), (s) => s)).toBe('tag: Tag');
   });
   it('two lines of analytics paste as two lines', () => {
     const two = make([['analytic', 'One'], ['analytic', 'Two'], ['normal', 'x']]);
