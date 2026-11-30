@@ -476,9 +476,19 @@ describe('pasting an analytic', () => {
     expect(pasteInto(src, ...whole, make([['normal', '']]), (s) => s)).toBe('analytic: Second point');
     expect(pasteInto(src, ...whole, make([['normal', 'old']]), (s) => select(s, 'old'))).toBe('analytic: Second point');
   });
-  it('an undertag goes inline too, and a tag still takes its own line', () => {
+  it('an undertag goes inline too, and so do a tag\'s words', () => {
     expect(pasteInto(make([['undertag', 'Note'], ['normal', 'x']]), 1, 5, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toBe('normal: A Note');
-    expect(pasteInto(make([['tag', 'Tag'], ['normal', 'x']]), 1, 4, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toContain('tag: Tag');
+    expect(pasteInto(make([['tag', 'Tag'], ['normal', 'x']]), 1, 4, make([['normal', 'A ']]), (s) => caret(s, 'A ', 2))).toBe('normal: A Tag');
+    const tag = make([['tag', 'Data centers cause blackouts'], ['normal', 'x']]);
+    expect(pasteInto(tag, 6, 14, make([['normal', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('normal: one centers two');
+    expect(pasteInto(tag, 6, 14, make([['tag', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('tag: one centers two');
+    // triple-clicked (it brings its line break) and pasted mid-line: still on that line
+    expect(pasteInto(tag, 1, 31, make([['normal', 'one two']]), (s) => caret(s, 'one ', 4))).toBe('normal: one Data centers cause blackoutstwo');
+  });
+  it('a whole tag line pasted at a line\'s start, or on an empty line, is its own tag line', () => {
+    const tag = make([['tag', 'Tag'], ['normal', 'x']]);
+    expect(pasteInto(tag, 1, 6, make([['normal', 'Smith 24']]), (s) => caret(s, '', 0)).split('\n')).toEqual(['tag: Tag', 'normal: Smith 24']);
+    expect(pasteInto(tag, 1, 4, make([['normal', '']]), (s) => s)).toBe('tag: Tag');
   });
   it('two lines of analytics paste as two lines', () => {
     const two = make([['analytic', 'One'], ['analytic', 'Two'], ['normal', 'x']]);

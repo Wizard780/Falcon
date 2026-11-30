@@ -1,5 +1,5 @@
 // Analytics are free text: a pasted one sits next to the words on the line it lands on, and Backspace at
-// its start puts it on the line above. A pasted tag still takes its own line.
+// its start puts it on the line above. A tag's words pasted after other words go in that line too.
 import { openFalcon, MOD } from '../lib/falcon.mjs';
 
 const f = await openFalcon('analytics-inline');
@@ -66,7 +66,7 @@ const tag = await copy('A real tag');
 await caret('some body text ', 'end');
 await paste(tag);
 now = await lines();
-f.want(now.some((l) => l === 'normal: some body text ') && now.filter((l) => l === 'tag: A real tag').length === 2, `a pasted tag still gets its own line: ${now.join(' | ')}`);
+f.want(now.some((l) => l === 'normal: some body text A real tag') && now.filter((l) => l === 'tag: A real tag').length === 1, `a pasted tag's words go in the line: ${now.join(' | ')}`);
 
 await caret('A real tag', 'start');
 await page.keyboard.press('Backspace');
