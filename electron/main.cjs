@@ -247,7 +247,7 @@ const cardAsks = new Map();
 let cardNext = 0;
 function cardProcess() {
   if (cardHost) return cardHost;
-  const child = (cardHost = utilityProcess.fork(path.join(__dirname, 'cards-host.cjs'), [path.join(app.getPath('userData'), 'card-index.json')], { serviceName: 'Falcon card search' }));
+  const child = (cardHost = utilityProcess.fork(path.join(__dirname, 'cards-host.cjs'), [path.join(app.getPath('userData'), 'card-index.bin')], { serviceName: 'Falcon card search' }));
   child.on('message', (m) => {
     if (m.files) {
       index().files().then((list) => child.postMessage({ files: m.files, list }), (e) => child.postMessage({ files: m.files, error: String(e?.message ?? e) }));
