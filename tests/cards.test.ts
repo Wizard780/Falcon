@@ -92,6 +92,17 @@ describe('the card index', () => {
     expect(search(ix, 'neg').map((h: { tag: string }) => h.tag)).toEqual(['China rises', 'Something else']);
   });
 
+  it('keeps old word numbers through a rebuild, and says when enough are left over to start again', () => {
+    const one = (p: string, tag: string) => ({ path: p, mtime: 0, size: 0, bad: false, name: p, cards: [[tag, 'Cite 20', `h ${tag}`]] });
+    const a = CS.build([one('a', 'alpha beta gamma'), one('b', 'delta')]);
+    expect(a.stale).toBe(false);
+    const b = CS.build([one('a', 'omega'), { ...one('b', ''), keep: 1 }], a);
+    expect(search(b, 'omega').map((h: { tag: string }) => h.tag)).toEqual(['omega']);
+    expect(search(b, 'alpha')).toEqual([]);
+    expect(search(b, 'delta').map((h: { path: string }) => h.path)).toEqual(['b']);
+    expect(b.stale).toBe(true); // alpha, beta, gamma and their heading belong to no card now
+  });
+
   // The index has to give exactly what reading every card gives (tests/cards-reference.cjs), on text built to hit
   // the edges: parts of words, accents, curly quotes, emoji, the same card in several files, repeated query words.
   it('gives exactly what reading every card gives', async () => {

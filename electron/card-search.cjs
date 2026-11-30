@@ -10,7 +10,7 @@ const fsp = require('node:fs/promises');
 
 const SPACE = /\s+/;
 const HEADS_SPLIT = /[\s\u0001]+/;
-const MAGIC = 'FALCONCARDS3';
+const MAGIC = 'FALCONCARDS4';
 const WORD = /[\p{L}\p{N}]/u;
 const enc = new TextEncoder();
 
@@ -156,34 +156,44 @@ function finish(ix) {
   ix.nOff = nInv.off; ix.nRows = nInv.rows;
   ix.tc = tokenList(ix.tcList); ix.hv = tokenList(ix.hvList); ix.nv = tokenList(nv.list);
   // the same card saved in several files (same tag and cite, ignoring case) is one group
-  const byHash = new Map(), rep = [];
-  ix.group = new Uint32Array(N);
-  for (let i = 0; i < N; i++) {
-    let k = ix.gh[i], g;
-    while ((g = byHash.get(k)) !== undefined && ix.gh2[rep[g]] !== ix.gh2[i]) k++;
-    if (g === undefined) { g = rep.length; rep.push(i); byHash.set(k, g); }
-    ix.group[i] = g;
+  // (worked out when the index is built, and kept on disk with it)
+  if (!ix.group) {
+    const byHash = new Map(), rep = [];
+    ix.group = new Uint32Array(N);
+    for (let i = 0; i < N; i++) {
+      let k = ix.gh[i], g;
+      while ((g = byHash.get(k)) !== undefined && ix.gh2[rep[g]] !== ix.gh2[i]) k++;
+      if (g === undefined) { g = rep.length; rep.push(i); byHash.set(k, g); }
+      ix.group[i] = g;
+    }
+    ix.G = rep.length;
   }
-  ix.G = rep.length;
   // for a word of one letter (typed as the next word starts): which letters each card's tag and cite have, and which
   // start a word, as bits, so checking a card is one test instead of reading its tokens
-  const tHas = new Uint32Array(ix.tc.n), tStart = new Uint32Array(ix.tc.n);
   ix.tFirst = new Uint16Array(ix.tc.n);
-  ix.tcList.forEach((t, k) => {
-    ix.tFirst[k] = t.charCodeAt(0);
-    for (let i = 0; i < t.length; i++) {
-      const b = t.charCodeAt(i) - 97;
-      if (b < 0 || b > 25) continue;
-      tHas[k] |= 1 << b;
-      if (i === 0 || !isWordAt(t, i)) tStart[k] |= 1 << b;
+  ix.tcList.forEach((t, k) => { ix.tFirst[k] = t.charCodeAt(0); });
+  if (!ix.has) {
+    const tHas = new Uint32Array(ix.tc.n), tStart = new Uint32Array(ix.tc.n);
+    ix.tcList.forEach((t, k) => {
+      for (let i = 0; i < t.length; i++) {
+        const b = t.charCodeAt(i) - 97;
+        if (b < 0 || b > 25) continue;
+        tHas[k] |= 1 << b;
+        if (i === 0 || !isWordAt(t, i)) tStart[k] |= 1 << b;
+      }
+    });
+    ix.has = new Uint32Array(N); ix.starts = new Uint32Array(N);
+    for (let c = 0; c < N; c++) {
+      let h = 0, st = 0;
+      for (let i = ix.cardStart[c], e = ix.cardStart[c + 1]; i < e; i++) { h |= tHas[ix.toks[i]]; st |= tStart[ix.toks[i]]; }
+      ix.has[c] = h; ix.starts[c] = st;
     }
-  });
-  ix.has = new Uint32Array(N); ix.starts = new Uint32Array(N);
-  for (let c = 0; c < N; c++) {
-    let h = 0, st = 0;
-    for (let i = ix.cardStart[c], e = ix.cardStart[c + 1]; i < e; i++) { h |= tHas[ix.toks[i]]; st |= tStart[ix.toks[i]]; }
-    ix.has[c] = h; ix.starts[c] = st;
   }
+  // a rebuild keeps old token and heading numbers, so ones no card has any more pile up: worth starting over when many do
+  let dead = 0;
+  for (let t = 0; t < ix.tc.n; t++) if (ix.tcOff[t + 1] === ix.tcOff[t]) dead++;
+  for (let h = 0; h < heads.length; h++) if (hc[h + 1] === hc[h]) dead++;
+  ix.stale = dead > (ix.tc.n + heads.length) / 4;
   // scratch space for searching
   ix.tcFlag = new Uint8Array(ix.tc.n);
   ix.headScore = new Uint8Array(heads.length); ix.fileScore = new Uint8Array(F);
@@ -240,13 +250,14 @@ function candidates(v, w) {
 const ARRAYS = [
   ['fileFirst', Uint32Array], ['hStart', Uint32Array], ['hToks', Uint32Array], ['headOf', Uint32Array], ['cite1', Int32Array],
   ['hasCite', Uint8Array], ['gh', Float64Array], ['gh2', Uint32Array], ['cardStart', Uint32Array], ['toks', Uint32Array],
-  ['tcOff', Uint32Array], ['tcRows', Uint32Array], ['strOff', Uint32Array], ['blob', Uint8Array],
+  ['tcOff', Uint32Array], ['tcRows', Uint32Array], ['strOff', Uint32Array], ['group', Uint32Array], ['has', Uint32Array],
+  ['starts', Uint32Array], ['blob', Uint8Array],
 ];
 
 /** Writes the index to `file` (through a temp file, so a crash never leaves half of one). */
 async function save(ix, file) {
   const head = Buffer.from(JSON.stringify({
-    N: ix.N, files: ix.files.map((f) => [f.path, f.mtime, f.size, f.bad, f.name]), heads: ix.heads, tc: ix.tcList, hv: ix.hvList,
+    N: ix.N, G: ix.G, files: ix.files.map((f) => [f.path, f.mtime, f.size, f.bad, f.name]), heads: ix.heads, tc: ix.tcList, hv: ix.hvList,
     lens: ARRAYS.map(([k]) => ix[k].length),
   }));
   const pre = Buffer.alloc(24);
@@ -275,7 +286,7 @@ async function load(file) {
     if (buf.byteOffset % 8) buf = Buffer.from(buf); // typed arrays need aligned memory
     const hl = buf.readUInt32LE(16);
     const h = JSON.parse(buf.toString('utf8', 24, 24 + hl));
-    const ix = { N: h.N, files: h.files.map(([path, mtime, size, bad, name]) => ({ path, mtime, size, bad, name })), heads: h.heads, tcList: h.tc, hvList: h.hv };
+    const ix = { N: h.N, G: h.G, files: h.files.map(([path, mtime, size, bad, name]) => ({ path, mtime, size, bad, name })), heads: h.heads, tcList: h.tc, hvList: h.hv };
     let at = 24 + hl;
     ARRAYS.forEach(([k, T], i) => {
       at += (8 - (at % 8)) % 8;
@@ -284,7 +295,7 @@ async function load(file) {
       ix[k] = new T(buf.buffer, buf.byteOffset + at, n);
       at += n * T.BYTES_PER_ELEMENT;
     });
-    if (ix.fileFirst.length !== ix.files.length + 1 || ix.cardStart.length !== ix.N + 1 || ix.strOff.length !== 2 * ix.N + 1) return null;
+    if (ix.fileFirst.length !== ix.files.length + 1 || ix.cardStart.length !== ix.N + 1 || ix.strOff.length !== 2 * ix.N + 1 || ix.group.length !== ix.N || !(ix.G >= 0)) return null;
     return finish(ix);
   } catch { return null; }
 }
@@ -531,4 +542,4 @@ function top(xs, limit, keys) {
   return out;
 }
 
-module.exports = { build, load, save, query, card, cardsOf, tune, _m: { prepWord, walk, mark, matchTokens } };
+module.exports = { build, load, save, query, card, cardsOf, tune };

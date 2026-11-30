@@ -177,13 +177,15 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease } =
   function index() {
     if (ix) return ix;
     const list = [];
+    // start over (every card read out of the old index) once it's carrying a lot of words no card has any more
+    const old = built && !built.stale ? built : null;
     for (const [p, f] of files) {
       const base = { path: p, mtime: f.mtime, size: f.size, bad: f.bad, name: nameOf(p) };
       if (f.cards) list.push({ ...base, cards: f.cards });
-      else if (f.ix === built) list.push({ ...base, keep: f.at });
+      else if (f.ix === old) list.push({ ...base, keep: f.at });
       else list.push({ ...base, cards: CS.cardsOf(f.ix, f.at) });
     }
-    ix = built = CS.build(list, built);
+    ix = built = CS.build(list, old);
     // the cards are in the index now: point at them there instead of keeping a second copy
     ix.files.forEach((f, at) => { const e = files.get(f.path); if (e) { delete e.cards; e.ix = ix; e.at = at; } });
     hiddenFiles = null;

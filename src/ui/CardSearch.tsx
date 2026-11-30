@@ -36,13 +36,14 @@ export function CardSearch(props: {
     return () => { live = false; };
   }, [open]);
 
-  // ask on each change (a moment after typing stops), and again every so often while the index is still reading files
+  // ask on every change (a search takes a few ms, so there's no waiting for typing to stop), and again every so often
+  // while the index is still reading files; an answer that comes back after the query changed is dropped
   const scanning = !!status?.scanning;
   useEffect(() => {
     if (!open || !bridge.searchCards) return;
     let live = true;
     const ask = () => bridge.searchCards!(query, loadHidden()).then((r) => { if (live) { setHits(r.hits); setStatus(r.status); } }, () => {});
-    const t = setTimeout(ask, query ? 60 : 0);
+    const t = setTimeout(ask, 0);
     const again = scanning ? setInterval(ask, 800) : 0;
     return () => { live = false; clearTimeout(t); clearInterval(again); };
   }, [open, query, scanning]);
