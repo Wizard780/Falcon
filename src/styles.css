@@ -362,21 +362,19 @@ button.b:active { transform: scale(.97); }
 .toast button { height: 24px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease); }
 .toast button:hover { background: var(--u-hover); }
 
-/* home: the start screen and ⌘T. The graphite chrome lit from behind: a soft light, the dot field, and a glow
-   in the pen color under the file you point at, drawn as a page in Verbatim's styles */
+/* home: the start screen and ⌘T. Plain graphite, nothing behind it: the file you point at, drawn as a page in
+   Verbatim's styles, is the one lit thing. (A dot-field canvas, glows and a blur here cost ~100 MB of GPU memory.) */
 .home { position: absolute; top: 0; bottom: 0; left: var(--strip-w); right: 0; z-index: 260; overflow: hidden; background: var(--u-deep); color: var(--u-tx); font: 14px/1.4 var(--ui-font); user-select: none;
-  --texture-ink: var(--u-texture); --texture-hot: var(--ink-ui);
-  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms; }
-.home.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s; }
-.hm-bg { position: absolute; inset: 0; pointer-events: none;
-  -webkit-mask-image: radial-gradient(ellipse 80% 90% at 70% 25%, #000 0, rgba(0, 0, 0, .45) 50%, transparent 90%); mask-image: radial-gradient(ellipse 80% 90% at 70% 25%, #000 0, rgba(0, 0, 0, .45) 50%, transparent 90%); }
+  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; display: none;
+  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms, display 0s 300ms allow-discrete; }
+/* closed, Home is display:none, not just invisible: hidden but displayed it kept ~100 MB of graphics memory under the open file */
+.home.open { display: block; opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s, display 0s; }
+/* fade in from display:none (⌘T), but not at launch: a launch fade left the GPU holding ~100 MB more in a third of runs */
+@starting-style { .home.open[data-fade] { opacity: 0; transform: translateY(8px); } }
 .ai-busy { background: color-mix(in srgb, #00DAFF 25%, transparent); border-radius: 2px; }
 .ai-busy.ai-flash { animation: ai-flash 300ms ease-out; }
 @keyframes ai-flash { from { background: color-mix(in srgb, #00DAFF 65%, transparent); } }
 .st-area { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--u-line); background: transparent; color: var(--u-tx); font: inherit; font-size: 12.5px; line-height: 1.45; resize: vertical; }
-.hm-glow { position: absolute; inset: 0; pointer-events: none;
-  background: radial-gradient(1000px 560px at 16% -14%, color-mix(in srgb, var(--u-tx) 6%, transparent), transparent 70%),
-    linear-gradient(180deg, transparent 55%, rgba(0, 0, 0, calc(.3 * var(--u-sh)))); }
 .hm-sc { position: absolute; inset: 0; overflow: auto; z-index: 1; container-type: inline-size; }
 .hm-in { position: relative; max-width: 1160px; margin: 0 auto; padding: 72px 48px 56px; }
 .hm-brand { display: flex; align-items: center; gap: 18px; }
@@ -396,7 +394,7 @@ button.b:active { transform: scale(.97); }
 .hm-title { margin: 0; font-size: 44px; font-weight: 600; line-height: 1; letter-spacing: -.022em; color: var(--u-tx); } /* same tight setting as the logo lockup */
 .hm-ch { position: relative; top: 0; } /* each letter, so the falcon can drop them in one by one; inline, so the word keeps its kerning */
 .hm-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-.hm-act { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 12px; border-radius: 8px; background: color-mix(in srgb, var(--u-card) 75%, transparent);
+.hm-act { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 12px; border-radius: 8px;
   box-shadow: inset 0 0 0 1px var(--u-line), var(--u-top); color: var(--u-tx); font-size: 13.5px; cursor: pointer; transition: background 150ms var(--u-ease), box-shadow 150ms var(--u-ease), transform 150ms var(--u-ease); }
 .hm-act svg { color: var(--u-mut); }
 .hm-act:hover { background: var(--u-raised); box-shadow: inset 0 0 0 1px var(--u-ctl-on), var(--u-top); }
@@ -438,16 +436,13 @@ button.b:active { transform: scale(.97); }
 .hm-keys kbd + kbd { margin-left: -2px; }
 .home button:focus-visible { outline: 2px solid color-mix(in srgb, var(--u-tx) 50%, transparent); outline-offset: -2px; }
 .home .hm-row:focus-visible { outline: none; } /* focus lights the row, so the lit row is the focus mark */
-/* the desk: a page for the file, a second sheet under it, a glow in the pen color behind both, and a glass caption over its foot */
+/* the desk: a page for the file, a second sheet under it, and a caption over its foot */
 /* as tall as the window leaves room for, so the caption stays on screen */
-.hm-desk { position: relative; isolation: isolate; height: clamp(400px, calc(100vh - 340px), 640px); margin-top: 36px; }
-.hm-desk::before { content: ''; position: absolute; z-index: -1; inset: -100px -40px -40px; pointer-events: none;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--ink-ui) 15%, transparent), transparent); }
-/* the glow holds still: breathing, it repainted the caption's blur over it every frame, a quarter of a core while Home sat open */
+.hm-desk { position: relative; height: clamp(400px, calc(100vh - 340px), 640px); margin-top: 36px; }
 .hm-sheet { position: absolute; top: 0; bottom: 56px; left: 50%; width: min(100%, 480px); translate: -50% 0; border-radius: 3px; background: var(--page); }
-.hm-under { transform: rotate(2.6deg) translate(16px, 8px); opacity: .5; box-shadow: 0 24px 60px rgba(0, 0, 0, calc(.4 * var(--u-sh))); }
+.hm-under { transform: rotate(2.6deg) translate(16px, 8px); opacity: .35; }
 .hm-page { overflow: hidden; padding: 34px 38px; color: var(--doc-ink); font-family: var(--doc-font); cursor: default;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .2), 0 32px 80px rgba(0, 0, 0, calc(.55 * var(--u-sh))); animation: hm-page 260ms var(--u-ease) both; }
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .2), 0 12px 32px rgba(0, 0, 0, calc(.35 * var(--u-sh))); animation: hm-page 260ms var(--u-ease) backwards; } /* backwards, not both: a held end frame keeps the page on its own layer */
 .hm-page::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 40%; background: linear-gradient(transparent, var(--page) 80%); pointer-events: none; }
 @keyframes hm-page { from { opacity: 0; transform: translateY(6px); } }
 .hm-page p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -468,7 +463,7 @@ button.b:active { transform: scale(.97); }
 .sh-body i.ul { opacity: .7; }
 .sh-body i.hl { height: 7px; margin: 0; opacity: 1; background: linear-gradient(transparent 2px, var(--doc-ink) 2px, var(--doc-ink) 5px, transparent 5px), var(--ink); }
 .hm-cap { position: absolute; left: 50%; bottom: 24px; width: min(calc(100% - 48px), 440px); translate: -50% 0; display: flex; align-items: center; gap: 16px; padding: 14px 12px 14px 18px; border-radius: 12px;
-  background: color-mix(in srgb, var(--u-deep) 78%, transparent); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+  background: var(--u-card); /* solid: a live blur here kept its own layer redrawn over the page */
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 9%, transparent), var(--u-top), 0 16px 40px rgba(0, 0, 0, calc(.45 * var(--u-sh))); }
 .cap-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .cap-t b, .cap-t span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
