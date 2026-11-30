@@ -165,20 +165,74 @@ function finish(ix) {
     ix.group[i] = g;
   }
   ix.G = rep.length;
+  // for a word of one letter (typed as the next word starts): which letters each card's tag and cite have, and which
+  // start a word, as bits, so checking a card is one test instead of reading its tokens
+  const tHas = new Uint32Array(ix.tc.n), tStart = new Uint32Array(ix.tc.n);
+  ix.tFirst = new Uint16Array(ix.tc.n);
+  ix.tcList.forEach((t, k) => {
+    ix.tFirst[k] = t.charCodeAt(0);
+    for (let i = 0; i < t.length; i++) {
+      const b = t.charCodeAt(i) - 97;
+      if (b < 0 || b > 25) continue;
+      tHas[k] |= 1 << b;
+      if (i === 0 || !isWordAt(t, i)) tStart[k] |= 1 << b;
+    }
+  });
+  ix.has = new Uint32Array(N); ix.starts = new Uint32Array(N);
+  for (let c = 0; c < N; c++) {
+    let h = 0, st = 0;
+    for (let i = ix.cardStart[c], e = ix.cardStart[c + 1]; i < e; i++) { h |= tHas[ix.toks[i]]; st |= tStart[ix.toks[i]]; }
+    ix.has[c] = h; ix.starts[c] = st;
+  }
   // scratch space for searching
-  ix.tcFlag = new Uint8Array(ix.tc.n); ix.hFlag = new Uint8Array(ix.hv.n); ix.nFlag = new Uint8Array(ix.nv.n);
+  ix.tcFlag = new Uint8Array(ix.tc.n);
   ix.headScore = new Uint8Array(heads.length); ix.fileScore = new Uint8Array(F);
-  ix.ws = new Uint8Array(N); ix.gAt = new Int32Array(ix.G).fill(-1);
+  ix.ws = new Uint8Array(N);
+  ix.gAt = new Int32Array(ix.G).fill(-1); ix.gScore = new Uint16Array(ix.G); ix.gCopies = new Uint32Array(ix.G); ix.gMtime = new Float64Array(ix.G);
   return ix;
 }
 
-/** Tokens joined by newlines (never inside a token), and where each starts. */
+/** A token list, and for each character and each pair of characters next to each other, the tokens that have it:
+ *  a word's tokens are all among the tokens with its rarest pair, so only those are looked at. */
 function tokenList(list) {
-  const start = new Uint32Array(list.length + 1);
-  let at = 0;
-  for (let i = 0; i < list.length; i++) { start[i] = at; at += list[i].length + 1; }
-  start[list.length] = at;
-  return { text: list.join('\n') + '\n', start, n: list.length };
+  const n = list.length;
+  // pairs of ascii characters (nearly all of them) are counted in a table; the rest in a map
+  const uniN = new Uint32Array(65537), biN = new Uint32Array(16385), other = new Map();
+  const uniS = new Int32Array(65536).fill(-1), biS = new Int32Array(16384).fill(-1);
+  const each = (t, s, uni, bi, more) => {
+    for (let i = 0; i < s.length; i++) {
+      const a = s.charCodeAt(i);
+      if (uniS[a] !== t) { uniS[a] = t; uni(a); }
+      if (i + 1 < s.length) {
+        const b = s.charCodeAt(i + 1);
+        if (a < 128 && b < 128) { const k = (a << 7) | b; if (biS[k] !== t) { biS[k] = t; bi(k); } } else more(a * 65536 + b);
+      }
+    }
+  };
+  for (let t = 0; t < n; t++) each(t, list[t], (a) => uniN[a + 1]++, (k) => biN[k + 1]++, (k) => { const o = other.get(k); if (!o) other.set(k, { last: t, n: 1 }); else if (o.last !== t) { o.last = t; o.n++; } });
+  for (let i = 0; i < 65536; i++) uniN[i + 1] += uniN[i];
+  for (let i = 0; i < 16384; i++) biN[i + 1] += biN[i];
+  const uni = new Uint32Array(uniN[65536]), bi = new Uint32Array(biN[16384]);
+  const uf = uniN.slice(0, 65536), bf = biN.slice(0, 16384);
+  for (const o of other.values()) { o.rows = new Uint32Array(o.n); o.n = 0; o.last = -1; }
+  uniS.fill(-1); biS.fill(-1);
+  for (let t = 0; t < n; t++) each(t, list[t], (a) => { uni[uf[a]++] = t; }, (k) => { bi[bf[k]++] = t; }, (k) => { const o = other.get(k); if (o.last !== t) { o.last = t; o.rows[o.n++] = t; } });
+  return { list, n, uniOff: uniN, uni, biOff: biN, bi, other };
+}
+
+const NONE = new Uint32Array(0);
+/** The tokens that could have `w` in them: those with its rarest character pair (or its one character). */
+function candidates(v, w) {
+  if (w.length === 1) { const a = w.charCodeAt(0); return v.uni.subarray(v.uniOff[a], v.uniOff[a + 1]); }
+  let best = null;
+  for (let i = 0; i + 1 < w.length; i++) {
+    const a = w.charCodeAt(i), b = w.charCodeAt(i + 1);
+    let rows;
+    if (a < 128 && b < 128) { const k = (a << 7) | b; rows = v.bi.subarray(v.biOff[k], v.biOff[k + 1]); } else rows = v.other.get(a * 65536 + b)?.rows ?? NONE;
+    if (!best || rows.length < best.length) best = rows;
+    if (!best.length) break;
+  }
+  return best;
 }
 
 // ---------- disk ----------
@@ -263,74 +317,112 @@ const isWordAt = (text, i) => {
   return WORD.test(String.fromCodePoint(c));
 };
 
-/** Marks every token in `v` that contains `w` (in `flag`), and gives their ids. */
-function matchTokens(v, w, flag) {
-  const out = [];
-  const { text, start, n } = v;
-  let tok = -1, end = 0;
-  // a word has no newline in it, so each place it shows up is inside one token
-  for (let i = text.indexOf(w); i >= 0; i = text.indexOf(w, i + 1)) {
-    if (i >= end) {
-      let lo = 0, hi = n - 1;
-      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (start[m] <= i) lo = m; else hi = m - 1; }
-      tok = lo; end = start[lo + 1] - 1;
-      out.push(tok);
-      flag[tok] = HIT;
-    }
-    if (i === start[tok]) flag[tok] |= START | PREFIX;
-    else if (!(flag[tok] & START) && !isWordAt(text, i)) flag[tok] |= START;
+/** The tokens of `v` that contain `w`, and for each: HIT, START (somewhere at the start of a word), PREFIX. */
+function matchTokens(v, w) {
+  const toks = [], flags = [];
+  for (const t of candidates(v, w)) {
+    const s = v.list[t];
+    let i = s.indexOf(w);
+    if (i < 0) continue;
+    let f = HIT;
+    if (i === 0) f |= START | PREFIX;
+    else for (; i >= 0; i = s.indexOf(w, i + 1)) if (!isWordAt(s, i)) { f |= START; break; }
+    toks.push(t); flags.push(f);
   }
-  return out;
+  return { toks, flags };
 }
 
-/** One query word: marks its tokens, headings and files, and how many cards walking them would touch. */
-function prepWord(ix, w) {
-  const tcToks = matchTokens(ix.tc, w, ix.tcFlag);
-  const hToks = matchTokens(ix.hv, w, ix.hFlag);
-  const nToks = matchTokens(ix.nv, w, ix.nFlag);
+/** One query word: its tokens, the headings and files with it and how well, and how many cards walking them all
+ *  would touch. Nothing is marked yet (see mark()). */
+function prepWord(ix, w, n) {
+  const tc = matchTokens(ix.tc, w), hv = matchTokens(ix.hv, w), nv = matchTokens(ix.nv, w);
   let cost = 0;
-  for (const t of tcToks) cost += ix.tcOff[t + 1] - ix.tcOff[t];
-  const heads = [], files = [];
-  for (const t of hToks) {
-    const s = ix.hFlag[t] & START ? 2 : 1;
-    for (let i = ix.hOff[t]; i < ix.hOff[t + 1]; i++) { const h = ix.hRows[i]; if (!ix.headScore[h]) heads.push(h); if (s > ix.headScore[h]) ix.headScore[h] = s; }
-  }
+  for (const t of tc.toks) cost += ix.tcOff[t + 1] - ix.tcOff[t];
+  const heads = [], headS = [], files = [], fileS = [];
+  const best = (rows, off, list, scores, toks, flags) => {
+    const at = new Map();
+    toks.forEach((t, k) => {
+      const s = flags[k] & START ? 2 : 1;
+      for (let i = off[t]; i < off[t + 1]; i++) { const r = rows[i], j = at.get(r); if (j === undefined) { at.set(r, list.length); list.push(r); scores.push(s); } else if (s > scores[j]) scores[j] = s; }
+    });
+  };
+  best(ix.hRows, ix.hOff, heads, headS, hv.toks, hv.flags);
+  best(ix.nRows, ix.nOff, files, fileS, nv.toks, nv.flags);
   for (const h of heads) cost += ix.hcOff[h + 1] - ix.hcOff[h];
-  for (const t of nToks) {
-    const s = ix.nFlag[t] & START ? 2 : 1;
-    for (let i = ix.nOff[t]; i < ix.nOff[t + 1]; i++) { const f = ix.nRows[i]; if (!ix.fileScore[f]) files.push(f); if (s > ix.fileScore[f]) ix.fileScore[f] = s; }
-  }
   for (const f of files) cost += ix.fileFirst[f + 1] - ix.fileFirst[f];
-  return { w, tcToks, hToks, nToks, heads, files, cost };
+  return { w, n, tc, heads, headS, files, fileS, cost };
 }
 
-function clearWord(ix, p) {
-  for (const t of p.tcToks) ix.tcFlag[t] = 0;
-  for (const t of p.hToks) ix.hFlag[t] = 0;
-  for (const t of p.nToks) ix.nFlag[t] = 0;
-  for (const h of p.heads) ix.headScore[h] = 0;
-  for (const f of p.files) ix.fileScore[f] = 0;
+/** Marks word p's tokens, headings and files in the shared arrays (on), or clears them again (off). */
+function mark(ix, p, on) {
+  p.tc.toks.forEach((t, k) => { ix.tcFlag[t] = on ? p.tc.flags[k] : 0; });
+  p.heads.forEach((h, k) => { ix.headScore[h] = on ? p.headS[k] : 0; });
+  p.files.forEach((f, k) => { ix.fileScore[f] = on ? p.fileS[k] : 0; });
 }
 
 const bonus = (ix, c) => (ix.cite1[c] >= 0 && ix.tcFlag[ix.cite1[c]] & PREFIX ? 1 : 0);
 
-/** Card c's score for the marked word (0: not in it): tag and cite 3, headings and file name 1, doubled at the start
- *  of a word, +1 when the cite starts with it (the author). */
-function scoreOne(ix, c) {
-  let best = 0;
-  for (let i = ix.cardStart[c], e = ix.cardStart[c + 1]; i < e && best < 6; i++) {
-    const f = ix.tcFlag[ix.toks[i]];
-    if (f) best = f & START ? 6 : 3;
-  }
-  if (!best) best = Math.max(ix.headScore[ix.headOf[c]], ix.fileScore[ix.fileOf[c]]);
-  return best && best + bonus(ix, c);
+/** At most how many cards walking `w`'s postings would touch: no token is checked, so it's quick. */
+function estimate(ix, w) {
+  let cost = 0;
+  for (const t of candidates(ix.tc, w)) cost += ix.tcOff[t + 1] - ix.tcOff[t];
+  return cost;
+}
+
+/** Scores cards one at a time for `w` (0: not in it), looking only at the tokens, heading and file of those cards:
+ *  tag and cite 3, headings and file name 1, doubled at the start of a word, +1 when the cite starts with it. */
+function byCard(ix, w) {
+  const tok = new Int8Array(ix.tc.n).fill(-1), head = new Map(), file = new Map();
+  const flagOf = (t) => {
+    if (tok[t] < 0) {
+      const s = ix.tc.list[t];
+      let i = s.indexOf(w), f = 0;
+      if (i === 0) f = HIT | START | PREFIX;
+      else if (i > 0) { f = HIT; for (; i >= 0; i = s.indexOf(w, i + 1)) if (!isWordAt(s, i)) { f |= START; break; } }
+      tok[t] = f;
+    }
+    return tok[t];
+  };
+  // a heading or file name as one string: the same answer as its tokens give
+  const textScore = (text) => (text.includes(w) ? (atStart(text, w) ? 2 : 1) : 0);
+  const bit = w.length === 1 && w >= 'a' && w <= 'z' ? 1 << (w.charCodeAt(0) - 97) : 0;
+  if (bit) return (c) => {
+    let best = ix.starts[c] & bit ? 6 : ix.has[c] & bit ? 3 : 0;
+    if (!best) {
+      const h = ix.headOf[c], f = ix.fileOf[c];
+      let hs = head.get(h); if (hs === undefined) head.set(h, (hs = textScore(ix.heads[h].toLowerCase())));
+      let fs = file.get(f); if (fs === undefined) file.set(f, (fs = textScore(ix.files[f].name)));
+      best = Math.max(hs, fs);
+    }
+    return best && best + (ix.cite1[c] >= 0 && ix.tFirst[ix.cite1[c]] === w.charCodeAt(0) ? 1 : 0);
+  };
+  return (c) => {
+    let best = 0;
+    for (let i = ix.cardStart[c], e = ix.cardStart[c + 1]; i < e && best < 6; i++) {
+      const f = flagOf(ix.toks[i]);
+      if (f) best = f & START ? 6 : 3;
+    }
+    if (!best) {
+      const h = ix.headOf[c], f = ix.fileOf[c];
+      let hs = head.get(h); if (hs === undefined) head.set(h, (hs = textScore(ix.heads[h].toLowerCase())));
+      let fs = file.get(f); if (fs === undefined) file.set(f, (fs = textScore(ix.files[f].name)));
+      best = Math.max(hs, fs);
+    }
+    return best && best + (ix.cite1[c] >= 0 && flagOf(ix.cite1[c]) & PREFIX ? 1 : 0);
+  };
+}
+
+/** True when `w` shows up in `text` at the start of a word. */
+function atStart(text, w) {
+  for (let i = text.indexOf(w); i >= 0; i = text.indexOf(w, i + 1)) if (i === 0 || !isWordAt(text, i)) return true;
+  return false;
 }
 
 /** Every card with the marked word, by walking its postings: cards ascending, and their scores. */
 function walk(ix, p) {
   const ws = ix.ws;
   let touched = 0;
-  for (const t of p.tcToks) {
+  for (const t of p.tc.toks) {
     const s = ix.tcFlag[t] & START ? 6 : 3;
     for (let i = ix.tcOff[t], e = ix.tcOff[t + 1]; i < e; i++) { const c = ix.tcRows[i]; if (ws[c] < s) { if (!ws[c]) touched++; ws[c] = s; } }
   }
@@ -350,7 +442,7 @@ function walk(ix, p) {
     // fewer: list each once (the high bit marks it listed), then sort
     let k = 0;
     const add = (c) => { if (!(ws[c] & 0x80)) { cards[k++] = c; ws[c] |= 0x80; } };
-    for (const t of p.tcToks) for (let i = ix.tcOff[t], e = ix.tcOff[t + 1]; i < e; i++) add(ix.tcRows[i]);
+    for (const t of p.tc.toks) for (let i = ix.tcOff[t], e = ix.tcOff[t + 1]; i < e; i++) add(ix.tcRows[i]);
     for (const h of p.heads) for (let i = ix.hcOff[h], e = ix.hcOff[h + 1]; i < e; i++) add(ix.hcRows[i]);
     for (const f of p.files) for (let c = ix.fileFirst[f], e = ix.fileFirst[f + 1]; c < e; c++) add(c);
     cards.sort();
@@ -370,17 +462,24 @@ function query(ix, q, limit = 60, hidden = null) {
   const times = new Map();
   for (const w of ws) times.set(w, (times.get(w) ?? 0) + 1);
   // the word in the fewest cards goes first; each next one is checked card by card when that's cheaper
-  const order = [...times.keys()].map((w) => { const p = prepWord(ix, w); clearWord(ix, p); return p; }).sort((a, b) => a.cost - b.cost);
+  // the word in the fewest cards goes first (by a quick upper bound: the postings of every token that might have it);
+  // each next one is checked card by card when there are far fewer cards left than it has postings
+  const order = [...times].map(([w, n]) => ({ w, n, cost: estimate(ix, w) })).sort((a, b) => a.cost - b.cost);
   let cards = null, scores = null;
-  for (const { w } of order) {
-    const p = prepWord(ix, w), n = times.get(w);
+  for (const { w, n, cost } of order) {
+    if (cards && cards.length * tune.byCard < cost) {
+      const one = byCard(ix, w);
+      let j = 0;
+      for (let k = 0; k < cards.length; k++) { const s = one(cards[k]); if (s) { cards[j] = cards[k]; scores[j++] = scores[k] + s * n; } }
+      cards = cards.subarray(0, j); scores = scores.subarray(0, j);
+      if (!cards.length) return [];
+      continue;
+    }
+    const p = prepWord(ix, w, n);
+    mark(ix, p, true);
     if (!cards) {
       ({ cards, scores } = walk(ix, p));
       if (n > 1) for (let k = 0; k < scores.length; k++) scores[k] *= n;
-    } else if (cards.length * tune.byCard < p.cost) {
-      let j = 0;
-      for (let k = 0; k < cards.length; k++) { const s = scoreOne(ix, cards[k]); if (s) { cards[j] = cards[k]; scores[j++] = scores[k] + s * n; } }
-      cards = cards.subarray(0, j); scores = scores.subarray(0, j);
     } else {
       const o = walk(ix, p);
       let j = 0, m = 0;
@@ -390,23 +489,29 @@ function query(ix, q, limit = 60, hidden = null) {
       }
       cards = cards.subarray(0, j); scores = scores.subarray(0, j);
     }
-    clearWord(ix, p);
+    mark(ix, p, false);
     if (!cards.length) return [];
   }
   // one group per card saved in several files, shown as its newest copy (cards in order, like reading them all)
-  const gAt = ix.gAt, gs = [];
+  const { gAt, gScore, gCopies, gMtime } = ix, gs = new Grow(Uint32Array, 1 << 10);
   for (let k = 0; k < cards.length; k++) {
     const c = cards[k], f = ix.fileOf[c];
     if (hidden && hidden[f]) continue;
-    const g = ix.group[c], at = gAt[g], mtime = ix.files[f].mtime;
-    if (at < 0) { gAt[g] = gs.length; gs.push({ c, mtime, score: scores[k], copies: 1, g }); }
-    else { const x = gs[at]; x.copies++; if (mtime > x.mtime) { x.c = c; x.mtime = mtime; x.score = Math.max(scores[k], x.score); } }
+    const g = ix.group[c], mtime = ix.files[f].mtime;
+    if (gAt[g] < 0) { gAt[g] = c; gScore[g] = scores[k]; gCopies[g] = 1; gMtime[g] = mtime; gs.push(g); }
+    else { gCopies[g]++; if (mtime > gMtime[g]) { gAt[g] = c; gMtime[g] = mtime; if (scores[k] > gScore[g]) gScore[g] = scores[k]; } }
   }
-  for (const x of gs) gAt[x.g] = -1;
+  // only the groups whose score can make the top `limit` become objects
+  const count = [];
+  for (let i = 0; i < gs.n; i++) count[gScore[gs.a[i]]] = (count[gScore[gs.a[i]]] ?? 0) + 1;
+  let cut = count.length - 1;
+  for (let n = 0; cut > 0; cut--) { n += count[cut] ?? 0; if (n >= limit) break; }
+  const top0 = [];
+  for (let i = 0; i < gs.n; i++) { const g = gs.a[i]; if (gScore[g] >= cut) top0.push({ c: gAt[g], score: gScore[g], copies: gCopies[g], mtime: gMtime[g] }); gAt[g] = -1; }
   const tags = new Map();
   const tag = (c) => { let t = tags.get(c); if (t === undefined) tags.set(c, (t = card(ix, c)[0].toLowerCase())); return t; };
   const cmp = (a, b) => b.score - a.score || ix.hasCite[b.c] - ix.hasCite[a.c] || b.copies - a.copies || b.mtime - a.mtime || tag(a.c).localeCompare(tag(b.c));
-  return top(gs, limit, [(x) => x.score, (x) => ix.hasCite[x.c], (x) => x.copies, (x) => x.mtime]).sort(cmp).slice(0, limit);
+  return top(top0, limit, [(x) => x.score, (x) => ix.hasCite[x.c], (x) => x.copies, (x) => x.mtime]).sort(cmp).slice(0, limit);
 }
 
 /** The `limit` best of `xs` by `keys` (each higher is better) and then whatever breaks ties, in no order: one pass per
@@ -426,4 +531,4 @@ function top(xs, limit, keys) {
   return out;
 }
 
-module.exports = { build, load, save, query, card, cardsOf, tune };
+module.exports = { build, load, save, query, card, cardsOf, tune, _m: { prepWord, walk, mark, matchTokens } };
