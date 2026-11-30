@@ -216,7 +216,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease } =
           next.set(p, { mtime: st.mtimeMs, size: st.size, bad, cards });
           await new Promise((r) => setImmediate(r));
         }
-      } catch { /* gone since the folder was listed */ }
+      } catch { changed = true; /* gone since the folder was listed */ }
       progress.done++;
       // the first time through, search what's read so far instead of nothing
       if (first && progress.done % 100 === 0) { files = new Map(next); ix = null; }

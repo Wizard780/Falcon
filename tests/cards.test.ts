@@ -149,6 +149,10 @@ describe('the card index', () => {
       expect(JSON.stringify(CS.query(again, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]))).toBe(want);
     }
     expect(CS.cardsOf(again, 5)).toEqual(files[5].cards);
+    // a save cut off before its rename leaves a temp file; the next read clears it
+    fs.writeFileSync(path.join(dir, 'i.bin.123.tmp'), 'half');
+    expect(await CS.load(path.join(dir, 'i.bin'))).not.toBeNull();
+    expect(fs.existsSync(path.join(dir, 'i.bin.123.tmp'))).toBe(false);
     // a damaged or foreign file is no index, not a crash
     fs.writeFileSync(path.join(dir, 'bad.bin'), fs.readFileSync(path.join(dir, 'i.bin')).subarray(0, 5000));
     expect(await CS.load(path.join(dir, 'bad.bin'))).toBeNull();

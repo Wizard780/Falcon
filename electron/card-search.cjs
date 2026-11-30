@@ -7,6 +7,7 @@
 // that changed only has its own cards read again (the rest keep their token numbers), not the whole index.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const path = require('node:path');
 
 const SPACE = /\s+/;
 const HEADS_SPLIT = /[\s\u0001]+/;
@@ -273,12 +274,20 @@ async function save(ix, file) {
       const a = ix[k];
       await put(Buffer.from(a.buffer, a.byteOffset, a.byteLength));
     }
-  } finally { await fh.close(); }
-  await fsp.rename(tmp, file);
+    await fh.close();
+    await fsp.rename(tmp, file);
+  } catch (e) {
+    await fh.close().catch(() => {});
+    await fsp.rm(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** Reads an index written by save(), or null when there isn't one (or it's from an older Falcon, or damaged). */
 async function load(file) {
+  // a save the app was quit in the middle of leaves its temp file behind
+  const dir = path.dirname(file), base = path.basename(file);
+  for (const n of await fsp.readdir(dir).catch(() => [])) if (n.startsWith(`${base}.`) && n.endsWith('.tmp')) await fsp.rm(path.join(dir, n), { force: true }).catch(() => {});
   let buf;
   try { buf = await fsp.readFile(file); } catch { return null; }
   try {
@@ -295,7 +304,14 @@ async function load(file) {
       ix[k] = new T(buf.buffer, buf.byteOffset + at, n);
       at += n * T.BYTES_PER_ELEMENT;
     });
-    if (ix.fileFirst.length !== ix.files.length + 1 || ix.cardStart.length !== ix.N + 1 || ix.strOff.length !== 2 * ix.N + 1 || ix.group.length !== ix.N || !(ix.G >= 0)) return null;
+    // every array the size the rest says it is, and the numbers in them in range: otherwise it's not used
+    const { N, G } = ix, T = ix.toks.length, F = ix.files.length, H = ix.heads.length, V = ix.tcList.length;
+    const sizes = [[ix.fileFirst, F + 1], [ix.hStart, H + 1], [ix.headOf, N], [ix.cite1, N], [ix.hasCite, N], [ix.gh, N], [ix.gh2, N],
+      [ix.cardStart, N + 1], [ix.tcOff, V + 1], [ix.tcRows, T], [ix.strOff, 2 * N + 1], [ix.group, N], [ix.has, N], [ix.starts, N]];
+    if (!(G >= 0) || sizes.some(([a, n]) => a.length !== n)) return null;
+    const below = (a, n) => { for (let i = 0; i < a.length; i++) if (a[i] >= n) return false; return true; };
+    if (ix.fileFirst[F] !== N || ix.cardStart[N] !== T || ix.tcOff[V] !== T || ix.hStart[H] !== ix.hToks.length || ix.strOff[2 * N] !== ix.blob.length) return null;
+    if (!below(ix.toks, V) || !below(ix.tcRows, N) || !below(ix.headOf, H) || !below(ix.group, G) || !below(ix.hToks, ix.hvList.length)) return null;
     return finish(ix);
   } catch { return null; }
 }
