@@ -151,7 +151,8 @@ export const quickCardsPlugin = new Plugin<State>({
         view.dispatch(state.tr.setMeta(qcKey, { step: e.key === 'ArrowDown' ? 1 : -1 } satisfies Meta));
         return true;
       }
-      if (e.key === 'Tab' || e.key === 'Enter') return take(view, s.list[s.i], s.from, s.to);
+      // Enter takes a shortcut being typed; a card found only by name or text needs Tab, so Enter stays a new line
+      if (e.key === 'Tab' || (e.key === 'Enter' && s.list[s.i].key.toLowerCase().startsWith(s.word.toLowerCase()))) return take(view, s.list[s.i], s.from, s.to);
       if (e.key === 'Escape') { view.dispatch(state.tr.setMeta(qcKey, { dismiss: true } satisfies Meta)); return true; }
       return false;
     },

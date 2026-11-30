@@ -69,6 +69,15 @@ describe('the ghost', () => {
     key('Tab'); // not taken: Tab indents as usual
     expect(lines()[1]).not.toContain('Nuclear');
   });
+  it('Enter on a card found only by its text is a new line; Tab still takes it', () => {
+    type('!okafor');
+    expect(session()!.list[0].key).toBe('!nukewar');
+    key('Tab');
+    expect(lines()[1]).toBe('tag: Escalation is fast');
+    undo(view.state, view.dispatch);
+    key('Enter'); // the editor's own Enter: a new line, no card
+    expect(lines()).toEqual(['tag: Impact', 'normal: !okafor', 'normal: ']);
+  });
   it('mid-word never triggers', () => {
     type('war!nu');
     expect(session()).toBe(null);

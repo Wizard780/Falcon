@@ -66,7 +66,8 @@ export function landing(state: EditorState, from: number, to: number): { kind: '
   const i = $f.index(0);
   const a = from - $f.start(), b = to - $f.start();
   const rest = para.textBetween(0, a, undefined, ' ') + para.textBetween(b, para.content.size, undefined, ' ');
-  if ($f.depth === 1 && !rest.trim()) return { kind: 'replace', pos: $f.before(1) };
+  // nothing else on the line: no other words, and no picture or footnote either
+  if ($f.depth === 1 && !rest.trim() && para.content.size === to - from) return { kind: 'replace', pos: $f.before(1) };
   return { kind: 'after', pos: posOf(doc, sectionEnd(doc, i)) };
 }
 
@@ -79,6 +80,7 @@ export function landCard(state: EditorState, card: QuickCard, from: number, to: 
   // its own undo step, and nothing typed after it joins that step: prevTime 0 starts a new group for the next edit
   const tr = closeHistory(state.tr).setTime(0);
   const $f = state.doc.resolve(from);
+  if (!$f.parent.isTextblock) return null;
   if (isSnippet(card)) {
     const line = content.child(0);
     const emptied = $f.parent.content.size === to - from && $f.parent.type === schema.nodes.paragraph;
@@ -100,7 +102,7 @@ export function landCard(state: EditorState, card: QuickCard, from: number, to: 
     const para = $f.parent, start = $f.start();
     const before = from > start ? para.textBetween(from - start - 1, from - start) : '';
     const after = to - start < para.content.size ? para.textBetween(to - start, to - start + 1) : '';
-    tr.delete(before === ' ' && (after === ' ' || after === '') ? from - 1 : from, to);
+    if (to > from) tr.delete(before === ' ' && (after === ' ' || after === '') ? from - 1 : from, to);
     at = tr.mapping.map(land.pos);
     tr.insert(at, content);
   }

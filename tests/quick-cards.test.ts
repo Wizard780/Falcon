@@ -115,6 +115,18 @@ describe('where a card lands', () => {
     s = expand(typed(s, ' !nukewar'), NUKEWAR);
     expect(lines(s)).toEqual(['tag: A', 'normal: body', 'tag: Escalation is fast', 'normal: Okafor 23', 'normal: leaders have minutes', 'normal: ', 'normal: ', 'tag: B']);
   });
+  it('an insert at the caret (no shortcut) keeps the spaces around it', () => {
+    let s = caret(make([['tag', 'A'], ['normal', 'foo ']]), 'foo ', 4);
+    s = s.apply(landCard(s, WARMING, s.selection.from, s.selection.from)!);
+    expect(lines(s).slice(0, 3)).toEqual(['tag: A', 'normal: foo ', 'tag: Warming causes extinction']);
+  });
+  it('a line holding a footnote besides the shortcut is not replaced', () => {
+    let s = caret(make([['tag', 'A'], ['normal', '']]), '', 0);
+    s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.doc.content.size - 1)));
+    s = s.apply(s.tr.replaceSelectionWith(schema.nodes.footnote.create({ content: [{ type: 'text', text: 'n' }] })));
+    s = expand(typed(s, ' !warming'), WARMING);
+    expect(lines(s)).toEqual(['tag: A', 'normal: [^n]', 'tag: Warming causes extinction', 'normal: tipping points cascade', 'normal: ']);
+  });
   it('a text snippet goes in at the caret, the caret where {cursor} was', () => {
     let s = caret(make([['normal', 'Answer: ']]), 'Answer: ', 8);
     s = expand(typed(s, '!perm'), PERM);

@@ -52,7 +52,7 @@ function AddForm({ req, source, onClose, flash }: { req: AddRequest; source: str
   return (
     <div className="cf-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="cf qca" role="dialog" aria-modal="true" aria-labelledby="qca-t" data-own-esc
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); add(); } }}>
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); add(); } }}>
         <h2 id="qca-t">Add quick card</h2>
         <div className="qc-fields">
           <label htmlFor="qca-name">Name</label>
@@ -118,6 +118,7 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
   const [armed, setArmed] = useState(false); // Delete clicked once: it takes two
   const [bulkArmed, setBulkArmed] = useState(false); // the same for the checked cards' Delete
   const viewRef = useRef<EditorView | null>(null);
+  const closeRef = useRef(onClose);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -125,7 +126,7 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
     const sync = () => setCards(loadCards());
     sync();
     setFilter(''); setChecked(new Set()); setArmed(false); setBulkArmed(false);
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.qca')) { e.preventDefault(); e.stopPropagation(); onClose(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.qca')) { e.preventDefault(); e.stopPropagation(); closeRef.current(); } };
     addEventListener('keydown', onKey);
     const off = onCards(sync);
     return () => { removeEventListener('keydown', onKey); off(); };
@@ -162,6 +163,9 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
     flash(`Saved ${draft.name.trim() || 'Untitled'}`);
     return true;
   };
+  // closing keeps what you changed when it can be kept (a refused shortcut stays open to fix)
+  const close = () => { if (!changed || save()) onClose(); };
+  closeRef.current = close;
   // picking another card keeps what you changed here when it can be kept
   const pick = (id: string) => { if (id === picked) return; if (changed && !save()) return; setPicked(id); };
   const remove = (ids: string[]) => { if (deleteCards(ids)) { setChecked((s) => new Set([...s].filter((id) => !ids.includes(id)))); setArmed(false); setBulkArmed(false); flash(ids.length === 1 ? 'Deleted 1 quick card' : `Deleted ${ids.length} quick cards`); } };
@@ -181,7 +185,7 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
   };
 
   return (
-    <div className="cf-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="cf-back" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
       <div className="qcm" role="dialog" aria-modal="true" aria-label="Quick cards" data-own-esc>
         <div className="qcm-side">
           <h2>Quick cards</h2>
@@ -219,7 +223,7 @@ export function QuickCardsManager({ open, onClose, flash }: { open: boolean; onC
           <div className="qcm-head">
             <button className="st-btn" onClick={() => fileRef.current?.click()}>Import…</button>
             <button className="st-btn" disabled={!cards.length} onClick={() => download(cards, 'falcon-quick-cards.json')}>Export all</button>
-            <button className="sb-ico" aria-label="Close quick cards" title="Close (Esc)" onClick={onClose}><SvgIcon name="x" /></button>
+            <button className="sb-ico" aria-label="Close quick cards" title="Close (Esc)" onClick={close}><SvgIcon name="x" /></button>
             <input ref={fileRef} type="file" accept=".json,application/json" hidden aria-label="Quick cards file"
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importFile(f); }} />
           </div>
