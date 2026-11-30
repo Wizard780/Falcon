@@ -18,6 +18,7 @@ import { reducedMotion } from './motion';
 import { outlinePreview, scrollerOf } from './outline-preview';
 import { OL_DEFAULT, OL_MAX, OL_MIN, loadOutlineWidth, outlineMax, outlineWidth, saveOutlineWidth } from './outline-width';
 import { IS_MAC } from '../editor/keybinds';
+import { STACK_FOLD_AT, dragStack } from './outline-stack';
 import './outline.css';
 
 /** autoFocus for a box shown after load (Preact only sets the attribute, which browsers ignore then): a stable ref, so it runs once. */
@@ -39,19 +40,92 @@ type Props = {
 };
 /** One file's outline in the stack the pane shows while files are split. */
 export type OutlineSectionData = Omit<Props, 'shown' | 'flash'> & { name: string; focused: boolean; onFocus: () => void };
-type SectionProps = Props & { label: string; focused: boolean; onFocus?: () => void };
+type SectionProps = Props & { label: string; focused: boolean; onFocus?: () => void; folded?: boolean; grow?: number; onUnfold?: () => void };
 
 // ---------- the outline: attached to the document, docked on the page's left edge ----------
 
 export function OutlinePane(props: Props & { sections: OutlineSectionData[] | null }) {
   const { shown, sections } = props;
+  // split files: each file's share of the pane (its flex-grow; none set = an even share) and which are folded to their name bar.
+  // Kept for one set of files: join or unjoin one and they start even again, so a new file never lands as a sliver
+  const ids = sections?.map((s) => s.active) ?? [];
+  const idKey = ids.join(',');
+  const [sizes, setSizes] = useState<{ key: string; grow: Record<number, number>; fold: Set<number> }>({ key: '', grow: {}, fold: new Set() });
+  const { grow, fold } = sizes.key === idKey ? sizes : { grow: {} as Record<number, number>, fold: new Set<number>() };
+  const [settling, setSettling] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const settleTimer = useRef(0);
+  const endDrag = useRef<(() => void) | null>(null);
+  // sizes change in one step (double-click, a fold, a drop): ease into them; a drag follows the pointer with no lag
+  const settle = () => { setSettling(true); clearTimeout(settleTimer.current); settleTimer.current = window.setTimeout(() => setSettling(false), 260); };
+  // the files changed or the pane went away mid-drag: let go, so the drag cursor doesn't stick to the whole app
+  useEffect(() => () => endDrag.current?.(), [idKey]);
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
+
+  const measure = () => {
+    const secs = [...(scrollRef.current?.querySelectorAll<HTMLElement>(':scope > .ol-sec') ?? [])];
+    const px = secs.map((s) => s.getBoundingClientRect().height);
+    const pad = secs.map((s) => { const cs = getComputedStyle(s); return parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom); });
+    const floor = secs.map((s, i) => (s.querySelector<HTMLElement>('.ol-head')?.offsetHeight ?? 0) + pad[i]);
+    return { px, floor, pad };
+  };
+  // heights in px back to shares: a section at its floor folds, the rest grow in proportion, so a taller window keeps the split.
+  // flex-grow shares out what's left after each section's padding, so the share is the height less the padding.
+  // `from` set: a section this step made shorter than STACK_FOLD_AT folds too (one it made taller stays open)
+  const apply = (px: number[], floor: number[], pad: number[], from?: number[]) => {
+    const g: Record<number, number> = {}, f = new Set<number>();
+    ids.forEach((id, i) => { if (px[i] <= floor[i] + 0.5 || (from && px[i] < STACK_FOLD_AT && px[i] < from[i])) f.add(id); else g[id] = px[i] - pad[i]; });
+    if (ids.every((id) => f.has(id))) return; // something stays open
+    setSizes({ key: idKey, grow: g, fold: f });
+  };
+  const grab = (k: number) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const line = e.currentTarget, y0 = e.clientY, { px, floor, pad } = measure(), root = document.documentElement;
+    let dy = 0, raf = 0;
+    line.setPointerCapture(e.pointerId); line.dataset.drag = ''; root.dataset.stackDrag = '';
+    const move = (m: PointerEvent) => { dy = m.clientY - y0; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => apply(dragStack(px, floor, k, dy), floor, pad)); };
+    const stop = () => {
+      cancelAnimationFrame(raf); endDrag.current = null;
+      line.removeEventListener('pointermove', move); line.removeEventListener('lostpointercapture', up);
+      delete line.dataset.drag; delete root.dataset.stackDrag;
+    };
+    // released (or capture lost): a press that never moved changes nothing
+    const up = () => { stop(); if (dy) { settle(); apply(dragStack(px, floor, k, dy), floor, pad, px); } };
+    endDrag.current = stop;
+    line.addEventListener('pointermove', move); line.addEventListener('lostpointercapture', up);
+  };
+  const nudge = (k: number) => (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16, dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+    if (!dy) return;
+    e.preventDefault();
+    // no easing here: a held key measures the next step from where the last one landed, not from mid-animation
+    const { px, floor, pad } = measure();
+    apply(dragStack(px, floor, k, dy), floor, pad, px);
+  };
+  const even = () => { settle(); setSizes({ key: idKey, grow: {}, fold: new Set() }); };
+  // a folded file opens at the average share of the open ones
+  const unfold = (id: number) => {
+    const open = ids.filter((i) => !fold.has(i)).map((i) => grow[i] ?? 1);
+    const f = new Set(fold); f.delete(id);
+    settle();
+    setSizes({ key: idKey, grow: { ...grow, [id]: open.length ? open.reduce((a, b) => a + b, 0) / open.length : 1 }, fold: f });
+  };
+
   // hidden means gone: no strip on the page's edge, nothing to hover
   return (
-    <aside className={`olp${shown ? ' shown' : ''}`} aria-hidden={!shown} data-stack={sections ? '' : undefined}>
+    <aside className={`olp${shown ? ' shown' : ''}`} aria-hidden={!shown} data-stack={sections ? '' : undefined} data-settle={settling || undefined}>
       <OutlineGrip />
-      <div className="sb-scroll">
+      <div className="sb-scroll" ref={scrollRef}>
         {sections
-          ? sections.map((s) => <OutlineSection key={s.active} {...s} label={s.name} shown={shown} flash={props.flash} />)
+          ? sections.map((s, i) => [
+            // the line between two files drags to share the pane out differently; a double-click evens it out
+            i > 0 && <div key={`line-${s.active}`} className="ol-line" role="separator" aria-orientation="horizontal" tabIndex={0}
+              aria-label={`Resize ${sections[i - 1].name} and ${s.name}`} title="Drag to resize · double-click to even out"
+              onPointerDown={grab(i - 1)} onDoubleClick={even} onKeyDown={nudge(i - 1)} />,
+            <OutlineSection key={s.active} {...s} label={s.name} shown={shown} flash={props.flash}
+              folded={fold.has(s.active)} grow={grow[s.active] ?? 1} onUnfold={() => unfold(s.active)} />,
+          ])
           : <OutlineSection {...props} label="Outline" focused />}
       </div>
     </aside>
@@ -107,12 +181,16 @@ function OutlineSection(props: SectionProps) {
 
   return (
       // a press in another file's outline focuses that file first, so what it does acts there
-      <section className="ol-sec" data-focus={props.focused || undefined} aria-label={props.label}
+      <section className="ol-sec" data-focus={props.focused || undefined} data-folded={props.folded || undefined} aria-label={props.label}
+        style={props.grow !== undefined && !props.folded ? { flexGrow: props.grow } : undefined}
         onPointerDownCapture={props.focused ? undefined : props.onFocus} onFocusCapture={props.focused ? undefined : props.onFocus}>
         {/* the 1-4 buttons and the search box stay put while the list scrolls under them */}
         <div className="ol-top">
-        <div className="ol-head">
-          <span className="sb-label" title={props.label}>{props.label}</span>
+        {/* folded: the name bar opens it again, and a count says what's tucked away */}
+        <div className="ol-head" {...(props.folded ? { role: 'button', tabIndex: 0, 'aria-expanded': false, onClick: props.onUnfold,
+          onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onUnfold?.(); } } } : {})}>
+          <span className="sb-label" title={props.folded ? `Open ${props.label}` : props.label}>{props.label}</span>
+          {props.folded && <span className="ol-fold-ct">{items.filter((it) => it.level === 4).length}</span>}
           <div ref={lvRef} className="lv" role="group" aria-label="Outline depth">
             <span ref={hlRef} className="lv-hl" />
             {[1, 2, 3, 4].map((l) => { const t = `Show ${['pockets', 'down to hats', 'down to blocks', 'down to tags'][l - 1]}`; return <button key={l} data-lv={l} data-on={props.depth === l || undefined} aria-label={t} title={`${t} (heading levels 1${l > 1 ? `–${l}` : ''})`} onClick={() => { props.onDepth(l); setRelevel((n) => n + 1); }}>{l}</button>; })}

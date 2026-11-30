@@ -52,7 +52,7 @@ await page.waitForTimeout(400);
 g = await geo();
 want(g.secs[1].top !== before[1] && g.secs[0].top === before[0] && g.secs[2].top === before[2] && g.pane.top === 0, `scrolling the middle one scrolls only it: ${JSON.stringify(before)} -> ${JSON.stringify(g.secs.map((s) => s.top))}`);
 // its header (name, 1-4) stays in view above its list
-const head = await page.$eval('.olp .ol-sec:nth-child(2) .ol-head', (h) => { const r = h.getBoundingClientRect(), s = h.closest('.ol-sec').getBoundingClientRect(); return r.top >= s.top - 1 && r.bottom <= s.bottom; });
+const head = await page.$eval('.olp .ol-sec:nth-of-type(2) .ol-head', (h) => { const r = h.getBoundingClientRect(), s = h.closest('.ol-sec').getBoundingClientRect(); return r.top >= s.top - 1 && r.bottom <= s.bottom; });
 want(head, 'its name and 1-4 stay at the top of its part');
 await f.shot('split-outline');
 
