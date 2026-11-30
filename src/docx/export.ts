@@ -1,4 +1,4 @@
-import { strToU8, zip, zipSync, type Zippable } from 'fflate';
+import { strToU8, zipSync, type Zippable } from 'fflate';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { TableMap } from 'prosemirror-tables';
 import { HIGHLIGHTS, DEEP_TURQUOISE_UNDER, colWidths, schema } from '../editor/schema';
@@ -253,20 +253,37 @@ export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
   const xml = documentXml(doc, part);
   const fixed = `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/>${hasNotes ? `<Relationship Id="rId2" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : ''}`;
   const exts = [...new Set([...pkg.media.values()].map((m) => m.name.split('.').pop()!))];
-  const notes: Record<string, Uint8Array> = hasNotes ? { 'word/footnotes.xml': strToU8(footnotesXml(pkg.notes)), 'word/settings.xml': strToU8(SETTINGS) } : {};
-  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = strToU8(pkg.notesPart.relsXml());
-  const files: Zippable = {
-    '[Content_Types].xml': strToU8(contentTypes(exts, hasNotes)),
-    '_rels/.rels': strToU8(RELS),
-    'word/document.xml': strToU8(xml),
-    'word/_rels/document.xml.rels': strToU8(part.relsXml(fixed)),
-    'word/styles.xml': strToU8(STYLES_XML),
+  const notes: Record<string, string | Uint8Array> = hasNotes ? { 'word/footnotes.xml': footnotesXml(pkg.notes), 'word/settings.xml': SETTINGS } : {};
+  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = pkg.notesPart.relsXml();
+  const files: Record<string, string | Uint8Array> = {
+    '[Content_Types].xml': contentTypes(exts, hasNotes),
+    '_rels/.rels': RELS,
+    'word/document.xml': xml,
+    'word/_rels/document.xml.rels': part.relsXml(fixed),
+    'word/styles.xml': STYLES_XML,
     ...notes,
     ...pkg.files,
   };
-  // a big file compresses in workers, so the window doesn't freeze while it saves (same bytes either way);
-  // a small one is quicker done here than starting the workers
-  if (xml.length < ASYNC_ZIP_MIN || typeof Worker === 'undefined') return zipSync(files);
-  return new Promise((resolve, reject) => zip(files, (err, out) => (err ? reject(err) : resolve(out))));
+  // a big file is packed in a worker, so the window doesn't freeze while it saves (same bytes either way);
+  // a small one is quicker done here than starting the worker
+  if (xml.length >= ASYNC_ZIP_MIN && typeof Worker !== 'undefined') {
+    const packed = await inWorker(files).catch(() => null);
+    if (packed) return packed;
+  }
+  const bytes: Zippable = {};
+  for (const [name, v] of Object.entries(files)) bytes[name] = typeof v === 'string' ? strToU8(v) : v;
+  return zipSync(bytes);
+}
+
+async function inWorker(files: Record<string, string | Uint8Array>): Promise<Uint8Array> {
+  const { default: ZipWorker } = await import('./zip-worker?worker&inline');
+  const w = new ZipWorker();
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      w.onmessage = (e: MessageEvent<Uint8Array>) => resolve(e.data);
+      w.onerror = (e) => reject(new Error(e.message));
+      w.postMessage(files);
+    });
+  } finally { w.terminate(); }
 }
 const ASYNC_ZIP_MIN = 2_000_000;
