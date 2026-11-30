@@ -85,6 +85,8 @@ export const P = {
   smartShrink: def('smartShrink', false),
   smartPaste: def('smartPaste', true),
   smartQuotes: def('smartQuotes', true), // typed ' and " curl (quotes.ts)
+  qcPrefix: def('qc.prefix', '!'), // what starts a quick card's shortcut and shows its ghost (quick-cards/match.ts qcPrefix)
+  qcSpace: def('qc.space', true), // a whole shortcut then space drops the card in, ghost or not
   repeatRedo: def('repeatRedo', false), // Redo with nothing to redo repeats the last edit, like Word (repeat.ts)
   citeNearest: def('citeNearest', true),
   hlUnderlined: def('hlUnderlined', false),
