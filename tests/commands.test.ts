@@ -263,6 +263,20 @@ describe('shrink, case, condense', () => {
       'normal: [skipped ]{size:8pt}[read]{underline}[ and ]{size:8pt}[lit]{emphasis}', 'analytic: they drop it',
     ].join('\n'));
   });
+  it('Mod-8 shrinks the card text from a caret or a selection in the tag or cite, never the tag or cite', () => {
+    const c = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag words')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(', Professor at MIT')]),
+      schema.node('paragraph', null, [schema.text('skipped '), schema.text('read', [schema.marks.underline.create()]), schema.text(' rest')]),
+    ]));
+    const want = 'tag: Tag words\nnormal: [Smith 24]{cite}, Professor at MIT\nnormal: [skipped ]{size:8pt}[read]{underline}[ rest]{size:8pt}';
+    for (const w of ['words', 'Smith', 'Professor', 'skipped']) expect(map(run(caret(c, w), K['Mod-8']))).toBe(want);
+    for (const w of ['Tag words', 'words', 'Smith 24', 'Professor']) expect(map(run(select(c, w), K['Mod-8']))).toBe(want);
+    // a selection from the tag that ends right at the start of the card text (Shift-Down) still counts as the tag
+    expect(map(run(c.apply(c.tr.setSelection(TextSelection.create(c.doc, at(c, 'Tag'), at(c, 'skipped')))), K['Mod-8']))).toBe(want);
+    // a selection over card text still shrinks just that
+    expect(map(run(select(c, 'skipped'), K['Mod-8'])).split('\n')[2]).toBe('normal: [skipped]{size:8pt} [read]{underline} rest');
+  });
   it('A up and A down step every run from its own size, whatever its format', async () => {
     const { stepFontSize } = await import('../src/editor/font-size');
     const pt = (n: number) => schema.marks.size.create({ pt: n });

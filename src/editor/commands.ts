@@ -332,10 +332,26 @@ function posOfIndex(doc: PMNode, index: number): number {
   return pos;
 }
 
-/** Body range of the card at the cursor (paragraphs after the tag), or the selection when there is one. */
+/** Card text: a body paragraph that isn't the cite line, an undertag or an analytic (CardMirror's shrink skips those). */
+const isCardText = (n: PMNode) => !isHeading(n) && n.attrs.style === 'normal' && !hasCite(n);
+
+/**
+ * Body range of the card at the cursor (paragraphs after the tag), or the selection when there is one.
+ * A selection with no card text in it (a word double-clicked in the tag or cite) counts as the cursor, so
+ * Shrink works from anywhere in the card.
+ */
 function cardBodyRange(state: EditorState): Range | null {
-  if (!state.selection.empty) return { from: state.selection.from, to: state.selection.to };
-  const c = cardAround(state.doc, state.selection.from);
+  const { from, to, empty } = state.selection;
+  if (!empty) {
+    let text = false;
+    // only paragraphs the selection covers some text of (Shift-Down from the tag ends at the body's very start)
+    state.doc.nodesBetween(from, to, (n, pos) => {
+      if (n.isTextblock && isCardText(n) && Math.min(to, pos + 1 + n.content.size) > Math.max(from, pos + 1)) text = true;
+      return !text && !n.isTextblock;
+    });
+    if (text) return { from, to };
+  }
+  const c = cardAround(state.doc, from);
   if (!c || c.start >= c.end) return null;
   return { from: posOfIndex(state.doc, c.start), to: posOfIndex(state.doc, c.end) };
 }
@@ -357,7 +373,7 @@ function unreadPieces(doc: PMNode, r: Range, body = false) {
   doc.nodesBetween(r.from, r.to, (node, pos, parent) => {
     if (node.isTextblock) {
       if (isHeading(node)) return false;
-      if (body && (node.attrs.style !== 'normal' || node.content.content.some((c) => M.cite.isInSet(c.marks)))) return false;
+      if (body && !isCardText(node)) return false;
       marked = false;
       node.forEach((c) => { if (c.marks.some(READ)) marked = true; });
       return true;
