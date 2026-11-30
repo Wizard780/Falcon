@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { clock, dots } from './home-fx';
+import { clock } from './home-fx';
 import { tidy, whenLabel, type Recent } from './recents';
 import { keyOf, keyText } from '../editor/keybinds';
 import { SvgIcon } from './icons';
@@ -25,12 +25,14 @@ export function Home(props: {
 }) {
   const { open, recents } = props;
   const homeRef = useRef<HTMLElement>(null);
-  const bgRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const [sel, setSel] = useState(0);
   const [undo, setUndo] = useState(false);
+  // Home fades in when it opens (⌘T, closing the last file), not on the launch render: see .home in styles.css
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; }, []);
 
   // the falcon flies in once per launch, when Falcon starts on Home; after that it just sits on its perch
   const perchRef = useRef<HTMLDivElement>(null);
@@ -41,14 +43,13 @@ export function Home(props: {
     return launchFalcon(homeRef.current!, perchRef.current!, titleRef.current!, fly);
   }, []);
 
-  // the effects run only while home is showing; focus in a layout effect, so keys pressed right after it opens land here
+  // the clock runs only while home is showing; focus in a layout effect, so keys pressed right after it opens land here
   useLayoutEffect(() => {
     if (!open) return;
     setSel(0);
     scRef.current!.scrollTop = 0;
     homeRef.current!.focus({ preventScroll: true }); // Tab starts inside Home, not in the covered editor
-    const stops = [dots(bgRef.current!), clock(clockRef.current!)];
-    return () => stops.forEach((s) => s());
+    return clock(clockRef.current!);
   }, [open]);
 
   // Clear can be undone for five seconds; hovering the toast pauses the clock
@@ -86,9 +87,7 @@ export function Home(props: {
   };
 
   return (
-    <section ref={homeRef} tabIndex={-1} className={`home${open ? ' open' : ''}`} aria-label="Home" aria-hidden={!open} onKeyDown={onKey}>
-      <div ref={bgRef} className="hm-bg" aria-hidden="true" />
-      <div className="hm-glow" aria-hidden="true" />
+    <section ref={homeRef} tabIndex={-1} className={`home${open ? ' open' : ''}`} data-fade={mounted.current || undefined} aria-label="Home" aria-hidden={!open} onKeyDown={onKey}>
       <div ref={scRef} className="hm-sc">
         <div className="hm-in">
           <header className="hm-head">

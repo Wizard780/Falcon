@@ -7,8 +7,8 @@
 //           copies are left out.
 // SETTLE_MS idle time before sampling (default 40000: the launch flight, and anything launch starts, are done)
 // SAMPLE_MS how long to sample (default 30000)
-// PROBE     turn one suspect off before sampling, to see what it costs: breathe (Home's glow), backdrop (the
-//           caption's blur), willchange (any will-change), raf (stops every requestAnimationFrame loop)
+// PROBE     turn one suspect off before sampling, to see what it costs: willchange (any will-change),
+//           raf (stops every requestAnimationFrame loop)
 // SHOT      save a screenshot of the page here, at rest, before sampling
 // The window is FALCON_BENCH's: shown and painting at the display's rate, but see-through and click-through, so
 // nothing appears on the screen. The probe checks it really paints (visible, rAF at the display's rate).
@@ -93,7 +93,7 @@ try {
   // a window that isn't painting, or isn't on Home, reads near 0% whatever the code does: refuse it rather than report it
   if (page.visibility !== 'visible' || page.probeFps < 50 || !homeOpen) throw new Error(`not a painting Home: ${JSON.stringify({ visibility: page.visibility, fps: page.probeFps, homeOpen })}`);
   if (PROBE) await win.evaluate((probe) => {
-    const css = { breathe: '.hm-desk::before { animation: none !important; }', backdrop: '.hm-cap { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }', willchange: '* { will-change: auto !important; }' }[probe];
+    const css = { willchange: '* { will-change: auto !important; }' }[probe];
     if (css) { const s = document.createElement('style'); s.textContent = css; document.head.append(s); }
     else if (probe === 'raf') window.requestAnimationFrame = () => 0;
     else throw new Error(`unknown PROBE ${probe}`);
