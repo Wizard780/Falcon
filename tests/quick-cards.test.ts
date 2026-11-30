@@ -279,16 +279,16 @@ describe('import', () => {
     expect(r.ok && r.cards.map((c) => [c.name, c.key, c.content])).toEqual([[NUKE.name, '!nuke', NUKE.content], [PERM.name, '!perm', PERM.content]]);
   });
   it('a malformed CardMirror card is left out, never thrown', () => {
-    let deep: object = { type: 'text', text: 'x' };
-    for (let i = 0; i < 5000; i++) deep = { type: 'card', content: [deep] };
+    // 5000 levels deep, written as text: JSON.stringify of a nested object that deep overflows the smaller stack CI runs with
+    const deep = '{"type":"card","content":['.repeat(5000) + '{"type":"text","text":"x"}' + ']}'.repeat(5000);
     const file = JSON.stringify({ version: 1, cards: [
       { name: 'a', contentJson: { content: [null] } },
       { name: 'b', contentJson: { content: 'x' } },
       { name: 'c', contentJson: { content: [{ type: 'card_body', content: [{ type: 'text', text: 'ok', marks: 'bad' }] }] } },
-      { name: 'd', contentJson: { content: [deep] } },
+      { name: 'd', contentJson: { content: ['DEEP'] } },
       null,
       { name: 'e', contentJson: { content: [{ type: 'tag', attrs: null, content: [null, { type: 'text', text: 'T', marks: [null, { type: 'cite_mark' }] }] }] } },
-    ] });
+    ] }).replace('"DEEP"', deep);
     const r = readImport(file, [], '!');
     if (!r.ok) throw new Error(r.error);
     expect(r.cards.map((c) => c.name)).toEqual(['c', 'e']);
