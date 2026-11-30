@@ -109,6 +109,12 @@ describe('where a card lands', () => {
     s = expand(typed(s, ' !nukewar'), NUKEWAR);
     expect(lines(s).slice(4, 10)).toEqual(['tag: Link', 'normal: Ito 25', 'normal: cuts read as retreat', 'tag: Escalation is fast', 'normal: Okafor 23', 'normal: leaders have minutes']);
   });
+  it('lands before blank lines that end the section, not after them', () => {
+    let s = make([['tag', 'A'], ['normal', 'body'], ['normal', ''], ['normal', ''], ['tag', 'B']]);
+    s = caret(s, 'body', 4);
+    s = expand(typed(s, ' !nukewar'), NUKEWAR);
+    expect(lines(s)).toEqual(['tag: A', 'normal: body', 'tag: Escalation is fast', 'normal: Okafor 23', 'normal: leaders have minutes', 'normal: ', 'normal: ', 'tag: B']);
+  });
   it('a text snippet goes in at the caret, the caret where {cursor} was', () => {
     let s = caret(make([['normal', 'Answer: ']]), 'Answer: ', 8);
     s = expand(typed(s, '!perm'), PERM);

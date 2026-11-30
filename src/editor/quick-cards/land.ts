@@ -19,12 +19,15 @@ export type Wash = { from: number; to: number; inline: boolean };
 /** Today as the snippet's {date}: "Nov 30, 2026". */
 export const today = (d = new Date()) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
-/** Index (top-level) of the first heading after child `i`, or the doc's end: the card or section `i` sits in ends there. */
+/** Where a card goes after the section child `i` sits in: before the next heading (or the doc's end), and before the
+ *  blank lines that end the section, so the card follows its last words and the blank stays below it. */
 export function sectionEnd(doc: PMNode, i: number): number {
   let end = i + 1;
   while (end < doc.childCount && !levelOf(doc.child(end))) end++;
+  while (end > i + 1 && isBlank(doc.child(end - 1))) end--;
   return end;
 }
+const isBlank = (n: PMNode) => n.type === schema.nodes.paragraph && !n.content.size;
 const posOf = (doc: PMNode, index: number) => { let p = 0; for (let k = 0; k < index; k++) p += doc.child(k).nodeSize; return p; };
 
 /** The card's content with {date} filled in, and where {cursor} was (an offset into its first paragraph's content), when it was there. */

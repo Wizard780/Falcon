@@ -24,21 +24,23 @@ function Paper({ content, className = '' }: { content: Fragment | null; classNam
 }
 
 /** Add quick card: name, shortcut, tags, and the captured paragraphs. Nothing is kept until Add. */
-export function AddQuickCard({ req, source, onClose, flash }: { req: AddRequest | null; source: string; onClose: () => void; flash: (m: string) => void }) {
-  const [name, setName] = useState('');
-  const [key, setKey] = useState('');
+export function AddQuickCard(props: { req: AddRequest | null; source: string; onClose: () => void; flash: (m: string) => void }) {
+  // a fresh form for each request, filled in from its first render
+  return props.req ? <AddForm {...props} req={props.req} /> : null;
+}
+
+function AddForm({ req, source, onClose, flash }: { req: AddRequest; source: string; onClose: () => void; flash: (m: string) => void }) {
+  const [name, setName] = useState(req.name);
+  const [key, setKey] = useState(() => makeKey(req.name, qcPrefix(), loadCards()));
   const [tags, setTags] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!req) return;
-    setName(req.name); setKey(makeKey(req.name, qcPrefix(), loadCards())); setTags('');
-    requestAnimationFrame(() => nameRef.current?.select());
+    nameRef.current?.select();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [req, onClose]);
-  const content = useMemo(() => (req ? cardContent(req) : null), [req]);
-  if (!req) return null;
+  }, [onClose]);
+  const content = useMemo(() => cardContent(req), [req]);
   const note = keyNote(key, loadCards(), qcPrefix());
   const add = () => {
     if (note?.bad) return;
