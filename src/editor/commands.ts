@@ -346,14 +346,18 @@ const OMISSION = /[[<][^\]>]*omitted[^\]>]*[\]>]/gi;
 
 const READ = (m: Mark) => m.type === M.underline || m.type === M.emphasis || m.type === M.cite || m.type === M.highlight;
 
-/** The unread (not underlined/emphasized/cited/highlighted) text in `r`, minus protected omission notes, tagged with its size and whether its paragraph has any read text. */
-function unreadPieces(doc: PMNode, r: Range) {
+/**
+ * The unread (not underlined/emphasized/cited/highlighted) text in `r`, minus protected omission notes, tagged with its
+ * size and whether its paragraph has any read text. `body`: card text only, like CardMirror (no cite line, analytic or undertag).
+ */
+function unreadPieces(doc: PMNode, r: Range, body = false) {
   const pieces: (Range & { marked: boolean; pt: number | null })[] = [];
   const protect = pref(P.shrinkProtect);
   let marked = false;
   doc.nodesBetween(r.from, r.to, (node, pos, parent) => {
     if (node.isTextblock) {
       if (isHeading(node)) return false;
+      if (body && (node.attrs.style !== 'normal' || node.content.content.some((c) => M.cite.isInSet(c.marks)))) return false;
       marked = false;
       node.forEach((c) => { if (c.marks.some(READ)) marked = true; });
       return true;
@@ -384,7 +388,7 @@ function unreadPieces(doc: PMNode, r: Range) {
 export const shrink: Command = (state, dispatch) => {
   const r = cardBodyRange(state);
   if (!r) return false;
-  const pieces = unreadPieces(state.doc, r);
+  const pieces = unreadPieces(state.doc, r, true);
   if (!pieces.length) return false;
   const tr = state.tr;
   if (pref(P.smartShrink)) {

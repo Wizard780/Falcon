@@ -1,4 +1,5 @@
 import type { Command, EditorState } from 'prosemirror-state';
+import type { Node as PMNode } from 'prosemirror-model';
 import { schema } from './schema';
 import { selectionState } from '../ui/selection-state';
 
@@ -15,5 +16,25 @@ export const setFontSize = (pt: number): Command => (state, dispatch) => {
   const { from, to, empty } = state.selection;
   const mark = schema.marks.size.create({ pt: Math.max(4, Math.min(72, pt)) });
   dispatch?.(empty ? state.tr.addStoredMark(mark) : state.tr.addMark(from, to, mark));
+  return true;
+};
+
+/** What a run of text draws at: its own size, else its cite's or its line style's, else 11. */
+const ptOf = (node: PMNode, parent: PMNode) =>
+  schema.marks.size.isInSet(node.marks)?.attrs.pt as number | undefined ?? (schema.marks.cite.isInSet(node.marks) ? 13 : STYLE_PT[parent.attrs.style as string] ?? 11);
+
+/** A up / A down: every run in the selection goes `d` points from its own size, so mixed text keeps its proportions.
+ *  With nothing selected it sets what you type next. */
+export const stepFontSize = (d: number): Command => (state, dispatch) => {
+  const { from, to, empty } = state.selection;
+  if (empty) return setFontSize(fontSizeAt(state) + d)(state, dispatch);
+  const tr = state.tr, size = schema.marks.size;
+  state.doc.nodesBetween(from, to, (node, pos, parent) => {
+    if (!node.isText || !parent) return true;
+    const a = Math.max(from, pos), b = Math.min(to, pos + node.nodeSize);
+    if (a < b) tr.addMark(a, b, size.create({ pt: Math.max(4, Math.min(72, ptOf(node, parent) + d)) }));
+    return false;
+  });
+  dispatch?.(tr);
   return true;
 };

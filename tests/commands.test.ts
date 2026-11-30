@@ -250,6 +250,34 @@ describe('shrink, case, condense', () => {
     s = run(s, K['Mod-8']);
     expect(body(s)).toContain('{size:7pt}');
   });
+  it('Mod-8 leaves the cite line, undertags and analytics alone, like CardMirror: only card text shrinks', () => {
+    const c = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag')]),
+      schema.node('paragraph', { style: 'undertag' }, [schema.text('a note')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(', Professor at MIT')]),
+      schema.node('paragraph', null, [schema.text('skipped '), schema.text('read', [schema.marks.underline.create()]), schema.text(' and '), schema.text('lit', [schema.marks.emphasis.create()])]),
+      schema.node('paragraph', { style: 'analytic' }, [schema.text('they drop it')]),
+    ]));
+    expect(map(run(caret(c, 'skipped'), K['Mod-8']))).toBe([
+      'tag: Tag', 'undertag: a note', 'normal: [Smith 24]{cite}, Professor at MIT',
+      'normal: [skipped ]{size:8pt}[read]{underline}[ and ]{size:8pt}[lit]{emphasis}', 'analytic: they drop it',
+    ].join('\n'));
+  });
+  it('A up and A down step every run from its own size, whatever its format', async () => {
+    const { stepFontSize } = await import('../src/editor/font-size');
+    const pt = (n: number) => schema.marks.size.create({ pt: n });
+    const s0 = createState(schema.node('doc', null, [
+      schema.node('paragraph', { style: 'tag' }, [schema.text('Tag')]),
+      schema.node('paragraph', null, [schema.text('Smith 24', [schema.marks.cite.create()]), schema.text(' quals')]),
+      schema.node('paragraph', null, [schema.text('small', [pt(8)]), schema.text(' plain '), schema.text('read', [schema.marks.underline.create(), schema.marks.highlight.create({ color: 'yellow' })])]),
+    ]));
+    const all = s0.apply(s0.tr.setSelection(TextSelection.create(s0.doc, 0, s0.doc.content.size)));
+    expect(map(run(all, stepFontSize(-1)))).toBe([
+      'tag: [Tag]{size:12pt}', 'normal: [Smith 24]{cite+size:12pt}[ quals]{size:10pt}',
+      'normal: [small]{size:7pt}[ plain ]{size:10pt}[read]{highlight:yellow+size:10pt+underline}',
+    ].join('\n'));
+    expect(map(run(all, stepFontSize(1))).split('\n')[2]).toBe('normal: [small]{size:9pt}[ plain ]{size:12pt}[read]{highlight:yellow+size:12pt+underline}');
+  });
   it('Mod-8 takes every unread word to 8pt before anything goes smaller', () => {
     const s0 = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'first part'], ['normal', 'second part']]);
     // the card starts at 8pt and the rest is normal: it must not step to 7pt
