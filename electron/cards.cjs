@@ -19,8 +19,9 @@ const TAG_MAX = 250, CITE_MAX = 160;
 
 // ---------- reading a .docx ----------
 
-/** The named entries of a zip, inflated. Only what a .docx needs: stored or deflated, no zip64. */
-function unzip(buf, want) {
+/** The named entries of a zip, inflated, as text (or as bytes, for the names in `raw`). Only what a .docx needs:
+ *  stored or deflated, no zip64. */
+function unzip(buf, want, raw = []) {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw new Error('not a zip');
@@ -34,8 +35,8 @@ function unzip(buf, want) {
     const name = buf.toString('utf8', at + 46, at + 46 + nameLen);
     if (want.includes(name)) {
       const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const raw = buf.subarray(start, start + size);
-      out[name] = (method === 8 ? zlib.inflateRawSync(raw) : raw).toString('utf8');
+      const bytes = method === 8 ? zlib.inflateRawSync(buf.subarray(start, start + size)) : buf.subarray(start, start + size);
+      out[name] = raw.includes(name) ? bytes : bytes.toString('utf8');
     }
     at += 46 + nameLen + extra + comment;
   }
@@ -86,32 +87,61 @@ function levelOf(styles, id, ol) {
 
 const clean = (s) => s.replace(/\s+/g, ' ').trim();
 
-/** The body without its tables: Falcon's outline (and so its card count) only has the paragraphs outside them. */
-function outsideTables(xml) {
-  let out = '', depth = 0, from = 0;
-  for (const m of xml.matchAll(/<(\/?)w:tbl\b[^>]*>/g)) {
-    if (!m[1]) { if (depth++ === 0) { out += xml.slice(from, m.index); } }
-    else if (depth > 0 && --depth === 0) from = m.index + m[0].length;
+// A big backfile's document.xml is tens of MB: as one string (two bytes a character once any isn't Latin-1) and a copy
+// without its tables, a few hundred MB while it's read. So it's read as bytes, and only each paragraph made a string.
+// Everything looked for is ASCII, which never shows up inside a UTF-8 character, so finding it in the bytes finds
+// what the same pattern finds in the text.
+const isWordByte = (b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b === 95;
+const LT = 0x3c, GT = 0x3e, SLASH = 0x2f;
+
+/** The body without its tables (what /<(\/?)w:tbl\b[^>]*>/g with a depth count leaves): Falcon's outline (and so its
+ *  card count) only has the paragraphs outside them. */
+function outsideTables(x) {
+  const parts = [];
+  let depth = 0, from = 0, any = false;
+  for (let k = x.indexOf('w:tbl'); k >= 0;) {
+    const open = k >= 1 && x[k - 1] === LT, close = k >= 2 && x[k - 1] === SLASH && x[k - 2] === LT;
+    const gt = (open || close) && k + 5 < x.length && !isWordByte(x[k + 5]) ? x.indexOf(GT, k + 5) : -1;
+    if (gt < 0) { k = x.indexOf('w:tbl', k + 1); continue; }
+    any = true;
+    if (open) { if (depth++ === 0) parts.push(x.subarray(from, k - 1)); } else if (depth > 0 && --depth === 0) from = gt + 1;
+    k = x.indexOf('w:tbl', gt + 1);
   }
-  return depth ? out : out + xml.slice(from);
+  if (!any) return x;
+  if (!depth) parts.push(x.subarray(from));
+  return Buffer.concat(parts);
+}
+
+/** Each paragraph's inside as text (what /<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)/g finds), in order: '' when empty. */
+function* paragraphs(x) {
+  for (let i = x.indexOf('<w:p'); i >= 0; i = x.indexOf('<w:p', i)) {
+    if (i + 4 >= x.length) return;
+    if (isWordByte(x[i + 4])) { i += 4; continue; } // <w:pPr, <w:proofErr, ...
+    const gt = x.indexOf(GT, i + 4);
+    if (gt < 0) return;
+    if (x[gt - 1] === SLASH) { yield ''; i = gt + 1; continue; }
+    const end = x.indexOf('</w:p>', gt + 1);
+    if (end < 0) { i += 1; continue; }
+    yield x.toString('utf8', gt + 1, end);
+    i = end + 6;
+  }
 }
 
 /** The cards in one .docx: [tag, cite, headings joined by SEP]. A tag or analytic starts a card; a tag's cite
  *  is the first paragraph with text under it (an analytic has none). */
 function parseDocx(buf) {
-  const z = unzip(buf, ['word/document.xml', 'word/styles.xml']);
+  const z = unzip(buf, ['word/document.xml', 'word/styles.xml'], ['word/document.xml']);
   if (!z['word/document.xml']) throw new Error('not a .docx');
   const styles = readStyles(z['word/styles.xml']);
   const cards = [];
   const heads = ['', '', ''];
   let open = null; // the tag still waiting for its cite
   let under = ''; // the headings, joined once per change so the cards under them share the string
-  for (const m of outsideTables(z['word/document.xml']).matchAll(/<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)/g)) {
-    const body = m[1] ?? '';
+  for (const body of paragraphs(outsideTables(z['word/document.xml']))) {
     const ppr = /<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/.exec(body)?.[1] ?? '';
     const level = levelOf(styles, valOf(ppr, 'pStyle'), valOf(ppr, 'outlineLvl'));
     let text = '';
-    for (const r of body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(tab|br|noBreakHyphen)\b[^>]*\/>/g)) text += r[1] != null ? decode(r[1]) : r[2] === 'noBreakHyphen' ? '\u2011' : ' ';
+    for (const r of body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(tab|br|noBreakHyphen)\b[^>]*\/>/g)) text += r[1] != null ? decode(r[1]) : r[2] === 'noBreakHyphen' ? '‑' : ' ';
     text = clean(text);
     if (level >= 1 && level <= 3) { heads[level - 1] = text; heads.fill('', level); under = heads.filter(Boolean).join(SEP); open = null; continue; }
     if (level === 4) {
