@@ -2,7 +2,7 @@
 import type { FileHit } from './file-search';
 
 /** Where a row comes from; 'blk' is a heading inside another file, listed to insert from (Search blocks). */
-export type SourceId = 'arg' | 'cmd' | 'set' | 'doc' | 'file' | 'tpl' | 'help' | 'blk';
+export type SourceId = 'arg' | 'cmd' | 'set' | 'doc' | 'file' | 'tpl' | 'qc' | 'help' | 'blk';
 
 /** One choice under a setting (Theme > Light). */
 export type Option = { label: string; on: boolean; pick: () => void };
@@ -43,6 +43,8 @@ export type Entry = {
   file?: FileHit;
   /** picking it moves to another list instead of closing (the open-or-blocks choice) */
   keep?: boolean;
+  /** dim mono text at the right: a quick card's shortcut */
+  aside?: string;
 };
 
 export const PREFIXES: { prefix: string; source: SourceId; label: string }[] = [
@@ -51,12 +53,13 @@ export const PREFIXES: { prefix: string; source: SourceId; label: string }[] = [
   { prefix: 'h', source: 'doc', label: 'Headings and cards in this file' },
   { prefix: 'f', source: 'file', label: 'Files: open, recent and in your search folders' },
   { prefix: 't', source: 'tpl', label: 'Templates: sets of files that open together' },
+  { prefix: 'q', source: 'qc', label: 'Quick cards: put one in at the cursor' },
   { prefix: '?', source: 'help', label: 'What you can type here' },
 ];
 
 /** "s theme" is settings only; ">" and "#" are VS Code style shorthands that need no space. */
 export function parseQuery(q: string): { source?: SourceId; text: string } {
-  const m = /^([cshft?])(?:\s+|$)/i.exec(q);
+  const m = /^([cshftq?])(?:\s+|$)/i.exec(q);
   if (m && (q.length > 1 || m[1] === '?')) return { source: PREFIXES.find((p) => p.prefix === m[1].toLowerCase())!.source, text: q.slice(m[0].length) };
   if (q.startsWith('>')) return { source: 'cmd', text: q.slice(1).trimStart() };
   if (q.startsWith('#') && !/^#\s*\d+\s*$/.test(q)) return { source: 'doc', text: q.slice(1).trimStart() };
@@ -136,7 +139,7 @@ export function noteRecent(key: string) {
 }
 
 // commands edge out settings, which edge out headings, when they match equally well
-const WEIGHT: Record<SourceId, number> = { arg: 40, cmd: 6, set: 3, file: 5, tpl: 6, doc: 0, help: 0, blk: 0 };
+const WEIGHT: Record<SourceId, number> = { arg: 40, cmd: 6, set: 3, file: 5, tpl: 6, qc: 4, doc: 0, help: 0, blk: 0 };
 
 /** Rank `entries` against `text`: every word has to hit the label, or (weaker) the group or keywords. */
 export function rank(entries: Entry[], text: string, recent: string[] = [], limit = 80): Entry[] {

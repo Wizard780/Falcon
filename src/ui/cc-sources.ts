@@ -30,6 +30,9 @@ import type { Recent } from './recents';
 import { current as collabState } from '../collab/service';
 import { usageView } from '../collab/relay';
 import { TEMPLATES_KEY, fileCount, loadTemplates, pathName, templateName, type Template } from './templates';
+import { CARDS_KEY, cardText, loadCards } from '../editor/quick-cards/store';
+import { qcPrefix } from '../editor/quick-cards/match';
+import { isSnippet, landCard } from '../editor/quick-cards/land';
 
 /** What the command center needs from the app to act. */
 export type Ctx = {
@@ -69,7 +72,7 @@ export { TIMER_EVENT, type TimerRequest };
 const timer = (r: TimerRequest) => dispatchEvent(new CustomEvent(TIMER_EVENT, { detail: r }));
 
 export const PAGES: Record<string, string> = {
-  general: 'General', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', templates: 'Templates', keys: 'Keybindings', speech: 'Speech and timers',
+  general: 'General', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', templates: 'Templates', quickcards: 'Quick cards', keys: 'Keybindings', speech: 'Speech and timers',
 };
 
 // ---------- commands ----------
@@ -215,6 +218,9 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     pick(P.aiCitePreset, 'AI cite-creator prompt', 'ai', [['', 'Built-in prompt'], ...citePresets().map((f): [string, string] => [f.id, f.name])]),
     { id: P.aiCitePresets.key, label: 'AI cite-creator prompt presets', page: 'ai', query: 'AI cite prompt preset', hint: 'Save them in Settings.', link: true, get: () => currentPreset()?.name ?? 'Built-in prompt', set: () => {} },
     { id: P.aiMaxTokens.key, label: 'AI max output tokens', page: 'ai', query: 'AI max output tokens', hint: 'Type it in Settings.', link: true, get: () => pref(P.aiMaxTokens), set: () => {} },
+    { id: P.qcPrefix.key, label: 'Opens with', page: 'quickcards', query: 'Opens with', hint: 'Type it in Settings: what starts a quick card\'s shortcut.', link: true, get: () => qcPrefix(), set: () => {} },
+    tog(P.qcSpace, 'Expand on space', 'quickcards', 'A whole shortcut then space drops its card in.'),
+    { id: CARDS_KEY, label: 'Manage quick cards', page: 'quickcards', query: 'Manage quick cards', hint: 'Every quick card, in Settings.', link: true, get: () => String(loadCards().length), set: () => {} },
     { id: TEMPLATES_KEY, label: 'Templates', page: 'templates', query: 'Templates', hint: 'Set them in Settings.', link: true, get: () => String(loadTemplates().length), set: () => {} },
     { id: P.relayUrl.key, label: 'Card sharing relay', page: 'general', query: 'Relay', hint: 'Type it in Settings.', link: true, get: () => pref(P.relayUrl) || 'None', set: () => {} },
     { id: 'relayUsage', label: "Relay's allowance today", page: 'sharing', query: "Today's allowance", hint: "What's left of your relay's free day.", link: true, set: () => {},
@@ -402,6 +408,21 @@ export function templateEntries(ctx: Ctx): Entry[] {
     key: `tpl:${t.id}`, source: 'tpl', label: templateName(t), badge: 'TPL', group: 'Templates', hint: fileCount(t.paths.length),
     keywords: `template ${t.paths.map(pathName).join(' ')}`, settings: { page: 'templates', query: templateName(t) },
     can: () => t.paths.length > 0, run: () => { if (!t.paths.length) return false; open(t); },
+  }));
+}
+
+/** One row per quick card: Enter puts it in at the cursor, landing the way a typed shortcut does. Its shortcut, tags and text find it too. */
+export function quickCardEntries(ctx: Ctx): Entry[] {
+  return loadCards().map((c): Entry => ({
+    key: `qc:${c.id}`, source: 'qc', label: c.name, badge: 'QC', group: 'Quick cards', aside: c.key,
+    hint: isSnippet(c) ? 'Its words go in at the cursor' : 'Goes on an empty line, or after the card the cursor is in',
+    keywords: `${c.key} ${c.tags.join(' ')} ${c.source} ${cardText(c).slice(0, 400)}`,
+    run: () => ctx.run((state, dispatch) => {
+      const tr = landCard(state, c, state.selection.from, state.selection.from);
+      if (!tr) return false;
+      dispatch?.(tr);
+      return true;
+    }),
   }));
 }
 

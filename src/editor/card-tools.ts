@@ -5,6 +5,7 @@ import {
   backgroundToHighlight, condenseWithWarning, extractCard, extractUndertag, highlightToBackground, lockHighlighting, undertagQuotes,
 } from './card-tools/edit';
 import { createReference, refHeading, refHighlights, refShrink } from './card-tools/reference';
+import { addQuickCard, manageQuickCards } from './quick-cards/commands';
 
 /** The toolbar's Card menu: operations on the card at the cursor. */
 export const CARD_TOOLS: ToolSection[] = [
@@ -25,6 +26,10 @@ export const CARD_TOOLS: ToolSection[] = [
     { id: 'lockHighlighting', label: 'Lock Highlighting', run: lockHighlighting, hint: 'Turn highlights into a light gray background, in the selection or the whole card' },
     { id: 'highlightToBackground', label: 'Highlight to Background', run: highlightToBackground, hint: 'Turn the selection\'s highlights into a background of the same color' },
     { id: 'backgroundToHighlight', label: 'Background to Highlight', run: backgroundToHighlight, hint: 'Turn the selection\'s backgrounds into the nearest highlight color' },
+  ] },
+  { title: 'Quick cards', items: [
+    { id: 'addQuickCard', label: 'Add quick card…', run: addQuickCard, key: 'Mod-Shift-e', hint: 'Keep the selection, or the card or section at the cursor, to drop in anywhere by typing its shortcut' },
+    { id: 'manageQuickCards', label: 'Manage quick cards…', run: manageQuickCards, hint: 'Every quick card: rename, change its shortcut or tags, edit it, import or export' },
   ] },
 ];
 /** This feature's rows in Settings > Editor. */

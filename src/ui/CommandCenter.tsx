@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { redo, undo } from '../editor/live-hooks';
 import { IS_MAC, keyParts } from '../editor/keybinds';
 import { PREFIXES, loadRecent, matchRanges, noteRecent, parseArgs, parseQuery, rank, type Entry, type SourceId } from './command-center';
-import { argEntries, blockEntries, canFold, commandEntries, fileEntries, headingEntries, settingEntries, startFolded, templateEntries, textEntries, visibleTree, type Ctx } from './cc-sources';
+import { argEntries, blockEntries, canFold, commandEntries, fileEntries, headingEntries, quickCardEntries, settingEntries, startFolded, templateEntries, textEntries, visibleTree, type Ctx } from './cc-sources';
 import { collectHits, type FileHit } from './file-search';
 import type { Node as PMNode } from 'prosemirror-model';
 import { cardContent } from './card-search';
@@ -13,8 +13,8 @@ import { bridge, type IndexedFile } from '../editor/host';
 import { SvgIcon } from './icons';
 import './command-center.css';
 
-const SOURCE_NAME: Record<SourceId, string> = { arg: '', cmd: 'Commands', set: 'Settings', doc: 'In this file', file: 'Files', tpl: 'Templates', help: 'Help', blk: 'Blocks' };
-const BADGE: Record<SourceId, string> = { arg: 'GO', cmd: 'CMD', set: 'SET', doc: '', file: 'DOCX', tpl: 'TPL', help: '?', blk: '' };
+const SOURCE_NAME: Record<SourceId, string> = { arg: '', cmd: 'Commands', set: 'Settings', doc: 'In this file', file: 'Files', tpl: 'Templates', qc: 'Quick cards', help: 'Help', blk: 'Blocks' };
+const BADGE: Record<SourceId, string> = { arg: 'GO', cmd: 'CMD', set: 'SET', doc: '', file: 'DOCX', tpl: 'TPL', qc: 'QC', help: '?', blk: '' };
 const badgeOf = (e: Entry) => e.badge ?? (e.key === 'find' || e.key === 'replace' ? 'FIND' : BADGE[e.source]);
 // like CardMirror: 50 rows at a time, arrowing past the end shows the next 50
 const PAGE = 50;
@@ -119,6 +119,8 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const templates = useMemo(() => (open ? templateEntries(ctx) : []), [open]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const quick = useMemo(() => (open ? quickCardEntries(ctx) : []), [open]);
 
   // in a list of its own the box only filters it: "t subs" or "c china" there are words, not prefixes
   const { source, text } = sub || choose || inside ? { source: undefined, text: query } : parseQuery(query);
@@ -154,7 +156,8 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
       : source === 'doc' ? headings
       : source === 'file' ? files
       : source === 'tpl' ? templates
-      : [...base, ...templates, ...headings, ...files];
+      : source === 'qc' ? quick
+      : [...base, ...templates, ...quick, ...headings, ...files];
     if (!typed) {
       if (source === 'doc') return pool.map((e) => ({ e }));
       // f alone: what's open and what you opened lately (the folders' files show once you type)
@@ -180,7 +183,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     const tail = !source || source === 'doc' ? textEntries(ctx, text) : [];
     return [...args, ...ranked, ...tail].map((e) => ({ e }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sub, choose, inside, blocks, folded, query, base, headings, files, templates, recent]);
+  }, [open, sub, choose, inside, blocks, folded, query, base, headings, files, templates, quick, recent]);
 
   const shown = rows.slice(0, limit);
   const cur = Math.max(0, Math.min(at, shown.length - 1));
@@ -246,7 +249,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     if (e.file && !mod && canDive(e.file)) { setChoose({ hit: e.file, back: { query, at: cur } }); setQuery(''); setAt(0); setLimit(PAGE); return; }
     if (e.fill !== undefined) { if (e.fill) { setQuery(e.fill); setAt(0); } inputRef.current?.focus(); return; }
     if (!e.run) return;
-    if (e.source === 'cmd' || e.source === 'set' || e.source === 'file' || e.source === 'tpl') noteRecent(sub ? sub.entry.key : e.key);
+    if (e.source === 'cmd' || e.source === 'set' || e.source === 'file' || e.source === 'tpl' || e.source === 'qc') noteRecent(sub ? sub.entry.key : e.key);
     if (!stay) close(e.source === 'doc' || e.source === 'arg');
     const did = e.run();
     if (did === false) props.flash(e.can && !e.can() ? `${e.label}: nothing to do here` : `${e.label} didn't change anything`);
@@ -309,7 +312,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     return out;
   };
   // the hint strip says what each key does for the row you're on
-  const verb = (e: Entry) => e.fill !== undefined ? 'type it' : e.keep ? 'search' : inside ? 'insert' : e.file && canDive(e.file) && !choose ? 'open or search' : e.badge === 'TOG' ? 'toggle' : e.badge === 'CYC' ? 'cycle' : e.source === 'doc' || e.source === 'arg' ? 'go' : e.source === 'file' || e.source === 'tpl' ? 'open' : 'run';
+  const verb = (e: Entry) => e.fill !== undefined ? 'type it' : e.keep ? 'search' : inside ? 'insert' : e.file && canDive(e.file) && !choose ? 'open or search' : e.badge === 'TOG' ? 'toggle' : e.badge === 'CYC' ? 'cycle' : e.source === 'doc' || e.source === 'arg' ? 'go' : e.source === 'file' || e.source === 'tpl' ? 'open' : e.source === 'qc' ? 'insert' : 'run';
   const hints: [string, string][] = [];
   const modKey = IS_MAC ? '⌘' : 'Ctrl';
   if (row && inside) {
@@ -326,7 +329,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   }
   hints.push(['esc', nested ? 'back' : 'close']);
   const empty = inside ? (inside.err ?? (!blocks ? `Reading ${inside.hit.name}…` : typed ? `Nothing in ${inside.hit.name} matches “${text.trim()}”.` : `${inside.hit.name} has no headings.`))
-    : sub || choose ? `No choice matches “${query.trim()}”.` : source === 'doc' && !typed ? 'This file has no headings yet.' : source === 'tpl' && !typed ? 'No templates yet. Make one in Settings > Templates.' : typed ? `Nothing matches “${text.trim()}”.` : '';
+    : sub || choose ? `No choice matches “${query.trim()}”.` : source === 'doc' && !typed ? 'This file has no headings yet.' : source === 'tpl' && !typed ? 'No templates yet. Make one in Settings > Templates.' : source === 'qc' && !typed ? 'No quick cards yet. Add one from the Card menu.' : typed ? `Nothing matches “${text.trim()}”.` : '';
   const fill = (q: string) => { setQuery(q); setAt(0); inputRef.current?.focus(); };
 
   /** What a setting is now: a little switch for toggles, now → next for cycles, a tick for the current choice. */
@@ -372,7 +375,8 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
                   {b && <span className="cc-badge" data-b={b}>{b}</span>}
                   <span className="cc-nm">{label(e)}</span>
                   {(e.source === 'doc' || (e.source === 'blk' && !e.keep)) && e.hint && <span className="cc-meta">{e.hint}</span>}
-                  {typed && e.group && e.source !== 'doc' && e.source !== 'blk' && <span className="cc-meta">{e.group}</span>}
+                  {e.aside ? <span className="cc-meta cc-aside">{e.aside}</span>
+                    : typed && e.group && e.source !== 'doc' && e.source !== 'blk' && <span className="cc-meta">{e.group}</span>}
                   {state(e)}
                   {e.shortcut && <span className="cc-keys">{keyParts(e.shortcut).map((p, k) => <kbd key={k}>{p}</kbd>)}</span>}
                   {e.options && <svg className="cc-go" viewBox="0 0 16 16" aria-hidden="true"><path d="m6.5 4.5 3.5 3.5-3.5 3.5" /></svg>}

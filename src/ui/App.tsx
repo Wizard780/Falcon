@@ -43,6 +43,9 @@ import { Confirm, nameList, type Ask } from './Confirm';
 import { SlotAsk, SlotStack } from './Slots';
 import { DiskPill, useDisk } from './DiskPill';
 import { ComparePanel } from './ComparePanel';
+import { AddQuickCard, QuickCardsManager } from './QuickCards';
+import { QC_ADD_EVENT, QC_MANAGE_EVENT, type AddRequest } from '../editor/quick-cards/commands';
+import { QC_ERROR_EVENT } from '../editor/quick-cards/store';
 import { SendCard, linkLine, useCollab } from './Collab';
 import { WAITS, WhoHere, useLiveSessions } from './Live';
 import { SharingPanel, type ShareTab } from './Sharing';
@@ -400,6 +403,8 @@ export function App() {
   const liveClosed = useRef((_id: number) => {});
   collabRef.current = shareTab !== null || sendLabel !== null;
   const [compareWith, setCompareWith] = useState<string | null>(null); // Compare Text is open, Text 1 from this selection
+  const [qcAdd, setQcAdd] = useState<AddRequest | null>(null); // Add quick card is open, with what it captured
+  const [qcManage, setQcManage] = useState(false); // the quick cards manager is open
   const [speechAsk, setSpeechAsk] = useState(false); // the New speech doc dialog is up
   const [newAsk, setNewAsk] = useState(false); // the + button's New Document dialog is up
   const [saveAsName, setSaveAsName] = useState<string | null>(null); // the Save As dialog is up, offering this name
@@ -1331,6 +1336,16 @@ export function App() {
 
   const closeCompare = useCallback(() => { setCompareWith(null); viewRef.current?.focus(); }, []);
   const readSelection = useCallback(() => (viewRef.current ? selectionText(viewRef.current.state) : ''), []);
+  // quick cards: Add (from the Card menu or its key), Manage, and a write storage refused
+  useEffect(() => {
+    const add = (e: Event) => setQcAdd((e as CustomEvent<AddRequest>).detail);
+    const manage = () => setQcManage(true);
+    const failed = (e: Event) => flashRef.current?.((e as CustomEvent<string>).detail);
+    addEventListener(QC_ADD_EVENT, add); addEventListener(QC_MANAGE_EVENT, manage); addEventListener(QC_ERROR_EVENT, failed);
+    return () => { removeEventListener(QC_ADD_EVENT, add); removeEventListener(QC_MANAGE_EVENT, manage); removeEventListener(QC_ERROR_EVENT, failed); };
+  }, []);
+  const closeQcAdd = useCallback(() => setQcAdd(null), []);
+  const closeQcManage = useCallback(() => setQcManage(false), []);
   useEffect(() => {
     const on = (e: Event) => setCompareWith((e as CustomEvent<string>).detail);
     addEventListener(COMPARE_EVENT, on);
@@ -1525,7 +1540,7 @@ export function App() {
   // the Mac File menu (its shortcuts are labels only: the keys arrive here as usual)
   const menuRef = useRef<(c: string) => void>(() => {});
   // nothing swaps the document out behind Settings or during a read-mode speech
-  const locked = () => tourDoc.current !== null || compareRef.current !== null || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
+  const locked = () => tourDoc.current !== null || compareRef.current !== null || qcRef.current || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
   menuRef.current = (c) => {
     if (swRef.current) { endSw(false); return; } // a menu key or click while Ctrl-Tab is held: the switcher closes on the current doc
     if (askRef.current || saveAsRef.current || speechAskRef.current || newAskRef.current) return; // a warning, Save As, New speech doc or New Document is up: it gets answered first
@@ -1620,6 +1635,9 @@ export function App() {
       if (askRef.current) { if (e.ctrlKey || e.metaKey) e.preventDefault(); return; }
       // Save As is up: its name field keeps text editing keys, nothing else
       if (saveAsRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
+      // Add quick card or the quick cards manager is up: its fields and its card editor keep their keys (the editor's
+      // formatting keys included); nothing reaches the app (Save, Send to speech...)
+      if (qcRef.current) { if ((e.ctrlKey || e.metaKey) && !(e.target as Element | null)?.closest?.('.qcm, .qca') && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Compare Text is up: text editing keys and its own (Mod-Enter), nothing else
       // (inside the panel its text boxes keep every editing key: word jumps, AltGr characters)
       if (compareRef.current !== null) { if ((e.ctrlKey || e.metaKey) && !(e.target as Element | null)?.closest?.('.cmp') && !/^([acvxz]|Enter)$/i.test(e.key)) e.preventDefault(); return; }
@@ -1680,6 +1698,8 @@ export function App() {
   const saveAsRef = useRef(saveAsName);
   const compareRef = useRef(compareWith);
   compareRef.current = compareWith;
+  const qcRef = useRef(false);
+  qcRef.current = qcManage || qcAdd !== null;
   saveAsRef.current = saveAsName;
   const speechAskRef = useRef(speechAsk);
   speechAskRef.current = speechAsk;
@@ -1690,7 +1710,7 @@ export function App() {
   paletteRef.current = paletteOpen;
   const ccRef = useRef(ccOpen);
   ccRef.current = ccOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen]);
+  useLayoutEffect(() => { if (!settingsOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
   const sel = useMemo(() => (view ? selectionState(view.state) : null), [view, tick]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2077,7 +2097,10 @@ export function App() {
       <Settings open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }} startPage={settingsPage} startQuery={settingsQuery} flash={flash}
         zoom={zoom} onZoom={setZoom} speechMin={speechMin} onSpeechMin={setSpeechMin}
         showOutline={showOutline} onShowOutline={setShowOutline} depth={depth} onDepth={setDepth}
-        highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour} />
+        highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour}
+        onManageQuickCards={() => setQcManage(true)} />
+      <QuickCardsManager open={qcManage} onClose={closeQcManage} flash={flash} />
+      <AddQuickCard req={qcAdd} source={meta.path || meta.name !== 'Untitled' ? `${meta.name}.docx` : ''} onClose={closeQcAdd} flash={flash} />
       </div>
       <SharingPanel tab={shareTab} onTab={setShareTab} onClose={closeSharing} flash={flash} confirm={confirmAsk} onInsert={insertReceived} onCopy={copyReceived} docName={name} />
       <SendCard label={sendLabel} onClose={closeSendCard} onSend={(c) => void sendCardTo(c)} onManage={() => { closeSendCard(); setShareTab('cards'); }} />
