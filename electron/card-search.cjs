@@ -246,7 +246,7 @@ class Out {
   }
   flush() { const B = this.T.BYTES_PER_ELEMENT; if (this.k) writeAll(this.fd, this.buf, this.k * B, (this.n - this.k) * B); this.k = 0; }
   col(per = 16384) { this.flush(); return new Col(this.fd, 0, this.n, this.T, per); }
-  drop() { try { fs.closeSync(this.fd); } catch { /* closed */ } fs.rmSync(this.file, { force: true }); }
+  drop() { if (this.fd != null) { try { fs.closeSync(this.fd); } catch { /* closed */ } this.fd = null; } fs.rmSync(this.file, { force: true }); }
 }
 
 /** Writes one section of the index file, in order, from its start. */

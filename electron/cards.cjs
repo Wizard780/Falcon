@@ -192,9 +192,9 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   function commit(b) {
     const tmp = b.finish();
     CS.close(ix);
-    fs.renameSync(tmp, storeFile);
-    ix = CS.open(storeFile);
-    hiddenFiles = null;
+    ix = null; hiddenFiles = null;
+    // whether or not the rename goes through (something may hold the file on Windows), open what's there now
+    try { fs.renameSync(tmp, storeFile); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = CS.open(storeFile); }
   }
 
   const legacy = storeFile.replace(/\.bin$/, '.json');
@@ -224,9 +224,11 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     const from = ix, base = ix && !ix.stale ? ix : null;
     let b = null, kept = [], since = 0;
     const put = (e) => {
-      if (e.keep == null) b.add(e.f, e.cards);
-      else if (base) b.keep(e.f, e.keep);
-      else b.add(e.f, CS.cardsOf(from, e.keep));
+      try {
+        if (e.keep == null) b.add(e.f, e.cards);
+        else if (base) b.keep(e.f, e.keep);
+        else b.add(e.f, CS.cardsOf(from, e.keep));
+      } catch (err) { if (err && typeof err === 'object') err.building = true; throw err; }
     };
     try {
       for (const { path: p } of list) {
@@ -241,11 +243,12 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
             // a sync read is much faster than an async one for big files; yield after each so other requests get through
             try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
             if (!b) { b = CS.builder(storeFile, base); for (const e of kept) put(e); kept = null; }
+            // (the build itself failing, a full disk say, ends the scan: the old index stays as it was)
             put({ f: { path: p, mtime: st.mtimeMs, size: st.size, bad }, cards });
             since += cards.length;
             await new Promise((r) => setImmediate(r));
           }
-        } catch { /* gone since the folder was listed */ }
+        } catch (e) { if (e?.building) throw e; /* gone since the folder was listed */ }
         progress.done++;
         // the first time through, search what's read so far instead of nothing (each time twice as much, so it's
         // never much more work than building it once)
