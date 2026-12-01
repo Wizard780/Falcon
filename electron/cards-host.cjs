@@ -1,6 +1,6 @@
-// Search cards' index (cards.cjs) in a process of its own, started on the first search. A big backfile's index is a
-// gigabyte or more, and only an exit is sure to give all of it back: once macOS has compressed pages a GC frees,
-// it keeps counting them. So a few minutes without a search, this exits; the next search starts it again.
+// Search cards' index (cards.cjs) in a process of its own, started on the first search. The index is searched on disk,
+// so this holds a few MB; reading .docx files and building the index is what's kept out of the app's own process.
+// A few minutes without a search, this exits; the next search starts it again.
 // Main owns the allowed folders, so the list of files to read is asked of it.
 const { createCardIndex } = require('./cards.cjs');
 
@@ -15,7 +15,10 @@ const listFiles = () => new Promise((resolve, reject) => {
 // a scan that couldn't get the file list just doesn't happen; it must not take the searches down with it
 process.on('unhandledRejection', () => {});
 
-const index = createCardIndex(process.argv[2], listFiles, { onRelease: () => process.exit(0) });
+// a search's arrays are garbage once it's answered: collect them when typing stops, instead of whenever V8 gets to it
+require('v8').setFlagsFromString('--expose-gc');
+const gc = require('vm').runInNewContext('gc');
+const index = createCardIndex(process.argv[2], listFiles, { onRelease: () => process.exit(0), onQuiet: () => gc() });
 port.on('message', ({ data: m }) => {
   if (m.files) {
     const a = asks.get(m.files);

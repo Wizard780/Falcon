@@ -1,8 +1,8 @@
 // Search cards: every card (tag, cite, and the pocket/hat/block it sits under) in the .docx files of the
 // folders allowed in Settings. Only changed files are read again, and the index is kept on disk, so a
 // restart doesn't read everything. The page gets tags, cites and headings back, never whole files.
-// It's only in memory while Search cards is in use: a big backfile's index is a few hundred MB, so it's read from
-// disk on the first search (one read: see card-search.cjs) and let go again after a few minutes without one.
+// A big backfile's index is a few hundred MB, so it's searched where it lies on disk (see card-search.cjs): this
+// process holds an open file and a few MB, and the operating system's file cache holds the rest.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -12,8 +12,9 @@ const CS = require('./card-search.cjs');
 const VERSION = 1; // of an older Falcon's card-index.json
 const STALE_MS = 15000; // asked again after this long: look for changed files (in the background)
 const IDLE_MS = 5 * 60_000; // unused this long: let the index go (it's all on disk)
+const QUIET_MS = 1000; // no search for this long (typing stopped): let go of what searching keeps between searches
 const SEP = '\u0001';
-// kept short: a big backfile has hundreds of thousands of cards, and all of them stay in memory
+// kept short: a big backfile has hundreds of thousands of cards
 const TAG_MAX = 250, CITE_MAX = 160;
 
 // ---------- reading a .docx ----------
@@ -128,103 +129,110 @@ function parseDocx(buf) {
 // ---------- the index ----------
 
 const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-const nameOf = (p) => path.basename(p).replace(/\.docx$/i, '').toLowerCase();
 
 /** `listFiles` gives every .docx in the allowed folders ([{ path, mtime }]); `storeFile` keeps the index (the
- *  card-index.json beside it is an older Falcon's, read once and replaced). `onRelease` runs once it's let go: a quiet
+ *  card-index.json beside it, and a FALCONCARDS4 file in its place, are an older Falcon's, read once and replaced).
+ *  The index is searched where it lies on disk (see card-search.cjs), so only an open file is kept here. `onQuiet`
+ *  runs a moment after the last search, once what searching kept is let go, and `onRelease` once the index is: a quiet
  *  process may not collect the garbage for a long while on its own. */
-function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease } = {}) {
-  // path -> { mtime, size, bad, cards } for a file read since the index was built, or { mtime, size, bad, ix, at }
-  // for one whose cards are file `at` of index `ix`
-  let files = new Map();
-  let ix = null; // the search index of `files`, or null when it has to be built again
-  let built = null; // the last index built, whose files `files` can point into
+function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet } = {}) {
+  let ix = null; // the index file, open
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
-  let loaded = null, scanning = null, scannedAt = 0;
+  let opened = null, scanning = null, scannedAt = 0;
   let progress = { done: 0, total: 0 };
-  let idle = null;
+  let idle = null, quiet = null;
 
-  // a scan saves whatever it changed, so letting go loses nothing: the next search reads it back
+  // a scan writes whatever it changed, so letting go loses nothing: the next search opens it again
   function release() {
     if (scanning) return rest();
-    files = new Map(); ix = built = null; hiddenFiles = null; loaded = null;
+    clearTimeout(quiet);
+    CS.close(ix); ix = null; hiddenFiles = null; opened = null;
     onRelease?.();
   }
   function rest() {
     clearTimeout(idle);
     idle = setTimeout(release, idleMs);
     idle.unref?.();
+    clearTimeout(quiet);
+    quiet = setTimeout(() => { CS.rest(ix); onQuiet?.(); }, QUIET_MS);
+    quiet.unref?.();
+  }
+
+  /** Puts a finished build in place of the index (closing the old one first: Windows won't rename over an open file). */
+  function commit(b) {
+    const tmp = b.finish();
+    CS.close(ix);
+    fs.renameSync(tmp, storeFile);
+    ix = CS.open(storeFile);
+    hiddenFiles = null;
   }
 
   const legacy = storeFile.replace(/\.bin$/, '.json');
-  const load = () => (loaded ??= (async () => {
-    const got = await CS.load(storeFile);
-    if (got) {
-      ix = built = got;
-      files = new Map(got.files.map((f, at) => [f.path, { mtime: f.mtime, size: f.size, bad: f.bad, ix: got, at }]));
-      return;
-    }
-    // an older Falcon's index: read it once, and the first save replaces it
+  const open = () => (opened ??= (async () => {
+    await CS.clearTemps(storeFile);
+    ix = CS.open(storeFile);
+    if (ix) return;
+    // an older Falcon's index: made into this kind once
+    if (CS.convert4(storeFile)) { ix = CS.open(storeFile); return; }
     if (legacy === storeFile) return;
     const saved = JSON.parse(await fsp.readFile(legacy, 'utf8'));
     if (saved.version !== VERSION) return;
-    files = new Map(saved.files.map(([p, mtime, size, bad, cards]) => [p, { mtime, size, bad, cards }]));
-    await save();
+    const b = CS.builder(storeFile, null);
+    try { for (const [p, mtime, size, bad, cards] of saved.files) b.add({ path: p, mtime, size, bad }, cards); } catch (e) { b.abort(); throw e; }
+    commit(b);
     await fsp.rm(legacy, { force: true });
   })().catch(() => {}));
 
-  /** The search index, built again first when files changed since. */
-  function index() {
-    if (ix) return ix;
-    const list = [];
-    // start over (every card read out of the old index) once it's carrying a lot of words no card has any more
-    const old = built && !built.stale ? built : null;
-    for (const [p, f] of files) {
-      const base = { path: p, mtime: f.mtime, size: f.size, bad: f.bad, name: nameOf(p) };
-      if (f.cards) list.push({ ...base, cards: f.cards });
-      else if (f.ix === old) list.push({ ...base, keep: f.at });
-      else list.push({ ...base, cards: CS.cardsOf(f.ix, f.at) });
-    }
-    ix = built = CS.build(list, old);
-    // the cards are in the index now: point at them there instead of keeping a second copy
-    ix.files.forEach((f, at) => { const e = files.get(f.path); if (e) { delete e.cards; e.ix = ix; e.at = at; } });
-    hiddenFiles = null;
-    return ix;
-  }
-
-  async function save() {
-    await CS.save(index(), storeFile);
-  }
-
   async function doScan() {
-    await load();
+    await open();
     const list = await listFiles();
     progress = { done: 0, total: list.length };
-    const next = new Map();
-    const first = !files.size;
-    let changed = list.length !== files.size;
-    for (const { path: p } of list) {
-      try {
-        const st = await fsp.stat(p);
-        const old = files.get(p);
-        if (old && old.mtime === st.mtimeMs && old.size === st.size) next.set(p, old);
-        else {
-          changed = true;
-          let cards = [], bad = false;
-          // a sync read is much faster than an async one for big files; yield after each so other requests get through
-          try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
-          next.set(p, { mtime: st.mtimeMs, size: st.size, bad, cards });
-          await new Promise((r) => setImmediate(r));
+    const known = ix ? CS.fileList(ix) : [];
+    const at = new Map(known.map((f, i) => [f.path, i]));
+    const first = !known.length;
+    // a stale index (many words no card has any more) starts over: every card read out of it again
+    const from = ix, base = ix && !ix.stale ? ix : null;
+    let b = null, kept = [], since = 0;
+    const put = (e) => {
+      if (e.keep == null) b.add(e.f, e.cards);
+      else if (base) b.keep(e.f, e.keep);
+      else b.add(e.f, CS.cardsOf(from, e.keep));
+    };
+    try {
+      for (const { path: p } of list) {
+        try {
+          const st = await fsp.stat(p);
+          const i = at.get(p), old = known[i];
+          if (old && old.mtime === st.mtimeMs && old.size === st.size) {
+            const e = { f: old, keep: i };
+            if (b) put(e); else kept.push(e);
+          } else {
+            let cards = [], bad = false;
+            // a sync read is much faster than an async one for big files; yield after each so other requests get through
+            try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
+            if (!b) { b = CS.builder(storeFile, base); for (const e of kept) put(e); kept = null; }
+            put({ f: { path: p, mtime: st.mtimeMs, size: st.size, bad }, cards });
+            since += cards.length;
+            await new Promise((r) => setImmediate(r));
+          }
+        } catch { /* gone since the folder was listed */ }
+        progress.done++;
+        // the first time through, search what's read so far instead of nothing (each time twice as much, so it's
+        // never much more work than building it once)
+        if (first && b && since >= Math.max(5000, ix ? ix.N : 0)) {
+          commit(b);
+          b = CS.builder(storeFile, ix);
+          CS.fileList(ix).forEach((f, i) => b.keep(f, i));
+          since = 0;
         }
-      } catch { changed = true; /* gone since the folder was listed */ }
-      progress.done++;
-      // the first time through, search what's read so far instead of nothing
-      if (first && progress.done % 100 === 0) { files = new Map(next); ix = null; }
+      }
+      // files that are gone are a change too
+      if (!b && kept.length !== known.length) { b = CS.builder(storeFile, base); for (const e of kept) put(e); }
+      if (b) { commit(b); b = null; }
+    } finally {
+      b?.abort();
     }
-    if (changed || first) { files = next; ix = null; }
     scannedAt = Date.now();
-    // build it now, not when Search cards next asks
-    if (changed) await save().catch(() => {});
   }
 
   function scan() {
@@ -233,9 +241,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease } =
   }
 
   function status() {
-    let cards = 0;
-    for (const f of files.values()) cards += f.cards ? f.cards.length : f.ix.fileFirst[f.at + 1] - f.ix.fileFirst[f.at];
-    return { files: files.size, cards, scanning: !!scanning, done: progress.done, total: progress.total };
+    return { files: ix ? ix.F : 0, cards: ix ? ix.N : 0, scanning: !!scanning, done: progress.done, total: progress.total };
   }
 
   return {
@@ -243,19 +249,18 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease } =
     /** Matching cards, from what's indexed now. A stale index is brought up to date in the background. */
     async search(query, limit = 60, hide = []) {
       clearTimeout(idle);
-      await load();
+      await open();
       const dirs = hide.map(flat);
       if (dirs.join('\n') !== hidden.join('\n')) { hidden = dirs; hiddenFiles = null; }
-      if (!scanning && Date.now() - scannedAt > STALE_MS) void scan();
-      const at = index();
-      if (!hiddenFiles) {
-        hiddenFiles = hidden.length ? new Uint8Array(at.files.length) : null;
-        if (hiddenFiles) at.files.forEach((f, i) => { const p = flat(f.path); if (hidden.some((d) => p === d || p.startsWith(`${d}/`))) hiddenFiles[i] = 1; });
+      if (!scanning && Date.now() - scannedAt > STALE_MS) scan().catch(() => {});
+      let hits = [];
+      if (ix) {
+        if (!hiddenFiles && hidden.length) hiddenFiles = Uint8Array.from(CS.fileList(ix), (f) => { const p = flat(f.path); return hidden.some((d) => p === d || p.startsWith(`${d}/`)) ? 1 : 0; });
+        hits = CS.query(ix, query, limit, hidden.length ? hiddenFiles : null).map(({ c, copies }) => {
+          const f = CS.fileOf(ix, c), [tag, cite, heads] = CS.card(ix, c), p = CS.filePath(ix, f);
+          return { path: p, ordinal: c - ix.fileFirst[f], file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [], copies };
+        });
       }
-      const hits = CS.query(at, query, limit, hiddenFiles).map(({ c, copies }) => {
-        const f = at.fileOf[c], [tag, cite, heads] = CS.card(at, c), p = at.files[f].path;
-        return { path: p, ordinal: c - at.fileFirst[f], file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [], copies };
-      });
       rest();
       return { hits, status: status() };
     },
