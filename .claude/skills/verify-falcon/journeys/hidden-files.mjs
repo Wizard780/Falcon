@@ -17,7 +17,7 @@ await p.context().addInitScript(() => {
     searchCards: async (q, hidden) => { window.__cardAsks.push(hidden); return { hits: [], status: { files: 4, cards: 0, scanning: false } }; },
   };
 });
-await p.reload(); await p.waitForSelector('.ProseMirror'); await p.keyboard.press('Escape'); await p.waitForTimeout(300);
+await p.reload(); await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.keyboard.press('Escape'); await p.waitForTimeout(300);
 const found = async (q) => {
   await p.keyboard.press(`${MOD}+k`); await p.waitForSelector('.pk input'); await p.waitForTimeout(200);
   await p.fill('.pk input', q); await p.waitForTimeout(100);

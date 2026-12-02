@@ -22,7 +22,7 @@ async function fresh(opts = {}) {
   if (opts.clock) await page.clock.install();
   await page.goto(URL);
   if (!opts.keep) { await page.evaluate(() => localStorage.clear()); await page.reload(); }
-  await page.waitForSelector('.ProseMirror');
+  await page.waitForSelector('.ProseMirror', { state: 'attached' });
   if (await page.$('.home.open')) await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
   return page;
@@ -68,10 +68,10 @@ if (part('general')) {
   const p = await fresh();
   await open(p, 'General');
   await sel(p, 'Open on launch', 'doc');
-  await p.reload(); await p.waitForSelector('.ProseMirror'); await p.waitForTimeout(200);
+  await p.reload(); await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.waitForTimeout(200);
   want(!(await p.$('.home.open')), 'Open on launch Last document: launches straight to the document');
   await open(p, 'General'); await sel(p, 'Open on launch', 'home');
-  await p.reload(); await p.waitForSelector('.ProseMirror'); await p.waitForTimeout(200);
+  await p.reload(); await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.waitForTimeout(200);
   want(!!(await p.$('.home.open')), 'Open on launch Home: launches on Home');
   await p.keyboard.press('Escape');
 
@@ -144,7 +144,7 @@ if (part('reopen')) {
   const p = await fresh({ init });
   await open(p, 'General'); await tog(p, 'Restore open files');
   await p.evaluate((name) => localStorage.setItem('falcon.session', JSON.stringify([`/files/${name}`])), name);
-  await p.reload(); await p.waitForSelector('.ProseMirror'); await p.waitForTimeout(800);
+  await p.reload(); await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.waitForTimeout(800);
   const rows = await p.$$eval('.doc-row .doc-nm', (r) => r.map((x) => x.getAttribute('aria-label')));
   want(rows.includes(name.replace(/\.docx$/, '')), `Restore open files: the last session's file opens at launch (${rows})`);
   await p.context().close();

@@ -47,7 +47,7 @@ const caretInCard = (p) => p.evaluate(() => {
 
 const first = await app.firstWindow();
 watch(first);
-await first.waitForSelector('.ProseMirror');
+await first.waitForSelector('.ProseMirror', { state: 'attached' });
 await until(async () => (await names(first)).includes('One'));
 
 // off, the default: tabs, one window
@@ -167,7 +167,7 @@ await new Promise((r) => setTimeout(r, 500));
 app = await launch();
 app.on('window', watch);
 const back = await app.firstWindow();
-await back.waitForSelector('.ProseMirror');
+await back.waitForSelector('.ProseMirror', { state: 'attached' });
 want(await until(async () => (await layout()).filter((x) => /One|Two/.test(x)).length === 2), `after a crash both come back: ${await layout()}`);
 const [a, b] = [await page('One'), await page('Two')];
 want(/edit in one/.test(await speechText(a)) && /edit in two/.test(await speechText(b)), 'with their edits');
@@ -213,7 +213,7 @@ want(asked >= 2, `every window with unsaved work asked: ${asked}`);
 // Restore open files brings every window's file back, each in a window, with no copies
 app = await launch();
 app.on('window', watch);
-await (await app.firstWindow()).waitForSelector('.ProseMirror');
+await (await app.firstWindow()).waitForSelector('.ProseMirror', { state: 'attached' });
 want(await shows(['Four', 'One', 'Speech', 'Three', 'Two']), `Restore open files: ${await layout()}`);
 
 // the last window left, not the first one made, keeps its own file through a reload (the crash screen's Reload)
@@ -222,7 +222,7 @@ const lone = await page('Four');
 await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) if (w.getTitle() !== 'Four') w.close(); });
 await until(async () => (await editors()).length === 1);
 await lone.reload();
-await lone.waitForSelector('.ProseMirror');
+await lone.waitForSelector('.ProseMirror', { state: 'attached' });
 want(await until(async () => (await names(lone)).includes('Four') && (await speechText(lone)).length > 20), `the only window reloads to its own file: ${await names(lone)}`);
 
 want(!errors.length, `no page errors: ${errors.join(' / ')}`);

@@ -29,7 +29,7 @@ const { page } = f;
 // before the app's own scripts on every load: the unload autosave would otherwise write the blank doc over it
 await page.addInitScript((v) => localStorage.setItem('falcon.autosave.v2', v), JSON.stringify([{ meta: { name: 'Links' }, doc, active: true }]));
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 const scrollTop = () => page.evaluate(() => document.querySelector('.f-scroll').scrollTop);
@@ -136,14 +136,14 @@ await f.shot('page-hover');
 
 // survives a reload
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 f.want(await page.evaluate(() => document.querySelector('.ProseMirror').dataset.cardLinks) === 'page', 'Page slice survives a reload');
 
 // Off: no preview, a click just puts the cursor there
 await page.evaluate(() => localStorage.setItem('falcon.cardLinks', 'off'));
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 at = await box('Smith 22');
 await page.mouse.move(at.x, at.y);

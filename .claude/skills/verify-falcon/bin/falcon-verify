@@ -46,7 +46,7 @@ async function editorReady(url, timeoutMs) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url, { timeout: timeoutMs });
-    await page.waitForSelector('.ProseMirror', { timeout: timeoutMs });
+    await page.waitForSelector('.ProseMirror', { state: 'attached', timeout: timeoutMs });
     const title = await page.title();
     return { ok: true, title, errors };
   } catch (e) { return { ok: false, error: e.message.split('\n')[0] }; } finally { await browser.close(); }

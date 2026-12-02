@@ -54,7 +54,7 @@ const railEnd = (win) => win.$$eval('.fstrip > .fs-b, .fstrip > button', (bs) =>
 async function launch(extra = {}) {
   const app = await electron.launch({ args: ['.'], cwd: REPO, env: { ...env, ...extra } });
   const win = await app.firstWindow();
-  await win.waitForSelector('.ProseMirror');
+  await win.waitForSelector('.ProseMirror', { state: 'attached' });
   await win.keyboard.press('Escape');
   await win.waitForTimeout(300);
   return { app, win };

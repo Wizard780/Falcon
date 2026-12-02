@@ -7,7 +7,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 await page.goto('http://localhost:5190/');
 await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.depth', '4'); }); await page.reload();
-await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape'); await page.waitForTimeout(300);
 const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.tools [aria-label="Open…"]')]);
 await fc.setFiles(file); await page.waitForTimeout(800);
 const n = await page.$$eval('.sb-row.ol', (r) => r.length);

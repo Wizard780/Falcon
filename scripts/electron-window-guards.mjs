@@ -20,7 +20,7 @@ const errors = [];
 app.on('window', (p) => p.on('pageerror', (e) => errors.push(e.message)));
 const first = await app.firstWindow();
 first.on('pageerror', (e) => errors.push(e.message));
-await first.waitForSelector('.ProseMirror');
+await first.waitForSelector('.ProseMirror', { state: 'attached' });
 const editors = async () => { const out = []; for (const p of app.windows()) if (await p.locator('.ProseMirror').count().catch(() => 0)) out.push(p); return out; };
 const names = (p) => p.evaluate(() => [...document.querySelectorAll('.doc-nm')].map((b) => b.getAttribute('aria-label')));
 const page = async (n) => { for (const p of await editors()) if ((await names(p)).includes(n)) return p; return null; };

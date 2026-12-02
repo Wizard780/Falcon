@@ -13,7 +13,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('http://localhost:5190/');
 await page.evaluate(() => localStorage.clear());
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
@@ -179,7 +179,7 @@ await open(a);
 await page.waitForTimeout(1500); // the backup runs when idle
 page.on('dialog', (d) => d.accept()); // the unsaved-changes prompt on reload
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.waitForTimeout(300);
 r = await rows();
 await page.keyboard.press('Escape');

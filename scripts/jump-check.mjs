@@ -16,7 +16,7 @@ const want = (cond, msg) => { console.log(cond ? 'ok  ' : 'FAIL', msg); if (!con
 const app = await electron.launch({ env: { ...env, FALCON_HEADLESS: '1' }, args: ['.', doc] });
 const win = await app.firstWindow();
 await win.setViewportSize({ width: 1400, height: 900 });
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.waitForFunction(() => document.querySelectorAll('.sb-row.ol').length > 20, null, { timeout: 30000 });
 await win.waitForTimeout(1500);
 

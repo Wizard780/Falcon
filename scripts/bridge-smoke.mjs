@@ -15,7 +15,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const app = await electron.launch({ args: ['.'], env });
 const win = await app.firstWindow();
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.keyboard.press('Escape'); await wait(300);
 const sessionFile = path.join(dir, 'falcon.session.json');
 for (let i = 0; i < 50 && !fs.existsSync(sessionFile); i++) await wait(100);

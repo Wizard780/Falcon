@@ -23,7 +23,7 @@ Object.assign(env, { FALCON_HEADLESS: '1', FALCON_USER_DATA: fs.mkdtempSync(`${o
 const app = await electron.launch({ executablePath: path.join(S, 'apps/Falcon.app/Contents/MacOS/Falcon'), env });
 const win = await app.firstWindow();
 console.log('running version', await app.evaluate(({ app }) => app.getVersion()));
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.keyboard.press('Escape');
 const shown = await win.waitForSelector('.fs-b.upd', { timeout: 20000 }).then(() => true, () => false);
 console.log('button shown', shown);

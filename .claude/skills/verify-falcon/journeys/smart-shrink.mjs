@@ -37,7 +37,7 @@ want(mixed === 'normal: [Global ]{size:8pt}[growth will fall to ]{underline}[two
 want((await line('Smith 24')) === 'normal: [Smith 24]{cite}', 'cite left alone');
 await f.shot('smart-shrunk');
 
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape');
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape');
 await page.click('.fstrip [aria-label="Settings"]');
 await page.click('[aria-label="Settings sections"] button:has-text("Editor")');
 want(await page.getAttribute('[role=switch][aria-label="Smart Shrink"]', 'aria-checked') === 'true', 'still on after a reload');

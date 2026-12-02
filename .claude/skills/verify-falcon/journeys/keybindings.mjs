@@ -110,7 +110,7 @@ await page.waitForTimeout(150);
 want(!(await reading()), 'and, with the keyboard locked, turns it back off');
 
 // survives a reload; Restore defaults brings everything back
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape');
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape');
 await openKeys();
 want((await field('Tag').getAttribute('aria-label')).includes('⇧') || (await field('Tag').getAttribute('aria-label')).includes('Shift'), 'Tag keeps its new key after a reload');
 await page.click('.st-restore');

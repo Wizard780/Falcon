@@ -22,7 +22,7 @@ export async function openFalcon(feature, { viewport = { width: 1400, height: 90
   await page.goto(URL);
   await page.evaluate((s) => { localStorage.clear(); for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v); }, storage);
   await page.reload();
-  await page.waitForSelector('.ProseMirror');
+  await page.waitForSelector('.ProseMirror', { state: 'attached' });
   await page.keyboard.press('Escape'); // Home opens at launch
   await page.waitForTimeout(300);
   const results = [];

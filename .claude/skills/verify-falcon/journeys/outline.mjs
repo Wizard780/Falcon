@@ -88,7 +88,7 @@ await page.mouse.move(at.x - 20, at.y); await page.mouse.move(at.x, at.y);
 await page.waitForTimeout(600);
 want(!(await pv()), 'off: resting on a tag shows nothing');
 
-await page.reload(); await page.waitForSelector('.ProseMirror');
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' });
 want(await page.evaluate(() => localStorage.getItem('falcon.depth')) === '4', 'depth is stored as falcon.depth=4');
 want(await page.$eval('[aria-label="Show down to tags"]', (b) => b.hasAttribute('data-on')), 'depth 4 is still selected after a reload');
 await f.done();

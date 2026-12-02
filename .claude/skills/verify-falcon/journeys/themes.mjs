@@ -43,7 +43,7 @@ await page.fill('input[aria-label="Theme name"]', 'Harbor');
 want(await checked('Harbor'), 'renamed to Harbor');
 await f.shot('custom');
 
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 want(await bg() === 'rgb(32, 48, 64)', 'Harbor is still on after a reload');
 await appearance();
 want(await checked('Harbor'), 'and still checked');

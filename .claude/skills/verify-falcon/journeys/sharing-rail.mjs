@@ -179,11 +179,11 @@ try {
   await railShot(B, '03-rail-card-waiting-dark');
   // the rail made wide, and a reload: the card still waits, the button names it
   await B.page.evaluate(() => { localStorage.setItem('falcon.railResize', 'on'); localStorage.setItem('falcon.rail', '200'); });
-  await B.page.reload(); await B.page.waitForSelector('.ProseMirror'); await B.page.keyboard.press('Escape'); await wait(B, 500);
+  await B.page.reload(); await B.page.waitForSelector('.ProseMirror', { state: 'attached' }); await B.page.keyboard.press('Escape'); await wait(B, 500);
   want(await until(B, () => document.querySelector('.fstrip[data-wide] [aria-label="Sharing, 1 card waiting"] .lbl')?.checkVisibility() && document.querySelector('.fstrip [aria-label="Sharing, 1 card waiting"] .lbl').textContent === '1 card waiting'), 'B: after a reload, in the wide rail: "1 card waiting" with its count');
   await railShot(B, '03b-rail-wide-card-waiting-dark');
   await B.page.evaluate(() => localStorage.setItem('falcon.railResize', 'off'));
-  await B.page.reload(); await B.page.waitForSelector('.ProseMirror'); await B.page.keyboard.press('Escape'); await wait(B, 500);
+  await B.page.reload(); await B.page.waitForSelector('.ProseMirror', { state: 'attached' }); await B.page.keyboard.press('Escape'); await wait(B, 500);
 
   // ---------- light ----------
   await B.page.click('.fstrip [aria-label="Settings"]');
