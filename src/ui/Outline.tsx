@@ -548,8 +548,11 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   // the rows call the handlers of the latest render
   const on = useRef({ click, openMenu, toggle });
   on.current = { click, openMenu, toggle };
+  // keyed by the heading itself (its path of names), not its position in the doc: every letter typed moves the position
+  // of every heading after it, and new keys made Preact build those rows again (~570 rows and their icons a pause in
+  // typing, and a 16 ms layout of the sidebar with them)
   const list = useMemo(() => rows.map(({ item, i, open }) => (
-    <button key={item.pos} data-i={i} className={`sb-row ol l${item.level}`} aria-expanded={item.hasKids ? open : undefined}
+    <button key={item.key} data-i={i} className={`sb-row ol l${item.level}`} aria-expanded={item.hasKids ? open : undefined}
       aria-selected={sel.size > 1 ? sel.has(i) : undefined} data-hit={hitSet.has(i) || undefined}
       style={{ paddingLeft: 6 + (item.level - 1) * 14 }}
       onMouseDown={(e) => on.current.click(e, item, i, open)}
