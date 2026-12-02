@@ -174,11 +174,13 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   let opened = null, scanning = null, scannedAt = 0;
   let progress = { done: 0, total: 0 };
   let idle = null, quiet = null, cool = null;
+  let shown = { ix: null, cards: new Map() }; // hits lately shown, by card (see search)
 
   // a scan writes whatever it changed, so letting go loses nothing: the next search opens it again
   function release() {
     if (scanning) return rest();
     clearTimeout(quiet); clearTimeout(cool);
+    shown = { ix: null, cards: new Map() };
     CS.close(ix); ix = null; hiddenFiles = null; opened = null;
     onRelease?.();
   }
@@ -190,7 +192,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     quiet = setTimeout(() => { CS.rest(ix); onQuiet?.(); }, QUIET_MS);
     quiet.unref?.();
     clearTimeout(cool);
-    cool = setTimeout(() => { CS.rest(ix, true); onQuiet?.(); }, COOL_MS);
+    cool = setTimeout(() => { CS.rest(ix, true); shown = { ix: null, cards: new Map() }; onQuiet?.(); }, COOL_MS);
     cool.unref?.();
   }
 
@@ -299,9 +301,18 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       let hits = [];
       if (ix) {
         if (!hiddenFiles && hidden.length) hiddenFiles = Uint8Array.from(CS.fileList(ix), (f) => { const p = flat(f.path); return hidden.some((d) => p === d || p.startsWith(`${d}/`)) ? 1 : 0; });
+        // a card's text and file, read from the index once while typing keeps finding it (most hits stay hits from one
+        // letter to the next); kept for this index only, and only a few hundred
+        if (shown.ix !== ix) shown = { ix, cards: new Map() };
         hits = CS.query(ix, query, limit, hidden.length ? hiddenFiles : null).map(({ c, copies }) => {
-          const f = CS.fileOf(ix, c), [tag, cite, heads] = CS.card(ix, c), p = CS.filePath(ix, f);
-          return { path: p, ordinal: c - ix.fileFirst[f], file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [], copies };
+          let h = shown.cards.get(c);
+          if (!h) {
+            const f = CS.fileOf(ix, c), [tag, cite, heads] = CS.card(ix, c), p = CS.filePath(ix, f);
+            h = { path: p, ordinal: c - ix.fileFirst[f], file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [] };
+            if (shown.cards.size >= 512) shown.cards.delete(shown.cards.keys().next().value);
+          } else shown.cards.delete(c);
+          shown.cards.set(c, h);
+          return { ...h, headings: [...h.headings], copies };
         });
       }
       rest();

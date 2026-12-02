@@ -926,7 +926,7 @@ function query(ix, q, limit = 60, hidden = null) {
       const tc = match(w), only = { tc, heads: [], files: [] }, ws = scratch(ix);
       mark(ix, only, true); // for the cite bonus
       const { list, touched } = marks(ix, w, tc);
-      if (touched > cap) ix.c.cite1.all(); // most cards' cites get looked at: read them in one go
+      if (touched > N >> 9) ix.c.cite1.all(); // thousands of cards' cites get looked at: read them all in one go
       const at = (c) => { const s = ws[c]; return s && (s + bonus(ix, c)) * n; };
       if (!cards) {
         [cards, scores] = room(touched);
@@ -968,7 +968,7 @@ function query(ix, q, limit = 60, hidden = null) {
       if (ix.mtime[f] > ix.mtime[R.file[sl]]) { R.at[sl] = c; R.file[sl] = f; if (sc > R.score[sl]) R.score[sl] = sc; }
     }
   };
-  if (count > cap) ix.c.group.all();
+  if (count > N >> 9) ix.c.group.all();
   for (let k = 0; k < cards.length; k++) add(cards[k], scores[k], ix.c.group.get(cards[k]));
   // only the groups whose score can make the top `limit` become objects
   const byScore = [];
