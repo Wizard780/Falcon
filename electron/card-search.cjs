@@ -235,10 +235,11 @@ function card(ix, c) {
   return [b.toString('utf8', 0, m - a), b.toString('utf8', m - a), headText(ix, ix.c.headOf.get(c))];
 }
 
-/** File `f`'s cards, as [[tag, cite, headings]]. */
-function cardsOf(ix, f) {
+/** File `f`'s cards, as [[tag, cite, headings]]; with `hashes`, each with its group hashes too (the text that's
+ *  saved can differ from what was hashed: a tag cut off inside an emoji), for building them into another index. */
+function cardsOf(ix, f, hashes = false) {
   const out = [];
-  for (let c = ix.fileFirst[f]; c < ix.fileFirst[f + 1]; c++) out.push(card(ix, c));
+  for (let c = ix.fileFirst[f]; c < ix.fileFirst[f + 1]; c++) out.push(hashes ? [...card(ix, c), ix.c.gh.get(c), ix.c.gh2.get(c)] : card(ix, c));
   return out;
 }
 
@@ -368,7 +369,7 @@ function builder(file, base = null) {
       files.push(f); counts.push(e - a); N += e - a;
     },
     add(f, cards) {
-      for (const [tag, cite, hd] of cards) {
+      for (const [tag, cite, hd, g0, g20] of cards) {
         let h = newHead.get(hd);
         if (h === undefined) newHead.set(hd, (h = newHead.size));
         out.headOf.push(PROV + h);
@@ -380,7 +381,7 @@ function builder(file, base = null) {
         addText(lc, !!lc && !/^\s/.test(lc), c1);
         // the cite's first letter, for a one-letter word, and whether there's a cite at all (the top bit)
         out.cite1.push(c1.id); out.citeBits.push(c1.byte | (cite ? 0x80 : 0));
-        const [g, g2] = hash(`${lt}\n${lc}`);
+        const [g, g2] = g0 === undefined ? hash(`${lt}\n${lc}`) : [g0, g20];
         out.gh.push(g); out.gh2.push(g2);
         out.strOff.push(out.blob.n); out.blob.bytes(enc.encode(tag));
         out.strOff.push(out.blob.n); out.blob.bytes(enc.encode(cite));
@@ -503,12 +504,10 @@ function builder(file, base = null) {
       await invert(sec.cardStart(), sec.toks(), N, tcCount, put.tcOff, put.tcRows);
       // headings: their text and words, and their cards
       const hText = (h) => enc.encode(hd.added[h]);
-      if (base) base.c.headOff.each(0, base.H, (x, i, j) => { for (; i < j; i++) put.headOff.push(x[i]); });
-      if (base) base.c.headText.each(0, base.c.headText.n, (x, i, j) => put.headText.bytes(x.subarray(i, j)));
+      if (base) { await copyCol(base.c.headOff, base.H, put.headOff); await copyCol(base.c.headText, base.c.headText.n, put.headText); }
       for (let h = 0; h < hd.added.length; h++) { put.headOff.push(put.headText.n); put.headText.bytes(hText(h)); }
       put.headOff.push(put.headText.n);
-      if (base) base.c.hStart.each(0, base.H, (x, i, j) => { for (; i < j; i++) put.hStart.push(x[i]); });
-      if (base) base.c.hToks.each(0, base.HT, (x, i, j) => { for (; i < j; i++) put.hToks.push(x[i]); });
+      if (base) { await copyCol(base.c.hStart, base.H, put.hStart); await copyCol(base.c.hToks, base.HT, put.hToks); }
       for (const ids of newHeadToks) { put.hStart.push(put.hToks.n); for (const id of ids) put.hToks.push(hv.to[id]); }
       put.hStart.push(put.hToks.n);
       await invert(null, sec.headOf(), N, hcount, put.hcOff, put.hcRows);
@@ -586,12 +585,18 @@ async function spans(offs, text, n, sep, fn) {
 /** A word list's words, as each(fn(number, text)). */
 const vocabOf = (v) => ({ each: (fn) => strings(v.textOff, v.text, v.n, 1, fn) });
 
+/** Copies a section into `put` a MB at a time, letting searches in between. */
+async function copyCol(col, n, put) {
+  const buf = new col.T(Math.max(1, Math.min(n, (1 << 20) / col.T.BYTES_PER_ELEMENT)));
+  for (let a = 0; a < n; a += buf.length) { put.bytes(col.into(a, Math.min(n, a + buf.length), buf)); await breathe(); }
+}
+
 /** Writes a word list: `old`'s words (when there's one), then `added`; fn(number, text) sees each. */
 async function vocabText(old, added, offPut, textPut, fn) {
   let n = 0;
   if (old) {
-    old.textOff.each(0, old.n, (x, i, j) => { for (; i < j; i++) offPut.push(x[i]); });
-    old.text.each(0, old.text.n, (x, i, j) => textPut.bytes(x.subarray(i, j)));
+    await copyCol(old.textOff, old.n, offPut);
+    await copyCol(old.text, old.text.n, textPut);
     // a word all of whose bytes are ASCII is the same as text: looked at as bytes, without making a string of it
     if (fn) await spans(old.textOff, old.text, old.n, 1, (t, b, a, e) => { let i = a; while (i < e && b[i] < 128) i++; if (i === e) fn(t, null, b, a, e); else fn(t, b.toString('utf8', a, e)); });
     n = old.n;
@@ -636,7 +641,8 @@ async function convert4(file) {
         for (let k = old.fileFirst[f]; k < old.fileFirst[f + 1]; k++) {
           const a = c.strOff.get(2 * k), m = c.strOff.get(2 * k + 1), e = c.strOff.get(2 * k + 2);
           const u = c.blob.slice(a, e), s = Buffer.from(u.buffer, u.byteOffset, u.length);
-          cards.push([s.toString('utf8', 0, m - a), s.toString('utf8', m - a), old.heads[c.headOf.get(k)]]);
+          // (its group hashes kept: the text saved can differ from what they were made from, a tag cut off in an emoji)
+          cards.push([s.toString('utf8', 0, m - a), s.toString('utf8', m - a), old.heads[c.headOf.get(k)], c.gh.get(k), c.gh2.get(k)]);
         }
         b.add({ path: p, mtime, size, bad }, cards);
         await breathe();
@@ -1007,4 +1013,4 @@ function top(xs, limit, keys) {
   return out;
 }
 
-module.exports = { open, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, fileOf, filePath, fileList, tune };
+module.exports = { open, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, fileOf, filePath, fileList, hash, tune };

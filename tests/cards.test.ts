@@ -1,6 +1,7 @@
 // Search cards: the main-process index (electron/cards.cjs) and finding a hit in the opened file.
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -224,6 +225,57 @@ describe('createCardIndex', () => {
     fs.rmSync(dir, { recursive: true });
   });
 
+  it('a first scan can search what it has read every 100 files, however few cards they have', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const paths: string[] = [];
+    for (let k = 0; k <= 100; k++) {
+      const p = path.join(dir, `F${k}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', `Card number${k}`], ['normal', `Cite ${k}`]]).doc)));
+      paths.push(p);
+    }
+    const list = async () => paths.map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs }));
+    // hold the scan at the last file
+    let go!: () => void, held!: () => void;
+    const gate = new Promise<void>((r) => { go = r; }), reached = new Promise<void>((r) => { held = r; });
+    const stat = fsp.stat;
+    (fsp as { stat: unknown }).stat = async (p: string, ...rest: unknown[]) => { if (p === paths[100]) { held(); await gate; } return (stat as (...a: unknown[]) => unknown)(p, ...rest); };
+    try {
+      const idx = createCardIndex(path.join(dir, 'index.bin'), list);
+      const scan = idx.scan();
+      await reached;
+      expect((await idx.search('number50')).hits.map((h: { file: string }) => h.file)).toEqual(['F50']);
+      go();
+      await scan;
+      expect(idx.status()).toMatchObject({ files: 101, cards: 101 });
+    } finally {
+      (fsp as { stat: unknown }).stat = stat;
+      go();
+    }
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it('a rebuild that fails part way keeps the index it had', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.bin');
+    fs.writeFileSync(a, await docx());
+    const list = async () => [{ path: a, mtime: fs.statSync(a).mtimeMs }];
+    const idx = createCardIndex(store, list);
+    await idx.scan();
+    expect(idx.status()).toMatchObject({ files: 1, cards: 3 });
+    // the file changes, and making the new index's scratch files fails once (a full disk, say)
+    fs.writeFileSync(a, Buffer.from(await docToDocx(make([['tag', 'Warming causes extinction'], ['normal', 'Chen 25']]).doc)));
+    fs.utimesSync(a, new Date(), new Date(Date.now() + 5000));
+    const builder = CS.builder;
+    CS.builder = () => { CS.builder = builder; throw new Error('ENOSPC'); };
+    try { await expect(idx.scan()).rejects.toThrow('ENOSPC'); } finally { CS.builder = builder; }
+    expect(idx.status()).toMatchObject({ files: 1, cards: 3 });
+    expect((await idx.search('plan solves')).hits).toHaveLength(1);
+    // and the next scan goes through
+    await idx.scan();
+    expect(idx.status()).toMatchObject({ files: 1, cards: 1 });
+    fs.rmSync(dir, { recursive: true });
+  });
+
   it('reads the index only when searched, lets it go when unused, and reads it back the same', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
     const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.bin');
@@ -278,23 +330,43 @@ describe('an older Falcon\'s index', () => {
     await idx.scan();
     fs.rmSync(dir, { recursive: true });
   });
+  it('keeps cards apart that differ only inside an emoji the tag was cut off in', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.bin');
+    // a tag cut off halfway through an emoji ends in half of one: saved as text, both halves read back the same
+    const cards: Card[] = [['Long tag \ud83d', 'Cite', 'H'], ['Long tag \ud83e', 'Cite', 'H']];
+    const fresh = await CS.build([{ path: a, mtime: 1, size: 1, bad: false, cards }], path.join(dir, 'fresh.bin'));
+    const hits = (ix: unknown) => CS.query(ix, 'long tag', 60, null).map((h: { copies: number }) => h.copies);
+    expect(hits(fresh)).toEqual([1, 1]);
+    writeV4(store, [{ path: a, mtime: 1, size: 1, bad: false, cards }]);
+    expect(await CS.convert4(store)).toBe(true);
+    const conv = CS.open(store);
+    expect(hits(conv)).toEqual([1, 1]);
+    // and so does a rebuild that reads them back out of the index
+    const again = await CS.build([{ path: a, mtime: 1, size: 1, bad: false, cards: CS.cardsOf(conv, 0, true) }], path.join(dir, 'again.bin'));
+    expect(hits(again)).toEqual([1, 1]);
+    for (const ix of [fresh, conv, again]) CS.close(ix);
+    fs.rmSync(dir, { recursive: true });
+  });
 });
 
 /** An index as Falcon 0.1.24 wrote it (FALCONCARDS4), with what reading it back needs: files, headings, card text. */
 function writeV4(file: string, files: { path: string; mtime: number; size: number; bad: boolean; cards: Card[] }[]) {
-  const heads: string[] = [], headOf: number[] = [], strOff: number[] = [], fileFirst = [0], blob: Buffer[] = [];
+  const heads: string[] = [], headOf: number[] = [], strOff: number[] = [], fileFirst = [0], blob: Buffer[] = [], gh: number[] = [], gh2: number[] = [];
   let at = 0;
   for (const f of files) {
     for (const [tag, cite, hd] of f.cards) {
       if (!heads.includes(hd)) heads.push(hd);
       headOf.push(heads.indexOf(hd));
+      const [g, g2] = CS.hash(`${tag.toLowerCase()}\n${cite.toLowerCase()}`);
+      gh.push(g); gh2.push(g2);
       for (const t of [tag, cite]) { strOff.push(at); const b = Buffer.from(t); blob.push(b); at += b.length; }
     }
     fileFirst.push(headOf.length);
   }
   strOff.push(at);
   const none = new Uint32Array(0);
-  const arrays: (Uint8Array | Uint32Array | Float64Array)[] = [Uint32Array.from(fileFirst), none, none, Uint32Array.from(headOf), none, new Uint8Array(0), new Float64Array(0), none,
+  const arrays: (Uint8Array | Uint32Array | Float64Array)[] = [Uint32Array.from(fileFirst), none, none, Uint32Array.from(headOf), none, new Uint8Array(0), Float64Array.from(gh), Uint32Array.from(gh2),
     none, none, none, none, Uint32Array.from(strOff), none, none, none, new Uint8Array(Buffer.concat(blob))];
   const head = Buffer.from(JSON.stringify({ N: headOf.length, G: 0, files: files.map((f) => [f.path, f.mtime, f.size, f.bad, nameOf(f.path)]), heads, tc: [], hv: [], lens: arrays.map((a) => a.length) }));
   const parts: Buffer[] = [Buffer.alloc(24), head];

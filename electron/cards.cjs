@@ -232,18 +232,18 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     const from = ix, base = ix && !ix.stale ? ix : null;
     let b = null, kept = [], since = 0;
     const put = (e) => {
-      try {
-        if (e.keep == null) b.add(e.f, e.cards);
-        else if (base) b.keep(e.f, e.keep);
-        else b.add(e.f, CS.cardsOf(from, e.keep));
-      } catch (err) { if (err && typeof err === 'object') err.building = true; throw err; }
+      if (e.keep == null) b.add(e.f, e.cards);
+      else if (base) b.keep(e.f, e.keep);
+      else b.add(e.f, CS.cardsOf(from, e.keep, true));
     };
     // files already looked at, into a builder started late: searches still get in every so often
     const replay = async (list) => { for (let k = 0; k < list.length; k++) { put(list[k]); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); } };
     try {
       for (const { path: p } of list) {
-        try {
-          const st = await fsp.stat(p);
+        let st = null;
+        try { st = await fsp.stat(p); } catch { /* gone since the folder was listed */ }
+        // (anything else failing, the build itself say, ends the scan: the old index stays as it was)
+        if (st) {
           const i = at.get(p), old = known[i];
           if (old && old.mtime === st.mtimeMs && old.size === st.size) {
             const e = { f: old, keep: i };
@@ -253,16 +253,15 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
             // a sync read is much faster than an async one for big files; yield after each so other requests get through
             try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
             if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
-            // (the build itself failing, a full disk say, ends the scan: the old index stays as it was)
             put({ f: { path: p, mtime: st.mtimeMs, size: st.size, bad }, cards });
             since += cards.length;
             await new Promise((r) => setImmediate(r));
           }
-        } catch (e) { if (e?.building) throw e; /* gone since the folder was listed */ }
+        }
         progress.done++;
-        // the first time through, search what's read so far instead of nothing (each time twice as much, so it's
-        // never much more work than building it once)
-        if (first && b && since >= Math.max(firstCommit, ix ? ix.N : 0)) {
+        // the first time through, search what's read so far instead of nothing: every 100 files (or `firstCommit`
+        // cards), but each time at least twice as many cards, so it's never much more work than building it once
+        if (first && b && since && since >= (ix ? ix.N : 0) && (since >= firstCommit || progress.done % 100 === 0)) {
           await commit(b);
           b = CS.builder(storeFile, ix);
           // everything read so far, now out of the index just written
