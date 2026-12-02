@@ -371,3 +371,22 @@ Known limits (not done):
 - a session ends when its window closes; Join again from the same invite works while anyone is in the room
 - the binding deletes absent null attrs (a few bytes per table cell edit); settling underline vs emphasis lands on the settling peer's undo stack
 Next action: PR against main (#147 merged at c28e1767, so the PR is just this branch), watch CI.
+
+## Stage: performance, round 3 (2026-12-01, branch card-search-memory, PR #185)
+User ask: card search memory 100x lower (done in PR #185's first commits), then: first build lower than 424 MB, card search faster,
+and the whole app (10 files open) better on every metric: memory, speed, CPU, GPU, without losing any function. Show it empirically.
+Honest floors (written before starting, so the report can't claim 100x everywhere):
+- idle CPU (1.6 ms/s with 10 files, all processes) and idle GPU (0.01 ms/s) are already ~0; a 60 Hz frame is 16.7 ms, so per-key
+  latency on small files can't drop below that; an empty Electron helper process is ~15 MB.
+Instruments: scripts/perf-electron.mjs (real app, all processes; scroll/GPU only valid in a FALCON_BENCH window that paces frames),
+scripts/perf.mjs (headless: per-key CPU/latency, open, tab switch, save freeze), scratchpad card-search harnesses (Electron footprint).
+Fixture: 10 real files of the user's (3 of ~2.9k cards, then 554, 308, 170 (16 MB, pictures), 93, 61, 30, 16 cards), copied to scratch.
+Before = origin/main b0d818b9 built in .claude/worktrees/perf-base. Runs interleaved.
+Baseline, Electron, 10 files, SETTLE 12 s (workingSetSize): total 954 MB (renderer 591, main 207, GPU 108, network 48),
+idle 1.6 ms/s, open 2.6 s.
+Guards: import toJSON identical on the corpus, saved parts byte-identical, vitest, tsc, build, verify-falcon journeys, Electron smoke,
+recovery, window-big-file; hibernating a background doc must keep undo, selection, scroll, unsaved state, recovery and live editing.
+Card search follow-ups from review: host must use the memory-reducing GC (it shipped a plain gc()); search during a rebuild must not
+wait seconds; quiet-time rest must not drop the small caches typing reuses; equivalence of partial-commit and keep-path indexes on
+real data; convert4's 635 MB upgrade spike.
+Next action: fix the card search follow-ups, then attribute renderer and main memory per open doc.
