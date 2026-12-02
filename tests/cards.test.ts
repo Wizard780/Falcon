@@ -72,35 +72,35 @@ let made = 0;
 const fresh = () => path.join(scratch, `${made++}.bin`);
 const indexOf = (files: F[], file = fresh()) => CS.build(files.map((f) => ({ ...f, size: 0, bad: false })), file);
 type Hit = { c: number; copies: number; score: number };
-const where = (ix: ReturnType<typeof indexOf>, c: number) => { const f = CS.fileOf(ix, c); return { path: CS.filePath(ix, f), at: c - ix.fileFirst[f] }; };
-const search = (ix: ReturnType<typeof indexOf>, q: string, hidden: Uint8Array | null = null, limit = 60) =>
+const where = (ix: Awaited<ReturnType<typeof indexOf>>, c: number) => { const f = CS.fileOf(ix, c); return { path: CS.filePath(ix, f), at: c - ix.fileFirst[f] }; };
+const search = (ix: Awaited<ReturnType<typeof indexOf>>, q: string, hidden: Uint8Array | null = null, limit = 60) =>
   CS.query(ix, q, limit, hidden).map((g: Hit) => ({ tag: CS.card(ix, g.c)[0], path: where(ix, g.c).path, copies: g.copies }));
 
 describe('the card index', () => {
-  it('needs every word, and puts a whole word ahead of part of one', () => {
-    const ix = indexOf([{ path: 'x.docx', mtime: 0, cards: [['Kitchen sink', 'Smith 20', ''], ['Warming bad', 'Chen 25', ''], ['Chen is wrong', '', '']] }]);
+  it('needs every word, and puts a whole word ahead of part of one', async () => {
+    const ix = await indexOf([{ path: 'x.docx', mtime: 0, cards: [['Kitchen sink', 'Smith 20', ''], ['Warming bad', 'Chen 25', ''], ['Chen is wrong', '', '']] }]);
     expect(search(ix, 'chen').map((h: { tag: string }) => h.tag)).toEqual(['Warming bad', 'Chen is wrong', 'Kitchen sink']);
     expect(search(ix, 'chen warming').map((h: { tag: string }) => h.tag)).toEqual(['Warming bad']);
     expect(search(ix, '   ')).toEqual([]);
     expect(search(ix, 'c')).toEqual([]); // one letter: nearly everything, so wait for more
   });
 
-  it('shows a card saved in several files once, as its newest copy', () => {
-    const ix = indexOf([{ path: 'old', mtime: 1, cards: [['Same card', 'Lee 22', '']] }, { path: 'new', mtime: 5, cards: [['Same card', 'Lee 22', '']] }]);
+  it('shows a card saved in several files once, as its newest copy', async () => {
+    const ix = await indexOf([{ path: 'old', mtime: 1, cards: [['Same card', 'Lee 22', '']] }, { path: 'new', mtime: 5, cards: [['Same card', 'Lee 22', '']] }]);
     expect(search(ix, 'lee')).toEqual([{ tag: 'Same card', path: 'new', copies: 2 }]);
   });
 
-  it('matches headings and the file name too, below tags and cites', () => {
-    const ix = indexOf([{ path: 'neg.docx', mtime: 0, cards: [['Something else', '', `1nc${SEP}china da`], ['China rises', 'Wu 21', '']] }]);
+  it('matches headings and the file name too, below tags and cites', async () => {
+    const ix = await indexOf([{ path: 'neg.docx', mtime: 0, cards: [['Something else', '', `1nc${SEP}china da`], ['China rises', 'Wu 21', '']] }]);
     expect(search(ix, 'china').map((h: { tag: string }) => h.tag)).toEqual(['China rises', 'Something else']);
     expect(search(ix, 'neg').map((h: { tag: string }) => h.tag)).toEqual(['China rises', 'Something else']);
   });
 
-  it('keeps old word numbers through a rebuild, and says when enough are left over to start again', () => {
+  it('keeps old word numbers through a rebuild, and says when enough are left over to start again', async () => {
     const one = (p: string, tag: string) => ({ path: p, mtime: 0, size: 0, bad: false, cards: [[tag, 'Cite 20', `h ${tag}`]] });
-    const a = CS.build([one('a', 'alpha beta gamma'), one('b', 'delta')], fresh());
+    const a = await CS.build([one('a', 'alpha beta gamma'), one('b', 'delta')], fresh());
     expect(a.stale).toBe(false);
-    const b = CS.build([one('a', 'omega'), { ...one('b', ''), keep: 1 }], fresh(), a);
+    const b = await CS.build([one('a', 'omega'), { ...one('b', ''), keep: 1 }], fresh(), a);
     expect(search(b, 'omega').map((h: { tag: string }) => h.tag)).toEqual(['omega']);
     expect(search(b, 'alpha')).toEqual([]);
     expect(search(b, 'delta').map((h: { path: string }) => h.path)).toEqual(['b']);
@@ -127,9 +127,10 @@ describe('the card index', () => {
       }
       files.push({ path: `/d${f % 3}/${text(1)} ${f}.docx`, mtime: rnd(5), cards });
     }
-    const ix = indexOf(files);
+    const ix = await indexOf(files);
     const qs = new Set<string>(['russia u', 'e war', 'war war', 'war war war', '’s war', 'l’ état', 'itchen', 'chen 25', 'a b', 'u.s', '2024-', '🙂', 'İ', 'i̇stanbul', 'neg x', 'de de', 'zzz', 'the of', 'chen war war', 'war chen war', 'x chen chen', 'state state x']);
     for (let k = 0; k < 300; k++) { const w = vocab[rnd(vocab.length)].toLowerCase(); qs.add(w.slice(rnd(w.length), 1 + rnd(w.length) + rnd(w.length))); qs.add(`${w} ${vocab[rnd(vocab.length)]}`); }
+    const tuned = CS.tune.byCard;
     for (const hide of [[], ['/d1']]) {
       const hay = files.filter((f) => !hide.some((d) => f.path.startsWith(`${d}/`))).flatMap((f) => f.cards.map(([tag, cite, hd], i) =>
         ({ path: f.path, i, mtime: f.mtime, tag: tag.toLowerCase(), cite: cite.toLowerCase(), heads: hd.toLowerCase(), name: nameOf(f.path) })));
@@ -141,12 +142,12 @@ describe('the card index', () => {
         expect([q, limit, byCard, ...got]).toEqual([q, limit, byCard, ...want]);
       }
     }
-    CS.tune.byCard = 16;
+    CS.tune.byCard = tuned;
     // the same after a trip to disk, and after a rebuild that keeps some files and reads others again
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
-    indexOf(files, path.join(dir, 'i.bin'));
+    await indexOf(files, path.join(dir, 'i.bin'));
     const back = await CS.load(path.join(dir, 'i.bin'));
-    const again = CS.build(files.map((f, i) => (i % 2 ? { ...f, size: 0, bad: false, keep: i } : { ...f, size: 0, bad: false })), path.join(dir, 'again.bin'), back);
+    const again = await CS.build(files.map((f, i) => (i % 2 ? { ...f, size: 0, bad: false, keep: i } : { ...f, size: 0, bad: false })), path.join(dir, 'again.bin'), back);
     for (const q of qs) {
       const want = JSON.stringify(CS.query(ix, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]));
       expect(JSON.stringify(CS.query(back, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]))).toBe(want);
@@ -154,7 +155,7 @@ describe('the card index', () => {
     }
     expect(CS.cardsOf(again, 5)).toEqual(files[5].cards);
     // and the same after a rebuild that reads every card again, out of an index (what a stale one gets)
-    const anew = CS.build(files.map((f, i) => ({ ...f, size: 0, bad: false, cards: CS.cardsOf(again, i) })), path.join(dir, 'anew.bin'));
+    const anew = await CS.build(files.map((f, i) => ({ ...f, size: 0, bad: false, cards: CS.cardsOf(again, i) })), path.join(dir, 'anew.bin'));
     for (const q of qs) expect(JSON.stringify(CS.query(anew, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score]))).toBe(JSON.stringify(CS.query(ix, q, 60, null).map((g: Hit) => [g.c, g.copies, g.score])));
     // a save cut off before its rename leaves a temp file; the next read clears it
     fs.writeFileSync(path.join(dir, 'i.bin.123.tmp'), 'half');

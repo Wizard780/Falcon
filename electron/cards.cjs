@@ -13,6 +13,7 @@ const VERSION = 1; // of an older Falcon's card-index.json
 const STALE_MS = 15000; // asked again after this long: look for changed files (in the background)
 const IDLE_MS = 5 * 60_000; // unused this long: let the index go (it's all on disk)
 const QUIET_MS = 1000; // no search for this long (typing stopped): let go of what searching keeps between searches
+const COOL_MS = 30_000; // and this long (done searching): let go of the word list and columns kept for the next search too
 const SEP = '\u0001';
 // kept short: a big backfile has hundreds of thousands of cards
 const TAG_MAX = 250, CITE_MAX = 160;
@@ -29,13 +30,15 @@ function unzip(buf, want, raw = []) {
   let at = buf.readUInt32LE(eocd + 16);
   const out = {};
   for (let n = 0; n < count && buf.readUInt32LE(at) === 0x02014b50; n++) {
-    const method = buf.readUInt16LE(at + 10), size = buf.readUInt32LE(at + 20);
+    const method = buf.readUInt16LE(at + 10), size = buf.readUInt32LE(at + 20), full = buf.readUInt32LE(at + 24);
     const nameLen = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32);
     const local = buf.readUInt32LE(at + 42);
     const name = buf.toString('utf8', at + 46, at + 46 + nameLen);
     if (want.includes(name)) {
       const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const bytes = method === 8 ? zlib.inflateRawSync(buf.subarray(start, start + size)) : buf.subarray(start, start + size);
+      // inflated in one piece of the size the zip says (its default 16 KB pieces, then a copy of them all, left a
+      // 40 MB document.xml costing several times that while it was read)
+      const bytes = method === 8 ? zlib.inflateRawSync(buf.subarray(start, start + size), { chunkSize: Math.max(64, Math.min(full + 1, 1 << 30)) }) : buf.subarray(start, start + size);
       out[name] = raw.includes(name) ? bytes : bytes.toString('utf8');
     }
     at += 46 + nameLen + extra + comment;
@@ -170,12 +173,12 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
   let opened = null, scanning = null, scannedAt = 0;
   let progress = { done: 0, total: 0 };
-  let idle = null, quiet = null;
+  let idle = null, quiet = null, cool = null;
 
   // a scan writes whatever it changed, so letting go loses nothing: the next search opens it again
   function release() {
     if (scanning) return rest();
-    clearTimeout(quiet);
+    clearTimeout(quiet); clearTimeout(cool);
     CS.close(ix); ix = null; hiddenFiles = null; opened = null;
     onRelease?.();
   }
@@ -186,11 +189,14 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     clearTimeout(quiet);
     quiet = setTimeout(() => { CS.rest(ix); onQuiet?.(); }, QUIET_MS);
     quiet.unref?.();
+    clearTimeout(cool);
+    cool = setTimeout(() => { CS.rest(ix, true); onQuiet?.(); }, COOL_MS);
+    cool.unref?.();
   }
 
   /** Puts a finished build in place of the index (closing the old one first: Windows won't rename over an open file). */
-  function commit(b) {
-    const tmp = b.finish();
+  async function commit(b) {
+    const tmp = await b.finish();
     CS.close(ix);
     ix = null; hiddenFiles = null;
     // whether or not the rename goes through (something may hold the file on Windows), open what's there now
@@ -203,13 +209,13 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     ix = CS.open(storeFile);
     if (ix) return;
     // an older Falcon's index: made into this kind once
-    if (CS.convert4(storeFile)) { ix = CS.open(storeFile); return; }
+    if (await CS.convert4(storeFile)) { ix = CS.open(storeFile); return; }
     if (legacy === storeFile) return;
     const saved = JSON.parse(await fsp.readFile(legacy, 'utf8'));
     if (saved.version !== VERSION) return;
     const b = CS.builder(storeFile, null);
     try { for (const [p, mtime, size, bad, cards] of saved.files) b.add({ path: p, mtime, size, bad }, cards); } catch (e) { b.abort(); throw e; }
-    commit(b);
+    await commit(b);
     await fsp.rm(legacy, { force: true });
   })().catch(() => {}));
 
@@ -230,6 +236,8 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         else b.add(e.f, CS.cardsOf(from, e.keep));
       } catch (err) { if (err && typeof err === 'object') err.building = true; throw err; }
     };
+    // files already looked at, into a builder started late: searches still get in every so often
+    const replay = async (list) => { for (let k = 0; k < list.length; k++) { put(list[k]); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); } };
     try {
       for (const { path: p } of list) {
         try {
@@ -242,7 +250,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
             let cards = [], bad = false;
             // a sync read is much faster than an async one for big files; yield after each so other requests get through
             try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
-            if (!b) { b = CS.builder(storeFile, base); for (const e of kept) put(e); kept = null; }
+            if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
             // (the build itself failing, a full disk say, ends the scan: the old index stays as it was)
             put({ f: { path: p, mtime: st.mtimeMs, size: st.size, bad }, cards });
             since += cards.length;
@@ -253,15 +261,17 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         // the first time through, search what's read so far instead of nothing (each time twice as much, so it's
         // never much more work than building it once)
         if (first && b && since >= Math.max(5000, ix ? ix.N : 0)) {
-          commit(b);
+          await commit(b);
           b = CS.builder(storeFile, ix);
-          CS.fileList(ix).forEach((f, i) => b.keep(f, i));
+          // everything read so far, now out of the index just written
+          const done = CS.fileList(ix);
+          for (let k = 0; k < done.length; k++) { b.keep(done[k], k); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); }
           since = 0;
         }
       }
       // files that are gone are a change too
-      if (!b && kept.length !== known.length) { b = CS.builder(storeFile, base); for (const e of kept) put(e); }
-      if (b) { commit(b); b = null; }
+      if (!b && kept.length !== known.length) { b = CS.builder(storeFile, base); await replay(kept); }
+      if (b) { await commit(b); b = null; }
     } finally {
       b?.abort();
     }

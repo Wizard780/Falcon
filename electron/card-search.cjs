@@ -76,13 +76,21 @@ class Col {
     readAll(this.fd, this.a, k * B, this.at + i * B);
     this.lo = i; this.hi = i + k;
   }
-  get(i) { if (i < this.lo || i >= this.hi) this.fill(i); return this.a[i - this.lo]; }
-  /** fn(array, from, to) for the values [a, b), in pieces. */
+  get(i) {
+    if (this.full) { if (!(i >= 0 && i < this.n)) throw new RangeError('outside the index'); return this.full[i]; }
+    if (i < this.lo || i >= this.hi) this.fill(i);
+    return this.a[i - this.lo];
+  }
+  /** The whole section, read once and kept until let go (see rest()): for what a burst of typing reads again and
+   *  again, such as the word list and each card's group. */
+  all() { return (this.full ??= this.slice(0, this.n)); }
+  /** fn(array, from, to, at) for the values [a, b), in pieces: array[i] is value at + i. */
   each(a, b, fn) {
+    if (this.full) { if (a < b) { if (!(a >= 0 && b <= this.n)) throw new RangeError('outside the index'); fn(this.full, a, b, 0); } return; }
     while (a < b) {
       if (a < this.lo || a >= this.hi) this.fill(a, b - a);
       const e = Math.min(b, this.hi);
-      fn(this.a, a - this.lo, e - this.lo);
+      fn(this.a, a - this.lo, e - this.lo, this.lo);
       a = e;
     }
   }
@@ -272,9 +280,17 @@ function hash(s) {
 
 const nameOf = (p) => path.basename(p).replace(/\.docx$/i, '').toLowerCase();
 
+// A build runs in the process that answers searches: it lets them in every ~25 ms instead of holding them for seconds.
+let breathAt = 0;
+async function breathe() {
+  if (performance.now() - breathAt < 25) return;
+  await new Promise((r) => setImmediate(r));
+  breathAt = performance.now();
+}
+
 /** Reads rows [0, nrows) of a list of lists (starts: where each row's values begin; null when each row is one value)
  *  a piece at a time: fn(r0, starts, vals, v0) with starts[r - r0] - v0 the row's first value in vals. */
-function rows(starts, vals, nrows, fn, buf = {}) {
+async function rows(starts, vals, nrows, fn, buf = {}) {
   const R = 16384;
   buf.s ??= new U32(R + 1); buf.v ??= new U32(1 << 16);
   for (let r0 = 0; r0 < nrows; r0 += R) {
@@ -283,6 +299,7 @@ function rows(starts, vals, nrows, fn, buf = {}) {
     const v0 = st ? st[0] : r0, v1 = st ? st[r1 - r0] : r1;
     if (v1 - v0 > buf.v.length) buf.v = new U32(v1 - v0);
     fn(r0, st, vals.into(v0, v1, buf.v), v0);
+    await breathe();
   }
 }
 /** An array in memory, read like a section of the file. */
@@ -290,7 +307,7 @@ const inMemory = (arr) => ({ n: arr.length, into: (a, b, out) => { out.set(arr.s
 
 /** Turns rows -> values around into value -> rows (ascending): counts[v] rows have value v. Writes the offsets to `off`
  *  and the rows to `out`, in passes that each hold at most `budget` of them. */
-function invert(starts, vals, nrows, counts, off, out, budget = 1 << 21) {
+async function invert(starts, vals, nrows, counts, off, out, budget = 1 << 21) {
   const V = counts.length, at = new Float64Array(V + 1);
   for (let v = 0; v < V; v++) at[v + 1] = at[v] + counts[v];
   for (let v = 0; v <= V; v++) off.push(at[v]);
@@ -301,7 +318,7 @@ function invert(starts, vals, nrows, counts, off, out, budget = 1 << 21) {
     const base = at[lo], fill = new Float64Array(hi - lo);
     for (let v = lo; v < hi; v++) fill[v - lo] = at[v] - base;
     const big = at[hi] - base > buf.length ? new U32(at[hi] - base) : buf; // one value with more rows than the budget
-    rows(starts, vals, nrows, (r0, st, vs, v0) => {
+    await rows(starts, vals, nrows, (r0, st, vs, v0) => {
       if (!st) { for (let k = 0; k < vs.length; k++) { const v = vs[k]; if (v >= lo && v < hi) big[fill[v - lo]++] = r0 + k; } return; }
       for (let r = 0; r + 1 < st.length; r++) for (let k = st[r] - v0, e = st[r + 1] - v0; k < e; k++) { const v = vs[k]; if (v >= lo && v < hi) big[fill[v - lo]++] = r0 + r; }
     }, pass);
@@ -370,9 +387,9 @@ function builder(file, base = null) {
       }
       files.push(f); counts.push(cards.length); N += cards.length;
     },
-    finish() {
+    async finish() {
       try {
-        return write();
+        return await write();
       } finally {
         for (const o of Object.values(out)) o.drop();
       }
@@ -381,10 +398,10 @@ function builder(file, base = null) {
   };
 
   /** Numbers for what was added: the old index's where it has the same token or heading, new ones after its own. */
-  function resolve(map, vocab, n0) {
+  async function resolve(map, vocab, n0) {
     const to = new Int32Array(map.size).fill(-1);
     if (vocab && map.size) {
-      vocab.each((t, s) => { const id = map.get(s); if (id !== undefined) to[id] = t; });
+      await vocab.each((t, s) => { const id = map.get(s); if (id !== undefined) to[id] = t; });
     }
     const added = [];
     let n = n0;
@@ -392,14 +409,14 @@ function builder(file, base = null) {
     return { to, added, n };
   }
 
-  function write() {
+  async function write() {
     const cs = out.cardStart, st = out.strOff;
     cs.push(out.toks.n); st.push(out.blob.n);
     const T = out.toks.n, F = files.length;
     // tokens and headings: the old index's numbers stay, so its cards keep theirs
-    const tk = resolve(newTok, base && vocabOf(base.tc), base ? base.V : 0);
+    const tk = await resolve(newTok, base && vocabOf(base.tc), base ? base.V : 0);
     newTok = null;
-    const hd = resolve(newHead, base && { each: (fn) => strings(base.c.headOff, base.c.headText, base.H, 0, fn) }, base ? base.H : 0);
+    const hd = await resolve(newHead, base && { each: (fn) => strings(base.c.headOff, base.c.headText, base.H, 0, fn) }, base ? base.H : 0);
     newHead = null;
     const V = tk.n, H = hd.n;
     // the words of each new heading
@@ -409,7 +426,7 @@ function builder(file, base = null) {
       for (const t of s.toLowerCase().split(HEADS_SPLIT)) if (t && !hs.has(t)) { hs.add(t); let id = hvNew.get(t); if (id === undefined) hvNew.set(t, (id = hvNew.size)); ids.push(id); }
       newHeadToks.push(ids);
     }
-    const hv = resolve(hvNew, base && vocabOf(base.hv), base ? base.Hv : 0);
+    const hv = await resolve(hvNew, base && vocabOf(base.hv), base ? base.Hv : 0);
     const Hv = hv.n;
     const HT = (base ? base.HT : 0) + newHeadToks.reduce((s, x) => s + x.length, 0);
     // file names, few enough to do in memory
@@ -443,16 +460,20 @@ function builder(file, base = null) {
       }
       put.fileFirst.push(N); put.pathOff.push(put.pathText.n);
       // cards, with what was numbered while building given its real number
-      const copy = (o, p, fn = (v) => v) => o.col().each(0, o.n, (x, i, j) => { for (; i < j; i++) p.push(fn(x[i])); });
+      const copy = async (o, p, fn = (v) => v) => {
+        const col = o.col();
+        for (let a = 0; a < o.n; a += 1 << 18) { col.each(a, Math.min(o.n, a + (1 << 18)), (x, i, j) => { for (; i < j; i++) p.push(fn(x[i])); }); await breathe(); }
+      };
       const tcCount = new U32(V), hcount = new U32(H);
-      copy(cs, put.cardStart);
-      copy(out.toks, put.toks, (v) => { const t = v >= PROV ? tk.to[v - PROV] : v; tcCount[t]++; return t; });
-      copy(out.headOf, put.headOf, (v) => { const h = v >= PROV ? hd.to[v - PROV] : v; hcount[h]++; return h; });
-      copy(out.cite1, put.cite1, (v) => (v === NONE ? -1 : v >= PROV ? tk.to[v - PROV] : v));
-      copy(out.citeBits, put.citeBits); copy(st, put.strOff); copy(out.gh, put.gh); copy(out.gh2, put.gh2);
-      out.blob.col(65536).each(0, out.blob.n, (x, i, j) => put.blob.bytes(x.subarray(i, j)));
+      await copy(cs, put.cardStart);
+      await copy(out.toks, put.toks, (v) => { const t = v >= PROV ? tk.to[v - PROV] : v; tcCount[t]++; return t; });
+      await copy(out.headOf, put.headOf, (v) => { const h = v >= PROV ? hd.to[v - PROV] : v; hcount[h]++; return h; });
+      await copy(out.cite1, put.cite1, (v) => (v === NONE ? -1 : v >= PROV ? tk.to[v - PROV] : v));
+      await copy(out.citeBits, put.citeBits); await copy(st, put.strOff); await copy(out.gh, put.gh); await copy(out.gh2, put.gh2);
+      const blob = out.blob.col(65536);
+      for (let a = 0; a < out.blob.n; a += 1 << 22) { blob.each(a, Math.min(out.blob.n, a + (1 << 22)), (x, i, j) => put.blob.bytes(x.subarray(i, j))); await breathe(); }
       // the same card saved in several files (same tag and cite, ignoring case) is one group
-      const G = groups(out.gh.col(), out.gh2.col(), N, put.group);
+      const G = await groups(out.gh.col(), out.gh2.col(), N, put.group);
       // tokens: the text of each, which letters it has (and has at the start of a word), and what each pair of
       // characters costs to look up
       const tHas = new U32(V), tStart = new U32(V), cost = new Float64Array(PAIRS), stamp = new Int32Array(PAIRS).fill(-1);
@@ -469,17 +490,17 @@ function builder(file, base = null) {
         }
         tHas[t] = h; tStart[t] = b;
       };
-      vocabText(base?.tc, tk.added, put.tcTextOff, put.tcText, eachToken);
+      await vocabText(base?.tc, tk.added, put.tcTextOff, put.tcText, eachToken);
       for (let k = 0; k < PAIRS; k++) put.pairCost.push(Math.min(cost[k], NONE));
       // what letters each card has, for a one-letter word
-      rows(sec.cardStart(), sec.toks(), N, (r0, s, vs, v0) => {
+      await rows(sec.cardStart(), sec.toks(), N, (r0, s, vs, v0) => {
         for (let r = 0; r + 1 < s.length; r++) {
           let h = 0, b = 0;
           for (let k = s[r] - v0, e = s[r + 1] - v0; k < e; k++) { h |= tHas[vs[k]]; b |= tStart[vs[k]]; }
           put.has.push(h); put.starts.push(b);
         }
       });
-      invert(sec.cardStart(), sec.toks(), N, tcCount, put.tcOff, put.tcRows);
+      await invert(sec.cardStart(), sec.toks(), N, tcCount, put.tcOff, put.tcRows);
       // headings: their text and words, and their cards
       const hText = (h) => enc.encode(hd.added[h]);
       if (base) base.c.headOff.each(0, base.H, (x, i, j) => { for (; i < j; i++) put.headOff.push(x[i]); });
@@ -490,16 +511,16 @@ function builder(file, base = null) {
       if (base) base.c.hToks.each(0, base.HT, (x, i, j) => { for (; i < j; i++) put.hToks.push(x[i]); });
       for (const ids of newHeadToks) { put.hStart.push(put.hToks.n); for (const id of ids) put.hToks.push(hv.to[id]); }
       put.hStart.push(put.hToks.n);
-      invert(null, sec.headOf(), N, hcount, put.hcOff, put.hcRows);
-      vocabText(base?.hv, hv.added, put.hvTextOff, put.hvText, null);
+      await invert(null, sec.headOf(), N, hcount, put.hcOff, put.hcRows);
+      await vocabText(base?.hv, hv.added, put.hvTextOff, put.hvText, null);
       const hvCount = new U32(Hv);
       sec.hToks().each(0, HT, (x, i, j) => { for (; i < j; i++) hvCount[x[i]]++; });
-      invert(sec.hStart(), sec.hToks(), H, hvCount, put.hOff, put.hRows);
+      await invert(sec.hStart(), sec.hToks(), H, hvCount, put.hOff, put.hRows);
       // file names
-      vocabText(null, nvList, put.nvTextOff, put.nvText, null);
+      await vocabText(null, nvList, put.nvTextOff, put.nvText, null);
       const nvCount = new U32(nvList.length);
       for (const t of nToks) nvCount[t]++;
-      invert(inMemory(U32.from(nStart)), inMemory(U32.from(nToks)), F, nvCount, put.nOff, put.nRows);
+      await invert(inMemory(U32.from(nStart)), inMemory(U32.from(nToks)), F, nvCount, put.nOff, put.nRows);
       for (const p of Object.values(put)) p.flush();
       // a rebuild keeps old token and heading numbers, so ones no card has any more pile up: worth starting over when many do
       let dead = 0;
@@ -524,7 +545,7 @@ function builder(file, base = null) {
 }
 
 /** Groups cards by their pair of hashes, numbered in order: writes each card's group, gives how many there are. */
-function groups(gh, gh2, N, put) {
+async function groups(gh, gh2, N, put) {
   let cap = 1 << 16, tab = new Int32Array(cap).fill(-1), rh = new F64(1024), rh2 = new U32(1024), G = 0;
   const slot = (h) => (Math.imul((h % 4294967296) ^ Math.floor(h / 4294967296), 0x9e3779b1) >>> 0) & (cap - 1);
   for (let c = 0; c < N; c++) {
@@ -541,16 +562,17 @@ function groups(gh, gh2, N, put) {
       }
     }
     put.push(g);
+    if ((c & 0xffff) === 0) await breathe();
   }
   return G;
 }
 
 /** Strings [0, n) of a section of text and its offsets, a piece at a time, as fn(number, string); `sep` bytes end each. */
 function strings(offs, text, n, sep, fn) {
-  spans(offs, text, n, sep, (t, b, a, e) => fn(t, b.toString('utf8', a, e)));
+  return spans(offs, text, n, sep, (t, b, a, e) => fn(t, b.toString('utf8', a, e)));
 }
 /** The same as bytes: fn(number, buffer, start, end). */
-function spans(offs, text, n, sep, fn) {
+async function spans(offs, text, n, sep, fn) {
   const oBuf = new U32(16385);
   let tBuf = Buffer.alloc(1 << 16);
   for (let t0 = 0; t0 < n; t0 += 16384) {
@@ -558,19 +580,20 @@ function spans(offs, text, n, sep, fn) {
     if (len > tBuf.length) tBuf = Buffer.alloc(len);
     const b = text.into(off[0], off[0] + len, tBuf);
     for (let t = t0; t < t1; t++) fn(t, b, off[t - t0] - off[0], off[t - t0 + 1] - off[0] - sep);
+    await breathe();
   }
 }
 /** A word list's words, as each(fn(number, text)). */
 const vocabOf = (v) => ({ each: (fn) => strings(v.textOff, v.text, v.n, 1, fn) });
 
 /** Writes a word list: `old`'s words (when there's one), then `added`; fn(number, text) sees each. */
-function vocabText(old, added, offPut, textPut, fn) {
+async function vocabText(old, added, offPut, textPut, fn) {
   let n = 0;
   if (old) {
     old.textOff.each(0, old.n, (x, i, j) => { for (; i < j; i++) offPut.push(x[i]); });
     old.text.each(0, old.text.n, (x, i, j) => textPut.bytes(x.subarray(i, j)));
     // a word all of whose bytes are ASCII is the same as text: looked at as bytes, without making a string of it
-    if (fn) spans(old.textOff, old.text, old.n, 1, (t, b, a, e) => { let i = a; while (i < e && b[i] < 128) i++; if (i === e) fn(t, null, b, a, e); else fn(t, b.toString('utf8', a, e)); });
+    if (fn) await spans(old.textOff, old.text, old.n, 1, (t, b, a, e) => { let i = a; while (i < e && b[i] < 128) i++; if (i === e) fn(t, null, b, a, e); else fn(t, b.toString('utf8', a, e)); });
     n = old.n;
   }
   for (const s of added) { offPut.push(textPut.n); textPut.bytes(enc.encode(s)); textPut.bytes(NL); fn?.(n, s); n++; }
@@ -579,15 +602,15 @@ function vocabText(old, added, offPut, textPut, fn) {
 
 /** Builds the index of `files` ([{ path, mtime, size, bad, cards }], or { ..., keep } for file `keep` of `base`) into
  *  `file`, and opens it. */
-function build(files, file, base = null) {
+async function build(files, file, base = null) {
   const b = builder(file, base);
   for (const f of files) if (f.keep != null) b.keep(f, f.keep); else b.add(f, f.cards);
-  fs.renameSync(b.finish(), file);
+  fs.renameSync(await b.finish(), file);
   return open(file);
 }
 
 /** An older Falcon's index (FALCONCARDS4) at `file`, made into this kind in its place. False when it isn't one. */
-function convert4(file) {
+async function convert4(file) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return false; }
   let tmp = null;
@@ -607,7 +630,8 @@ function convert4(file) {
     const old = { c, fileFirst: c.fileFirst.slice(0, h.files.length + 1), heads: h.heads };
     const b = builder(file, null);
     try {
-      h.files.forEach(([p, mtime, size, bad], f) => {
+      for (let f = 0; f < h.files.length; f++) {
+        const [p, mtime, size, bad] = h.files[f];
         const cards = [];
         for (let k = old.fileFirst[f]; k < old.fileFirst[f + 1]; k++) {
           const a = c.strOff.get(2 * k), m = c.strOff.get(2 * k + 1), e = c.strOff.get(2 * k + 2);
@@ -615,8 +639,9 @@ function convert4(file) {
           cards.push([s.toString('utf8', 0, m - a), s.toString('utf8', m - a), old.heads[c.headOf.get(k)]]);
         }
         b.add({ path: p, mtime, size, bad }, cards);
-      });
-      tmp = b.finish();
+        await breathe();
+      }
+      tmp = await b.finish();
     } catch (e) { b.abort(); throw e; }
     fs.closeSync(fd); fd = null;
     fs.renameSync(tmp, file);
@@ -633,8 +658,9 @@ function convert4(file) {
 
 const HIT = 1, START = 2, PREFIX = 4;
 // a later word is checked card by card when there are this many times fewer cards so far than it has postings
-// (both ways give the same answer; the tests run both)
-const tune = { byCard: 16 };
+// (both ways give the same answer; the tests run both). Checking a card reads its tokens from wherever they are in
+// the file, while postings are read in runs, so it pays off later than it would in memory.
+const tune = { byCard: 64 };
 const isAlnum = (c) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
 const isWordAt = (text, i) => {
   // is the character before position i a letter or digit? (the same test cards.cjs always used)
@@ -693,38 +719,28 @@ function narrow(from, w) {
  *  one token into the next). A piece's token offsets are only read when the word is in it. */
 function scan(ix, v, w) {
   const wb = Buffer.from(w, 'utf8'), r = found(w), lone = /\p{Surrogate}/u.test(w);
-  if (!v.bounds) { v.bounds = []; for (let t0 = 0; t0 <= v.n; t0 += CH) v.bounds.push(v.textOff.get(Math.min(t0, v.n))); if ((v.bounds.length - 1) * CH < v.n) v.bounds.push(v.textOff.get(v.n)); }
-  if (!ix.scratch) ix.scratch = Buffer.alloc(1 << 16);
-  for (let ci = 0; ci + 1 < v.bounds.length; ci++) {
-    const t0 = ci * CH, t1 = Math.min(v.n, t0 + CH), s = v.bounds[ci], len = v.bounds[ci + 1] - s;
-    if (ix.scratch.length < len) ix.scratch = Buffer.alloc(len);
-    const text = ix.scratch.subarray(0, len);
-    readAll(v.text.fd, text, len, v.text.at + s);
-    if (lone) {
-      // half of a character that takes two (typed while it was being cut): look as text, where that half exists
-      const offs = v.textOff.into(t0, t1 + 1, (ix.offS ??= new U32(CH + 1))), post = v.off.into(t0, t1 + 1, (ix.postS ??= new U32(CH + 1)));
-      for (let k = 0; k < t1 - t0; k++) {
-        const t = text.toString('utf8', offs[k] - s, offs[k + 1] - s - 1), i = t.indexOf(w);
-        if (i < 0) continue;
-        r.toks.push(t0 + k); r.flags.push(flagsAt(t, w, i)); r.pa.push(post[k]); r.pb.push(post[k + 1]);
-        if (r.texts) { if (r.texts.length < KEEP) r.texts.push(t); else r.texts = null; }
-      }
-      continue;
+  // the list is read whole once and kept while searches keep coming (see rest())
+  const offs = v.textOff.all(), post = v.off.all(), u = v.text.all(), text = Buffer.from(u.buffer, u.byteOffset, u.length);
+  if (lone) {
+    // half of a character that takes two (typed while it was being cut): look as text, where that half exists
+    for (let k = 0; k < v.n; k++) {
+      const t = text.toString('utf8', offs[k], offs[k + 1] - 1), i = t.indexOf(w);
+      if (i < 0) continue;
+      r.toks.push(k); r.flags.push(flagsAt(t, w, i)); r.pa.push(post[k]); r.pb.push(post[k + 1]);
+      if (r.texts) { if (r.texts.length < KEEP) r.texts.push(t); else r.texts = null; }
     }
-    let p = text.indexOf(wb);
-    if (p < 0) continue;
-    const offs = v.textOff.into(t0, t1 + 1, (ix.offS ??= new U32(CH + 1))), post = v.off.into(t0, t1 + 1, (ix.postS ??= new U32(CH + 1)));
-    let k = 0;
-    while (p >= 0) {
-      while (offs[k + 1] - s <= p) k++;
-      const ts = offs[k] - s, te = offs[k + 1] - s - 1;
-      let f = HIT;
-      if (p === ts) f |= START | PREFIX;
-      else for (let q = p; q >= 0 && q < te; q = text.indexOf(wb, q + 1)) if (!isWordBefore(text, q, ts)) { f |= START; break; }
-      r.toks.push(t0 + k); r.flags.push(f); r.pa.push(post[k]); r.pb.push(post[k + 1]);
-      if (r.texts) { if (r.texts.length < KEEP) r.texts.push(text.toString('utf8', ts, te)); else r.texts = null; }
-      p = text.indexOf(wb, te + 1);
-    }
+    return done(r);
+  }
+  // each match falls in one token (a word has no whitespace); find which by walking the offsets along
+  for (let p = text.indexOf(wb), k = 0; p >= 0;) {
+    while (offs[k + 1] <= p) k++;
+    const ts = offs[k], te = offs[k + 1] - 1;
+    let f = HIT;
+    if (p === ts) f |= START | PREFIX;
+    else for (let q = p; q >= 0 && q < te; q = text.indexOf(wb, q + 1)) if (!isWordBefore(text, q, ts)) { f |= START; break; }
+    r.toks.push(k); r.flags.push(f); r.pa.push(post[k]); r.pb.push(post[k + 1]);
+    if (r.texts) { if (r.texts.length < KEEP) r.texts.push(text.toString('utf8', ts, te)); else r.texts = null; }
+    p = text.indexOf(wb, te + 1);
   }
   return done(r);
 }
@@ -794,14 +810,30 @@ function byCard(ix, w) {
       return best && best + ((c.citeBits.get(k) & 0x7f) === code ? 1 : 0);
     };
   }
+  // each token's flags worked out the first time one of these cards has it (far fewer than every token with the word)
+  const v = ix.tc, offs = v.textOff.all(), u = v.text.all(), text = Buffer.from(u.buffer, u.byteOffset, u.length);
+  const wb = Buffer.from(w, 'utf8'), lone = /\p{Surrogate}/u.test(w), memo = (ix.memo ??= new Int8Array(ix.V)).fill(-1);
+  const flagOf = (t) => {
+    let f = memo[t];
+    if (f >= 0) return f;
+    const tok = text.subarray(offs[t], offs[t + 1] - 1);
+    f = 0;
+    if (lone) { const s = tok.toString('utf8'), i = s.indexOf(w); if (i >= 0) f = flagsAt(s, w, i); }
+    else {
+      const p = tok.indexOf(wb);
+      if (p === 0) f = HIT | START | PREFIX;
+      else if (p > 0) { f = HIT; for (let q = p; q >= 0; q = tok.indexOf(wb, q + 1)) if (!isWordBefore(tok, q, 0)) { f |= START; break; } }
+    }
+    return (memo[t] = f);
+  };
   let best = 0;
-  const look = (x, i, e) => { for (; i < e && best < 6; i++) { const f = ix.tcFlag[x[i]]; if (f) best = f & START ? 6 : 3; } };
+  const look = (x, i, e) => { for (; i < e && best < 6; i++) { const f = flagOf(x[i]); if (f) best = f & START ? 6 : 3; } };
   return (k) => {
     best = 0;
     c.toks.each(c.cardStart.get(k), c.cardStart.get(k + 1), look);
     if (!best) best = other(k);
     const t = c.cite1.get(k);
-    return best && best + (t >= 0 && ix.tcFlag[t] & PREFIX ? 1 : 0);
+    return best && best + (t >= 0 && flagOf(t) & PREFIX ? 1 : 0);
   };
 }
 
@@ -811,11 +843,11 @@ const bonus = (ix, c) => { const t = ix.c.cite1.get(c); return t >= 0 && ix.tcFl
  *  name 1 (their scores are marked), doubled at the start of a word. Gives those cards, ascending, while there are
  *  few (one in 32 or fewer), else null. The arrays it uses are kept with the index, so typing doesn't pile up garbage. */
 function walk(ix, p) {
-  const N = ix.N, ws = (ix.ws ??= new U8(N)), cap = N >> 5, c = ix.c, list = (ix.list ??= new U32(cap + 1));
-  let listed = 0, s = 0;
+  const N = ix.N, ws = scratch(ix), cap = N >> 5, c = ix.c, list = (ix.list ??= new U32(cap + 1));
+  let listed = 0, touched = 0, s = 0;
   const touch = (k, sc) => {
     if (ws[k] >= sc) return;
-    if (!ws[k] && listed <= cap) list[listed++] = k;
+    if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
     ws[k] = sc;
   };
   const run = (x, i, e) => { for (; i < e; i++) touch(x[i], s); };
@@ -824,20 +856,24 @@ function walk(ix, p) {
   const hs = U32.from(p.heads).sort(), ha = hs.map((h) => c.hcOff.get(h)), hb = hs.map((h) => c.hcOff.get(h + 1));
   runs(c.hcRows, ha, hb, (k) => { s = ix.headScore[hs[k]]; c.hcRows.each(ha[k], hb[k], run); });
   p.files.forEach((f, k) => { for (let k2 = ix.fileFirst[f], e = ix.fileFirst[f + 1]; k2 < e; k2++) touch(k2, p.fileS[k]); });
-  return listed > cap ? null : list.subarray(0, listed).sort();
+  return { list: listed > cap ? null : list.subarray(0, listed).sort(), touched };
 }
+
+/** Each card's score for the word being looked at (0: not in it), kept with the index between searches. Its length
+ *  is rounded up to whole words of four, so it can be read four cards at a time. */
+const scratch = (ix) => (ix.ws ??= new U8((ix.N + 3) & ~3));
 
 /** walk() for word `w` (whose tokens are `tc`), or the same marks from one of the last few words' (kept while small:
  *  typing a query asks for its first words again with every letter of the next). The cards it gives are only good
  *  until the next call. */
 function marks(ix, w, tc) {
-  const ws = (ix.ws ??= new U8(ix.N));
+  const ws = scratch(ix);
   ix.walks ??= [];
   const hit = ix.walks.find((x) => x.w === w);
-  if (hit) { for (let k = 0; k < hit.cards.length; k++) ws[hit.cards[k]] = hit.raw[k]; return hit.cards; }
+  if (hit) { for (let k = 0; k < hit.cards.length; k++) ws[hit.cards[k]] = hit.raw[k]; return { list: hit.cards, touched: hit.cards.length }; }
   const p = prepWord(ix, w, 1, tc), hf = { ...p, tc: NO_TOKENS };
   mark(ix, hf, true);
-  const list = walk(ix, p);
+  const walked = walk(ix, p), list = walked.list;
   mark(ix, hf, false);
   if (list && list.length <= 1 << 15) {
     const cards = list.slice(), raw = new U8(cards.length);
@@ -847,15 +883,16 @@ function marks(ix, w, tc) {
     for (let k = ix.walks.length - 1; k >= 0; k--) if ((total += ix.walks[k].cards.length) > 1 << 17) { ix.walks.splice(0, k + 1); break; }
     if (ix.walks.length > 8) ix.walks.shift();
   }
-  return list;
+  return walked;
 }
 
-/** Lets go of what searching keeps between searches (it's made again when needed). */
-function rest(ix) {
+/** Lets go of the scratch arrays searching keeps between searches (made again when needed). The last few words'
+ *  answers stay: they're small, and the next words typed reuse them. `cold`: the sections read whole (see all())
+ *  go too, for when searching has stopped for a while. */
+function rest(ix, cold = false) {
   if (!ix) return;
-  for (const k of ['ws', 'list', 'acc', 'groups', 'walks', 'scratch', 'offS', 'postS', 'tcFlag', 'headScore', 'fileScore', 'hTmp', 'fTmp']) ix[k] = undefined;
-  for (const v of [ix.tc, ix.hv, ix.nv]) v.cache = undefined;
-  for (const col of Object.values(ix.c)) { col.a = null; col.lo = col.hi = 0; }
+  for (const k of ['ws', 'list', 'cb', 'sb', 'memo', 'groups', 'tcFlag', 'headScore', 'fileScore', 'hTmp', 'fTmp']) ix[k] = undefined;
+  for (const col of Object.values(ix.c)) { col.a = null; col.lo = col.hi = 0; if (cold) col.full = null; }
 }
 
 const words = (q) => String(q ?? '').toLowerCase().split(HEADS_SPLIT).filter(Boolean);
@@ -871,35 +908,36 @@ function query(ix, q, limit = 60, hidden = null) {
   // the word in the fewest cards goes first (by how many postings its tokens have; a single letter, from a table);
   // each next one is checked card by card when there are far fewer cards left than it has postings
   const tcOf = new Map(), match = (w) => { let r = tcOf.get(w); if (!r) tcOf.set(w, (r = matchTokens(ix, ix.tc, w))); return r; };
-  const letter = (w) => w.length === 1 && w >= 'a' && w <= 'z';
-  const costOf = (w) => { if (w.length === 1) return estimate(ix, w); let c = 0; const m = match(w); for (let k = 0; k < m.pa.length; k++) c += m.pb[k] - m.pa[k]; return c; };
+  // (two characters: the table is exact, and matching a word that short against the list is what costs)
+  const costOf = (w) => { if (w.length <= 2) return estimate(ix, w); let c = 0; const m = match(w); for (let k = 0; k < m.pa.length; k++) c += m.pb[k] - m.pa[k]; return c; };
   const order = [...times].map(([w, n]) => ({ w, n, cost: costOf(w) })).sort((a, b) => a.cost - b.cost);
-  // the cards so far: a list (cards ascending, scores) while there are few, else every card's score (0: not in it)
+  // the cards so far, ascending, and their scores: in arrays kept with the index between searches, so a broad word
+  // doesn't make megabytes of garbage with each letter typed
   const N = ix.N, cap = N >> 5;
-  let cards = null, scores = null, dense = null, count = 0;
+  const room = (k) => { if (!ix.cb || ix.cb.length < k) { ix.cb = new U32(Math.max(k, 4096)); ix.sb = new Uint16Array(ix.cb.length); } return [ix.cb.subarray(0, k), ix.sb.subarray(0, k)]; };
+  let cards = null, scores = null, count = 0;
   for (const { w, n, cost } of order) {
-    if ((cards || dense) && count * tune.byCard < cost) {
-      // its tokens (not needed for a single letter, which each card's letters answer)
-      const p = { tc: letter(w) ? NO_TOKENS : match(w), heads: [], files: [] };
-      mark(ix, p, true);
+    if (cards && count * tune.byCard < cost) {
       const one = byCard(ix, w);
-      if (dense) { for (let c = 0; c < N; c++) if (dense[c]) { const s = one(c); if (s) dense[c] += s * n; else { dense[c] = 0; count--; } } }
-      else {
-        let j = 0;
-        for (let k = 0; k < cards.length; k++) { const s = one(cards[k]); if (s) { cards[j] = cards[k]; scores[j++] = scores[k] + s * n; } }
-        cards = cards.subarray(0, j); scores = scores.subarray(0, j); count = j;
-      }
-      mark(ix, p, false);
+      let j = 0;
+      for (let k = 0; k < cards.length; k++) { const s = one(cards[k]); if (s) { cards[j] = cards[k]; scores[j++] = scores[k] + s * n; } }
+      cards = cards.subarray(0, j); scores = scores.subarray(0, j); count = j;
     } else {
-      const tc = match(w), only = { tc, heads: [], files: [] }, ws = (ix.ws ??= new U8(N));
+      const tc = match(w), only = { tc, heads: [], files: [] }, ws = scratch(ix);
       mark(ix, only, true); // for the cite bonus
-      const list = marks(ix, w, tc);
+      const { list, touched } = marks(ix, w, tc);
+      if (touched > cap) ix.c.cite1.all(); // most cards' cites get looked at: read them in one go
       const at = (c) => { const s = ws[c]; return s && (s + bonus(ix, c)) * n; };
-      if (!cards && !dense) {
-        if (list) { cards = U32.from(list); scores = new Uint16Array(cards.length); for (let k = 0; k < cards.length; k++) scores[k] = at(cards[k]); count = cards.length; }
-        else { dense = (ix.acc ??= new Uint16Array(N)); count = 0; for (let c = 0; c < N; c++) { const s = at(c); dense[c] = s; if (s) count++; } }
-      } else if (dense) {
-        for (let c = 0; c < N; c++) if (dense[c]) { const s = at(c); if (s) dense[c] += s; else { dense[c] = 0; count--; } }
+      if (!cards) {
+        [cards, scores] = room(touched);
+        if (list) cards.set(list);
+        else {
+          // too many to have listed: every marked card in order, skipping four unmarked ones at a time
+          const w4 = new U32(ws.buffer, 0, ws.length >> 2);
+          for (let q = 0, j = 0; q < w4.length; q++) if (w4[q]) for (let c = q * 4, e = c + 4; c < e; c++) if (ws[c]) cards[j++] = c;
+        }
+        for (let k = 0; k < cards.length; k++) scores[k] = at(cards[k]);
+        count = cards.length;
       } else {
         let j = 0;
         for (let k = 0; k < cards.length; k++) { const s = at(cards[k]); if (s) { cards[j] = cards[k]; scores[j++] = scores[k] + s; } }
@@ -909,11 +947,6 @@ function query(ix, q, limit = 60, hidden = null) {
       mark(ix, only, false);
     }
     if (!count) return [];
-    if (dense && count <= cap) {
-      cards = new U32(count); scores = new Uint16Array(count);
-      for (let c = 0, j = 0; j < count; c++) if (dense[c]) { cards[j] = c; scores[j++] = dense[c]; }
-      dense = null;
-    }
   }
   // one group per card saved in several files, shown as its newest copy (cards in order, like reading them all);
   // its slot is the group itself (in arrays kept with the index) when there are many cards, else found through a map
@@ -922,10 +955,9 @@ function query(ix, q, limit = 60, hidden = null) {
     ? (ix.groups ??= { at: new Int32Array(ix.G).fill(-1), score: new Uint16Array(ix.G), copies: new U32(ix.G), file: new U32(ix.G), list: new U32(ix.G) })
     : { at: new Int32Array(count), score: new Uint16Array(count), copies: new U32(count), file: new U32(count), list: new U32(count), map: new Map() };
   let ns = 0, f = 0;
-  const add = (c, sc) => {
+  const add = (c, sc, g) => {
     while (ix.fileFirst[f + 1] <= c) f++;
     if (hidden && hidden[f]) return;
-    const g = ix.c.group.get(c);
     let sl = many ? (R.at[g] >= 0 ? g : -1) : R.map.get(g) ?? -1;
     if (sl < 0) {
       sl = many ? g : ns;
@@ -936,7 +968,8 @@ function query(ix, q, limit = 60, hidden = null) {
       if (ix.mtime[f] > ix.mtime[R.file[sl]]) { R.at[sl] = c; R.file[sl] = f; if (sc > R.score[sl]) R.score[sl] = sc; }
     }
   };
-  if (dense) { for (let c = 0; c < N; c++) if (dense[c]) add(c, dense[c]); } else for (let k = 0; k < cards.length; k++) add(cards[k], scores[k]);
+  if (count > cap) ix.c.group.all();
+  for (let k = 0; k < cards.length; k++) add(cards[k], scores[k], ix.c.group.get(cards[k]));
   // only the groups whose score can make the top `limit` become objects
   const byScore = [];
   for (let k = 0; k < ns; k++) { const sc = R.score[R.list[k]]; byScore[sc] = (byScore[sc] ?? 0) + 1; }
