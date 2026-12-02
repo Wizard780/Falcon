@@ -389,4 +389,22 @@ recovery, window-big-file; hibernating a background doc must keep undo, selectio
 Card search follow-ups from review: host must use the memory-reducing GC (it shipped a plain gc()); search during a rebuild must not
 wait seconds; quiet-time rest must not drop the small caches typing reuses; equivalence of partial-commit and keep-path indexes on
 real data; convert4's 635 MB upgrade spike.
-Next action: fix the card search follow-ups, then attribute renderer and main memory per open doc.
+Results so far (macOS footprint unless noted; card search on the 1.45M-card index; app on the 10-file fixture):
+- [x] card search host, real utilityProcess, paced typing over IPC: 784 MB -> 44 MB right after typing, 24 MB 30 s later
+      (latency p50 5.4 -> ~6-9 ms, p90 21 -> ~37-40 ms, max 33 -> ~65-80 ms: broad 2-3 letter prefixes read postings from disk)
+- [x] rebuild after one change: peak 1884 -> 100 MB, held 1884 -> 45 MB (24 MB after 30 s); a search waits <= 374 ms (was 547; 3.5 s in
+      the first version of this PR)
+- [x] full first build: peak 7927 -> 427 MB, held 7807 -> 30 MB; upgrade of a 0.1.24 index: 14.7 s once, peak 238 MB
+- [x] exactness: 12,000 real queries (current index), 4,000 each on the first-build, rebuild and upgrade indexes: 0 mismatches;
+      parseDocx identical on 19,613 files; import toJSON identical on 1,510 files
+- [x] outline rows keyed by heading (were keyed by doc position, so a pause in typing rebuilt ~570 rows): CPU per key 37 -> 34 ms on a
+      20k-paragraph file; new journey outline-edit-above
+- [x] imported text one-byte where it fits: JS heap 65.6 -> 57.1 MB (20k-paragraph file), 95.3 -> 81.5 MB (3 files); open +3%
+Findings (not changed):
+- typing in a 20k-paragraph file is ~31 ms key to frame: Chromium's own InsertText forces a full layout of the page's 20k children
+  (~6 ms, twice a key). Only collapsing far paragraphs out of the layout tree (a windowing rewrite) fixes it; ceiling ~31 -> ~17 ms on
+  such files only. Not done here.
+- the rest of the app's memory is the documents' own content (31.5M characters of text in the 10 files) and the active document's DOM;
+  background-doc hibernation would save ~100 MB of ~500 but slows tab switches and touches undo, recovery and live editing. Not done.
+- idle CPU/GPU are already ~0 (1.6 ms/s, 0.01 ms/s with 10 files).
+Next action: Home idle bench (base vs new), first-build peak phase, full verification, PR body.
