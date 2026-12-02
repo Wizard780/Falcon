@@ -407,4 +407,12 @@ Findings (not changed):
 - the rest of the app's memory is the documents' own content (31.5M characters of text in the 10 files) and the active document's DOM;
   background-doc hibernation would save ~100 MB of ~500 but slows tab switches and touches undo, recovery and live editing. Not done.
 - idle CPU/GPU are already ~0 (1.6 ms/s, 0.01 ms/s with 10 files).
-Next action: Home idle bench (base vs new), first-build peak phase, full verification, PR body.
+- [x] Home: the outline and page under it aren't drawn once Home has faded in: Home idle GPU process 203 -> 164 MB, all processes
+      309 -> 270 MB, CPU ~0.1% both; tests and scripts now wait for the editor attached, not visible (crash recovery waited forever)
+- [~] whole app, 10 files open, interleaved (footprint): 497/518 -> 489/512 MB, idle CPU ~1.3-1.8 ms/s both, open ~2.6 s both: no
+      real change. The page's JS heap swings ~20 MB run to run without a forced GC; with one (perf.mjs) it is 13% lower.
+Findings (not changed): launch spikes the GPU process to ~600-850 MB for ~5 s (ANGLE/Metal and first raster; a bare window does the
+same on a smaller scale) before settling; first-build peak ~427 MB is the build's Maps and parse garbage, not the inflate.
+Verification: vitest 903 pass, tsc clean, 57 verify-falcon journeys (1,122 checks) pass apart from 4 checks that fail the same on
+main (command-center empty box, settings "ten panes", window-big-file Backspace join and outline jump offset), crash recovery passes.
+Next action: user review and merge of PR #185.
