@@ -21,7 +21,7 @@ await f.select('Temperatures'); await page.keyboard.press('F11');
 want((await f.markMap()).includes('[Temperatures]{highlight:green}'), 'F11 now highlights in green');
 await f.shot('green-highlight');
 
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape');
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape');
 await page.click('.fstrip [aria-label="Settings"]');
 await page.click('[aria-label="Settings sections"] button:has-text("Appearance")');
 want(await page.getAttribute('[aria-label="Highlighter"] [aria-label="Bright Green"]', 'aria-checked') === 'true', 'Bright Green is still checked after a reload');

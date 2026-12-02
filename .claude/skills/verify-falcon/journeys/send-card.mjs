@@ -229,7 +229,7 @@ want(before >= 1, `the relay log shows B's socket (${before})`);
 const B2 = await B.page.context().newPage();
 B2.on('pageerror', (e) => B.errors.push(e.message));
 await B2.goto(FALCON);
-await B2.waitForSelector('.ProseMirror');
+await B2.waitForSelector('.ProseMirror', { state: 'attached' });
 await B2.keyboard.press('Escape');
 await B2.waitForTimeout(3000);
 want(upgrades() === before, `a second B window opens no socket of its own (${upgrades()} upgrades, was ${before})`);

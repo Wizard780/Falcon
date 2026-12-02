@@ -16,7 +16,7 @@ const app = await electron.launch(exe ? { executablePath: exe, env: { ...env, FA
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(e.message));
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 const homeAtLaunch = await win.evaluate(() => !!document.querySelector('.home.open'));
 await win.keyboard.press('Escape'); await win.waitForTimeout(400); // close Home
 const homeAfterEsc = await win.evaluate(() => !!document.querySelector('.home.open'));

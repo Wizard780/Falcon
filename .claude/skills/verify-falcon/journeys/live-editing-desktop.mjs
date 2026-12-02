@@ -38,7 +38,7 @@ const errors = [];
 win.on('pageerror', (e) => errors.push(e.message));
 const loaded = []; // scripts the page asked for, in order
 win.on('request', (r) => { if (/\.js$/.test(r.url())) loaded.push(r.url()); });
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.keyboard.press('Escape');
 await win.waitForTimeout(300);
 const B = await openFalcon('live-editing-desktop/web');

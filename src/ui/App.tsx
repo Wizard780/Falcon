@@ -356,6 +356,15 @@ export function App() {
   sdLitRef.current = sdLit;
   sdOnRef.current = sdOn;
   useEffect(() => { if (homeOpen) setSdLit(null); }, [homeOpen]);
+  // Home covers the outline and the page: once it has faded in, they stop being drawn (each was a window-sized layer
+  // the GPU kept, ~34 MB in all). Shown again in the same render that closes Home, so its fade-out shows them.
+  const [homeCovers, setHomeCovers] = useState(false);
+  useEffect(() => {
+    if (!homeOpen) { setHomeCovers(false); return; }
+    const t = window.setTimeout(() => setHomeCovers(true), 400);
+    return () => window.clearTimeout(t);
+  }, [homeOpen]);
+  const underHome = homeOpen && homeCovers;
   const showSd = useCallback((key: number) => { sdLast.current = key; setSdLit(key); setHomeOpen(false); }, []);
   const newSd = useCallback(() => {
     const key = sdNext.current++;
@@ -2002,7 +2011,7 @@ export function App() {
         onSharing={() => { if (locked()) return; setShareTab(!sharing.cards && sharing.invites ? 'live' : 'cards'); }} update={update} onUpdate={installUpdate} checking={checking} onCheck={bridge.checkUpdate && checkUpdate} />
       </div>
 
-      <div className="covered" inert={homeOpen || sdOn || modal}>
+      <div className="covered" inert={homeOpen || sdOn || modal} data-under-home={underHome || undefined}>
       <Toolbar
         who={<WhoHere docId={activeId} />}
         sel={sel}
@@ -2026,7 +2035,7 @@ export function App() {
         speech={speechId === activeId} onSpeech={toggleSpeech} />
       </div>
 
-      <div className="covered" inert={homeOpen || sdOn || modal}>
+      <div className="covered" inert={homeOpen || sdOn || modal} data-under-home={underHome || undefined}>
 
       <OutlinePane active={activeId} sections={sections}
         shown={showOutline} items={outline} depth={depth} cur={cur}

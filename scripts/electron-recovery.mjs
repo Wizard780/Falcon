@@ -49,7 +49,7 @@ await new Promise((r) => setTimeout(r, 800));
 app = await electron.launch(opts([]));
 win = await app.firstWindow();
 await win.setViewportSize({ width: 1300, height: 820 });
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.waitForTimeout(800);
 const tabs = await win.evaluate(() => [...document.querySelectorAll('.doc-row')].map((r) => `${r.querySelector('.doc-nm')?.getAttribute('aria-label')}${r.querySelector('i[aria-label="unsaved"], .dot') ? ' (unsaved)' : ''}`));
 const text = await win.evaluate(() => window.__falconView.state.doc.textContent);

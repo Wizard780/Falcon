@@ -371,3 +371,55 @@ Known limits (not done):
 - a session ends when its window closes; Join again from the same invite works while anyone is in the room
 - the binding deletes absent null attrs (a few bytes per table cell edit); settling underline vs emphasis lands on the settling peer's undo stack
 Next action: PR against main (#147 merged at c28e1767, so the PR is just this branch), watch CI.
+
+## Stage: performance, round 3 (2026-12-01, branch card-search-memory, PR #185)
+User ask: card search memory 100x lower (done in PR #185's first commits), then: first build lower than 424 MB, card search faster,
+and the whole app (10 files open) better on every metric: memory, speed, CPU, GPU, without losing any function. Show it empirically.
+Honest floors (written before starting, so the report can't claim 100x everywhere):
+- idle CPU (1.6 ms/s with 10 files, all processes) and idle GPU (0.01 ms/s) are already ~0; a 60 Hz frame is 16.7 ms, so per-key
+  latency on small files can't drop below that; an empty Electron helper process is ~15 MB.
+Instruments: scripts/perf-electron.mjs (real app, all processes; scroll/GPU only valid in a FALCON_BENCH window that paces frames),
+scripts/perf.mjs (headless: per-key CPU/latency, open, tab switch, save freeze), scratchpad card-search harnesses (Electron footprint).
+Fixture: 10 real files of the user's (3 of ~2.9k cards, then 554, 308, 170 (16 MB, pictures), 93, 61, 30, 16 cards), copied to scratch.
+Before = origin/main b0d818b9 built in .claude/worktrees/perf-base. Runs interleaved.
+Baseline, Electron, 10 files, SETTLE 12 s (workingSetSize): total 954 MB (renderer 591, main 207, GPU 108, network 48),
+idle 1.6 ms/s, open 2.6 s.
+Guards: import toJSON identical on the corpus, saved parts byte-identical, vitest, tsc, build, verify-falcon journeys, Electron smoke,
+recovery, window-big-file; hibernating a background doc must keep undo, selection, scroll, unsaved state, recovery and live editing.
+Card search follow-ups from review: host must use the memory-reducing GC (it shipped a plain gc()); search during a rebuild must not
+wait seconds; quiet-time rest must not drop the small caches typing reuses; equivalence of partial-commit and keep-path indexes on
+real data; convert4's 635 MB upgrade spike.
+Results so far (macOS footprint unless noted; card search on the 1.45M-card index; app on the 10-file fixture):
+- [x] card search host, real utilityProcess, paced typing over IPC: 784 MB -> 44 MB right after typing, 24 MB 30 s later
+      (latency p50 5.4 -> ~6-9 ms, p90 21 -> ~37-40 ms, max 33 -> ~65-80 ms: broad 2-3 letter prefixes read postings from disk)
+- [x] rebuild after one change: peak 1884 -> 100 MB, held 1884 -> 45 MB (24 MB after 30 s); a search waits <= 374 ms (was 547; 3.5 s in
+      the first version of this PR)
+- [x] full first build: peak 7927 -> 427 MB, held 7807 -> 30 MB; upgrade of a 0.1.24 index: 14.7 s once, peak 238 MB
+- [x] exactness: 12,000 real queries (current index), 4,000 each on the first-build, rebuild and upgrade indexes: 0 mismatches;
+      parseDocx identical on 19,613 files; import toJSON identical on 1,510 files
+- [x] outline rows keyed by heading (were keyed by doc position, so a pause in typing rebuilt ~570 rows): CPU per key 37 -> 34 ms on a
+      20k-paragraph file; new journey outline-edit-above
+- [x] imported text one-byte where it fits: JS heap 65.6 -> 57.1 MB (20k-paragraph file), 95.3 -> 81.5 MB (3 files); open +3%
+Findings (not changed):
+- typing in a 20k-paragraph file is ~31 ms key to frame: Chromium's own InsertText forces a full layout of the page's 20k children
+  (~6 ms, twice a key). Only collapsing far paragraphs out of the layout tree (a windowing rewrite) fixes it; ceiling ~31 -> ~17 ms on
+  such files only. Not done here.
+- the rest of the app's memory is the documents' own content (31.5M characters of text in the 10 files) and the active document's DOM;
+  background-doc hibernation would save ~100 MB of ~500 but slows tab switches and touches undo, recovery and live editing. Not done.
+- idle CPU/GPU are already ~0 (1.6 ms/s, 0.01 ms/s with 10 files).
+- [x] Home: the outline and page under it aren't drawn once Home has faded in: Home idle GPU process 203 -> 164 MB, all processes
+      309 -> 270 MB, CPU ~0.1% both; tests and scripts now wait for the editor attached, not visible (crash recovery waited forever)
+- [~] whole app, 10 files open, interleaved (footprint): 497/518 -> 489/512 MB, idle CPU ~1.3-1.8 ms/s both, open ~2.6 s both: no
+      real change. The page's JS heap swings ~20 MB run to run without a forced GC; with one (perf.mjs) it is 13% lower.
+Findings (not changed): launch spikes the GPU process to ~600-850 MB for ~5 s (ANGLE/Metal and first raster; a bare window does the
+same on a smaller scale) before settling; first-build peak ~427 MB is the build's Maps and parse garbage, not the inflate.
+Verification: vitest 903 pass, tsc clean, 57 verify-falcon journeys (1,122 checks) pass apart from 4 checks that fail the same on
+main (command-center empty box, settings "ten panes", window-big-file Backspace join and outline jump offset), crash recovery passes.
+Next action: user review and merge of PR #185.
+
+### Round 4: fixes from an independent verification (a63d053d)
+- The scan swallowed builder errors as "file gone", so a rebuild could commit 0 cards. Fixed, with a test.
+- The first scan now commits every 100 files (main parity) and still doubles. Test added.
+- The cold rebuild's 1-byte vocabulary reads stalled search about 2 s. Now copied in 1 MB chunks: stall ≤ 45 ms, rebuild 4.9 → 2.5 s, and the output is byte-identical.
+- convert4 and the stale rebuild carry gh/gh2, so lone-surrogate tags aren't merged. Test added. The real upgrade's bytes are unchanged.
+- vitest 906 passed, tsc clean.

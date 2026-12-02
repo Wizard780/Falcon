@@ -187,7 +187,7 @@ want(await page.waitForSelector('.tour-card', { timeout: 8000 }).then(() => true
 await page.keyboard.press('Escape');
 want(!(await touring(page)), 'Esc on the first step ends it');
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.waitForTimeout(4000); // past the falcon's flight, when a first run would start
 want(!(await touring(page)), 'with the seen flag stored, a reload doesn\'t start it');
 await ctx.close();
@@ -196,7 +196,7 @@ await ctx.close();
 await page.goto(URL);
 await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.recents.v1', '[]'); localStorage.setItem('falcon.outline', 'on'); });
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.waitForTimeout(4000);
 want(!(await touring(page)) && (await stored(page)).seen === null, 'an existing profile (Falcon state but no seen flag) doesn\'t start it');
 
@@ -270,7 +270,7 @@ await ctx.close();
 await page.goto(URL);
 await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.theme', 'light'); localStorage.setItem('falcon.tourSeen', 'on'); });
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 await page.keyboard.press(`${MOD}+Shift+Space`);
 await page.waitForSelector('.cc');

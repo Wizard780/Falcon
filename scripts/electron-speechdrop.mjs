@@ -34,7 +34,7 @@ await app.evaluate(({ shell, dialog }, p) => {
   shell.showItemInFolder = (f) => { globalThis.__shell.push(['show', f]); };
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [p] });
 }, picked);
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 const results = [];
 const want = (cond, msg) => { results.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`); if (!cond) process.exitCode = 1; };
 const shot = (n) => win.screenshot({ path: path.join(shots, `sd-${n}.png`) }).catch((e) => console.error('screenshot', n, e.message));

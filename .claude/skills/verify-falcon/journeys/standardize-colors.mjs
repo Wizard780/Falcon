@@ -3,7 +3,7 @@
 import { openFalcon } from '../lib/falcon.mjs';
 const f = await openFalcon('standardize-colors', { viewport: { width: 1440, height: 900 } });
 const p = f.page;
-await p.waitForSelector('.ProseMirror'); await p.keyboard.press('Escape');
+await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.keyboard.press('Escape');
 await p.click('.fstrip [aria-label="Settings"]');
 await p.fill('.st-search input', 'exception'); await p.waitForTimeout(150);
 const dots = (g) => p.$$eval(`.st-sws[aria-label="${g}"] .st-sw`, (b) => b.map((x) => `${x.getAttribute('aria-label')}${x.getAttribute('aria-checked') === 'true' ? '*' : ''}`));

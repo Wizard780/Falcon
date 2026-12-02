@@ -67,7 +67,7 @@ const launch = (userData, withFeed) => {
  *  (with a window per file, each in its own window). Returns the first window. */
 async function setUp(app, { fileWindows = false } = {}) {
   const first = await app.firstWindow();
-  await first.waitForSelector('.ProseMirror');
+  await first.waitForSelector('.ProseMirror', { state: 'attached' });
   await first.keyboard.press('Escape');
   if (fileWindows) {
     await first.click('.fstrip [aria-label="Settings"]');
@@ -158,7 +158,7 @@ for (const fileWindows of [false, true]) {
   await app.close();
   app = await launch(userData, false);
   const w = await app.firstWindow();
-  await w.waitForSelector('.ProseMirror');
+  await w.waitForSelector('.ProseMirror', { state: 'attached' });
   await until(async () => same(await allNames(app.windows()), RECOVERED));
   await new Promise((r) => setTimeout(r, 2500));
   const got = await allNames(app.windows());
@@ -180,7 +180,7 @@ for (const fileWindows of [false, true]) {
   want(!fs.existsSync(path.join(userData, 'just-updated')) && !left.length, `failed install: no update marker is left in userData (${left.join(', ') || 'none'})`);
   await app.close();
   app = await launch(userData, false);
-  await (await app.firstWindow()).waitForSelector('.ProseMirror');
+  await (await app.firstWindow()).waitForSelector('.ProseMirror', { state: 'attached' });
   await until(async () => same(await allNames(app.windows()), RECOVERED));
   await new Promise((r) => setTimeout(r, 2500));
   const got = await allNames(app.windows());

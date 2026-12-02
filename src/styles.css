@@ -571,6 +571,7 @@ button.b:active { transform: scale(.97); }
 .f-find-cur { background: rgba(255, 120, 0, 0.7); }
 .covered { display: contents; }
 .home:focus { outline: none; }
+.covered[data-under-home] { visibility: hidden; } /* under Home once it has faded in: not drawn (App.tsx); tests wait for the editor attached, not visible */
 
 /* settings: a section list on the left, cards of rows on the right (the prototype's layout) */
 .st-back { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; }

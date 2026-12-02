@@ -39,7 +39,7 @@ const env = { ...process.env, FALCON_HEADLESS: '1', FALCON_USER_DATA: userData, 
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({ args: ['.'], cwd: REPO, env });
 const win = await app.firstWindow();
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.keyboard.press('Escape');
 await win.waitForTimeout(300);
 const errors = [];

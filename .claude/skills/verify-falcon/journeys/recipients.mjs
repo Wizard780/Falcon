@@ -150,7 +150,7 @@ async function journey(theme) {
   await f.shot('removed');
   // kept: a reload has the same list, order, hidden and star
   await page.reload();
-  await page.waitForSelector('.ProseMirror');
+  await page.waitForSelector('.ProseMirror', { state: 'attached' });
   await page.keyboard.press('Escape');
   await wait(400);
   await sharing();

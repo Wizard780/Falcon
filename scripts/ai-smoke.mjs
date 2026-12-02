@@ -51,7 +51,7 @@ const want = (ok, what) => { results.push(`${ok ? 'ok  ' : 'FAIL'} ${what}`); re
 
 const app = await electron.launch({ args: ['.'], env });
 const win = await app.firstWindow();
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 await win.keyboard.press('Escape');
 await win.waitForTimeout(300);
 const editor = '.ProseMirror';

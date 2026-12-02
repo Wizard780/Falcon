@@ -227,11 +227,15 @@ function readImageRels(xml: string | undefined, files: Record<string, Uint8Array
 }
 
 /**
- * A copy of a string that shares no memory with the XML it was read from. Text sliced out of document.xml
- * is a V8 "sliced string" that keeps the whole decoded file (tens of MB) alive for as long as the document
- * is open; flattening a concatenation makes a fresh copy, and the slice then points into that copy.
+ * A copy of a string that shares no memory with the XML it was read from, at one byte a character when it fits.
+ * Text sliced out of document.xml is a V8 "sliced string" that keeps the whole decoded file (tens of MB) alive for
+ * as long as the document is open, and any copy V8 makes of a slice of a two-byte string (the file is two-byte as
+ * soon as one curly quote is in it) is two-byte too, even when it's all ASCII: twice the memory for most of a
+ * document's text. A JSON round trip makes a fresh string, which V8 stores at one byte a character whenever it can,
+ * and gives back exactly the same text (lone surrogates and control characters included).
  */
-const own = (s: string) => (s.length < 13 ? s : (' ' + s).slice(1));
+const WIDE = /[^\x00-\xff]/;
+const own = (s: string): string => (WIDE.test(s) ? (s.length < 13 ? s : (' ' + s).slice(1)) : JSON.parse(JSON.stringify(s)));
 
 const descendant = (el: Element, name: string) => el.getElementsByTagNameNS('*', name)[0] as Element | undefined;
 const rAttr = (el: Element | undefined, name: string) => el?.getAttributeNS(R, name) ?? el?.getAttribute(`r:${name}`) ?? null;

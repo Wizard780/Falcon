@@ -12,7 +12,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('http://localhost:5190/');
 await page.evaluate(() => localStorage.clear());
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
