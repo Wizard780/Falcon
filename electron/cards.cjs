@@ -168,7 +168,7 @@ const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
  *  The index is searched where it lies on disk (see card-search.cjs), so only an open file is kept here. `onQuiet`
  *  runs a moment after the last search, once what searching kept is let go, and `onRelease` once the index is: a quiet
  *  process may not collect the garbage for a long while on its own. */
-function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet } = {}) {
+function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet, firstCommit = 5000 } = {}) {
   let ix = null; // the index file, open
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
   let opened = null, scanning = null, scannedAt = 0;
@@ -260,7 +260,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         progress.done++;
         // the first time through, search what's read so far instead of nothing (each time twice as much, so it's
         // never much more work than building it once)
-        if (first && b && since >= Math.max(5000, ix ? ix.N : 0)) {
+        if (first && b && since >= Math.max(firstCommit, ix ? ix.N : 0)) {
           await commit(b);
           b = CS.builder(storeFile, ix);
           // everything read so far, now out of the index just written

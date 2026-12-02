@@ -205,6 +205,25 @@ describe('createCardIndex', () => {
     fs.rmSync(dir, { recursive: true });
   });
 
+  it('a first scan searches what it has read so far, and ends with every file', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const names = ['A', 'B', 'C', 'D', 'E'];
+    for (const [k, n] of names.entries()) {
+      fs.writeFileSync(path.join(dir, `${n}.docx`), Buffer.from(await docToDocx(make([['block', `Block ${n}`], ['tag', `Card ${n} one`], ['normal', `Cite${k} 20`], ['tag', `Card ${n} two`], ['normal', `Cite${k} 21`]]).doc)));
+    }
+    const list = async () => names.map((n) => path.join(dir, `${n}.docx`)).map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs }));
+    // a commit every 2 cards read (each one doubles): several partial indexes on the way, each kept for the next
+    const idx = createCardIndex(path.join(dir, 'index.bin'), list, { firstCommit: 2 });
+    await idx.scan();
+    expect(idx.status()).toMatchObject({ files: 5, cards: 10 });
+    for (const [k, n] of names.entries()) expect((await idx.search(`cite${k} 21`)).hits.map((h: { file: string; ordinal: number }) => [h.file, h.ordinal])).toEqual([[n, 1]]);
+    // the same as one built in one go
+    const once = createCardIndex(path.join(dir, 'once.bin'), list);
+    await once.scan();
+    for (const q of ['card', 'cite', 'block c', 'two']) expect((await idx.search(q)).hits).toEqual((await once.search(q)).hits);
+    fs.rmSync(dir, { recursive: true });
+  });
+
   it('reads the index only when searched, lets it go when unused, and reads it back the same', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
     const a = path.join(dir, 'Aff.docx'), store = path.join(dir, 'index.bin');
