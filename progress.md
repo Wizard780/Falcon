@@ -416,3 +416,10 @@ same on a smaller scale) before settling; first-build peak ~427 MB is the build'
 Verification: vitest 903 pass, tsc clean, 57 verify-falcon journeys (1,122 checks) pass apart from 4 checks that fail the same on
 main (command-center empty box, settings "ten panes", window-big-file Backspace join and outline jump offset), crash recovery passes.
 Next action: user review and merge of PR #185.
+
+### Round 4: fixes from an independent verification (a63d053d)
+- The scan swallowed builder errors as "file gone", so a rebuild could commit 0 cards. Fixed, with a test.
+- The first scan now commits every 100 files (main parity) and still doubles. Test added.
+- The cold rebuild's 1-byte vocabulary reads stalled search about 2 s. Now copied in 1 MB chunks: stall ≤ 45 ms, rebuild 4.9 → 2.5 s, and the output is byte-identical.
+- convert4 and the stale rebuild carry gh/gh2, so lone-surrogate tags aren't merged. Test added. The real upgrade's bytes are unchanged.
+- vitest 906 passed, tsc clean.
