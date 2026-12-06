@@ -115,6 +115,10 @@ svg { flex: none; }
 /* the update button and its card: the card opens beside the rail like the files panel */
 .fs-b.upd { border-radius: 50%; color: var(--u-tx); background: var(--u-raised); box-shadow: var(--u-top), 0 0 16px color-mix(in srgb, var(--ink-ui) 40%, transparent); }
 .fs-b.upd:hover { background: var(--u-ctl-on); }
+/* arriving in the rail (an update started downloading): it grows in instead of appearing */
+.fs-b.upd { transition: background 150ms ease-out, color 150ms ease-out, opacity 250ms var(--u-ease), transform 250ms var(--u-ease); }
+@starting-style { .fs-b.upd { opacity: 0; transform: scale(.9); } }
+@media (prefers-reduced-motion: reduce) { .fs-b.upd { transition: background 150ms ease-out, color 150ms ease-out, opacity 250ms var(--u-ease); } }
 .fs-b.upd[data-state="installing"] { cursor: progress; color: var(--u-mut); box-shadow: var(--u-top); }
 .upd-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--u-tx); box-shadow: 0 0 0 2px var(--u-raised); }
 .fs-b.upd[data-state="downloading"] { cursor: progress; color: var(--u-mut); box-shadow: var(--u-top); }
@@ -347,7 +351,7 @@ button.b:active { transform: scale(.97); }
 .toast.show { transform: translate(-50%, 0); opacity: 1; }
 .toast:empty { visibility: hidden; transition: none; } /* the message and the class go together: its fade-out would play hidden, a quarter second of frames for nothing */
 .toast.has-action { gap: 12px; padding-right: 8px; pointer-events: auto; }
-.toast button { height: 24px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease); }
+.toast button { height: 24px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease), transform 160ms var(--u-ease); }
 .toast button:hover { background: var(--u-hover); }
 
 /* home: the start screen and ⌘T. Plain graphite, nothing behind it: the file you point at, drawn as a page in
@@ -467,7 +471,7 @@ button.b:active { transform: scale(.97); }
   box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); overflow: hidden; font-size: 13px; color: var(--u-tx); opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
   transition: opacity 160ms var(--u-ease), transform 220ms var(--u-ease); }
 .hm-undo.open { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-.hm-undo button { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease); }
+.hm-undo button { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease), transform 160ms var(--u-ease); }
 .hm-undo button:hover { background: var(--u-hover); }
 .hm-undo i { position: absolute; left: 0; bottom: 0; height: 100%; width: 100%; background: color-mix(in srgb, var(--u-tx) 4%, transparent); transform-origin: 0 50%; pointer-events: none; }
 @container (max-width: 960px) { .hm-main { grid-template-columns: minmax(0, 1fr); } .hm-desk { display: none; } }
@@ -658,7 +662,7 @@ button.b:active { transform: scale(.97); }
 .cf h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; line-height: 20px; }
 .cf p { margin: 0; font-size: 13px; line-height: 19px; color: var(--u-tx2); }
 .cf-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
-.cf-btns button { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 13px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out; }
+.cf-btns button { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 13px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
 .cf-btns button:hover { background: var(--u-ctl-on); }
 .cf-btns button:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
 .cf-btns .cf-ok { color: #ff7a7a; }
@@ -668,7 +672,7 @@ button.b:active { transform: scale(.97); }
 .slot-ask h2 { font-weight: 500; color: var(--u-tx2); }
 .slot-ask h2 b { color: var(--u-tx); font-weight: 600; }
 .slot-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
-.slot-b { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border-radius: 10px; background: var(--u-ctl2); color: var(--u-tx2); text-align: left; font-size: 12px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out; }
+.slot-b { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border-radius: 10px; background: var(--u-ctl2); color: var(--u-tx2); text-align: left; font-size: 12px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
 .slot-b:hover, .slot-b:focus-visible { background: var(--u-ctl-on); outline: none; }
 .slot-b:focus-visible { box-shadow: 0 0 0 2px var(--u-tx2); }
 .slot-h { display: flex; justify-content: space-between; }
@@ -702,9 +706,11 @@ button.b:active { transform: scale(.97); }
 .cmp-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .cmp-col { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
 .cmp-head span { flex: 1; font-size: 12px; color: var(--u-tx2); }
-.cf.cmp button { height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 12px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out; }
+.cf.cmp button { height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 12px; box-shadow: var(--u-top); cursor: pointer; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
 .cf.cmp button:hover:not(:disabled) { background: var(--u-ctl-on); }
 .cf.cmp button:disabled { opacity: .4; cursor: default; }
+/* dialog buttons press in a little, like the toolbar's (.b) */
+@media (prefers-reduced-motion: no-preference) { :root:not(.reduce-motion) :is(.cf-btns button, .cf.cmp button, .cf.co button, .slot-b, .lv-btn, .tour-foot button, .toast button, .hm-undo button):active:not(:disabled) { transform: scale(.97); } }
 .cf.cmp button:focus-visible, .cmp-out:focus-visible, .cmp-text:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
 .cf.cmp .st-seg { background: var(--u-ctl); box-shadow: none; }
 .cf.cmp .st-seg button { height: 24px; background: transparent; box-shadow: none; color: var(--u-mut); }

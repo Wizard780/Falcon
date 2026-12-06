@@ -19,7 +19,7 @@
 .co-sec h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; line-height: 18px; color: var(--u-tx); }
 .cf.co .co-sub { margin: -2px 0 10px; font-size: 12.5px; line-height: 18px; color: var(--u-mut); }
 .cf.co button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 12.5px;
-  box-shadow: var(--u-top); cursor: pointer; white-space: nowrap; transition: background 150ms ease-out; }
+  box-shadow: var(--u-top); cursor: pointer; white-space: nowrap; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
 .cf.co button:hover:not(:disabled) { background: var(--u-ctl-on); }
 .cf.co button:disabled { opacity: .45; cursor: default; }
 .cf.co button:focus-visible, .co-in:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
@@ -205,7 +205,7 @@
 .lv-pop .pr .t { flex: 1; min-width: 0; }
 .lv-pop .pr .t b { display: block; font-size: 13px; font-weight: 500; }
 .lv-pop .pr .t span { display: block; font-size: 12px; color: var(--u-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lv-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); box-shadow: var(--u-top); color: var(--u-tx); font: 12.5px/1 var(--ui-font); white-space: nowrap; cursor: pointer; transition: background 150ms ease-out; }
+.lv-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); box-shadow: var(--u-top); color: var(--u-tx); font: 12.5px/1 var(--ui-font); white-space: nowrap; cursor: pointer; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
 .lv-btn:hover { background: var(--u-ctl-on); }
 .lv-btn:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
 .lv-btn.plain { background: none; box-shadow: none; color: var(--u-tx2); padding: 0 8px; margin-right: -8px; }

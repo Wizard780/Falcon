@@ -19,7 +19,7 @@
 .tour-card p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--u-tx2); }
 .tour-foot { display: flex; align-items: center; gap: 4px; margin-top: 14px; }
 .tour-n { flex: 1; font-size: 12px; color: var(--u-mut); }
-.tour-foot button { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--u-tx2); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }
+.tour-foot button { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--u-tx2); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out, transform 160ms var(--u-ease); }
 .tour-foot button:hover { background: var(--u-hover); color: var(--u-tx); }
 .tour-foot .tour-next { background: var(--u-ctl); color: var(--u-tx); }
 .tour-foot .tour-next:hover { background: var(--u-ctl2); }
