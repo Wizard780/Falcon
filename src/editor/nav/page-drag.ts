@@ -26,8 +26,9 @@ function dragView(view: EditorView) {
   line.className = 'f-drop-line';
   host.append(grip, line);
   let head = -1; // the heading the grip belongs to
+  let lastEl: HTMLElement | null = null;
 
-  const hideGrip = () => { grip.style.display = 'none'; head = -1; };
+  const hideGrip = () => { grip.style.display = 'none'; head = -1; lastEl = null; };
   hideGrip();
   line.style.display = 'none';
 
@@ -36,7 +37,8 @@ function dragView(view: EditorView) {
     if (dragging || isReading(view.state) || !view.editable) return;
     let el = e.target as HTMLElement | null;
     while (el && el.parentElement !== view.dom) el = el.parentElement;
-    if (!el) return;
+    if (!el || el === lastEl) return;
+    lastEl = el;
     const doc = view.state.doc;
     let pos: number;
     try { pos = view.posAtDOM(el, 0); } catch { return; }
@@ -60,7 +62,7 @@ function dragView(view: EditorView) {
     grip.style.width = `${w}px`;
     grip.style.left = `${-Math.min(24, pad)}px`;
   };
-  view.dom.addEventListener('mousemove', onMove);
+  view.dom.addEventListener('mousemove', onMove, { passive: true });
   // off the text (onto the outline, below the last line) the grip goes, after a beat; the grip is inside host, so reaching it doesn't count as leaving
   let leaving = 0;
   const stay = () => clearTimeout(leaving);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import type { EditorView } from 'prosemirror-view';
 import type { Command } from 'prosemirror-state';
@@ -35,20 +35,18 @@ import { findOrderSetting } from '../editor/nav-keys';
 import { isReading, toggleRead } from '../editor/read';
 import { canGoBack, linkBack } from '../editor/card-links';
 import { Home } from './Home';
-import { SHOW_EVENT, SpeechDrop, type SdTab } from './SpeechDrop';
+import type { SdTab } from './SpeechDrop';
 import './display'; // the display settings (fonts, sizes, root classes) apply at startup
 import './theme'; // so does the saved theme (Settings and the command center, which also import it, load later)
 import { aiService, formatCite, reformatCites, reformatCount, usePreset } from '../editor/ai-cite';
 import { Confirm, nameList, type Ask } from './Confirm';
 import { SlotAsk, SlotStack } from './Slots';
 import { DiskPill, useDisk } from './DiskPill';
-import { ComparePanel } from './ComparePanel';
-import { AddQuickCard, QuickCardsManager } from './QuickCards';
 import { QC_ADD_EVENT, QC_MANAGE_EVENT, type AddRequest } from '../editor/quick-cards/commands';
 import { QC_ERROR_EVENT } from '../editor/quick-cards/store';
 import { SendCard, linkLine, useCollab } from './Collab';
 import { WAITS, WhoHere, useLiveSessions } from './Live';
-import { SharingPanel, type ShareTab } from './Sharing';
+import type { ShareTab } from './Sharing';
 import * as collab from '../collab/service';
 import { copySlice } from '../editor/nav/clipboard';
 import { COMPARE_EVENT, selectionText } from '../editor/doc-tools/compare';
@@ -69,29 +67,48 @@ import { readJson, safeSet } from './storage';
 import { RAIL_MAX, RAIL_MIN, RAIL_NAMES, loadRail, railMax, railWidth, saveRail } from './rail';
 import { reducedMotion } from './motion';
 import { Switcher, holdMods, recentOrder, type Mod } from './Switcher';
-import { Tutorial, shouldAutoStart } from './Tutorial';
-import { SAMPLE, sampleDoc, type TourCtx } from './tutorial-steps';
+import type { TourCtx } from './tutorial-steps';
 
-// Settings, the command center and file search load the first time they open (and in the background once the
-// app is up), so the first screen downloads and starts less code; so does the .docx code (files.ts)
-function later<T extends { open: boolean }>(load: () => Promise<ComponentType<T>>) {
+const SHOW_EVENT = 'falcon:sd-show';
+const LAUNCH_KEYS = ['falcon.zoom', 'falcon.outline', 'falcon.recents.v1'];
+const shouldAutoStart = () => !navigator.webdriver && !pref(P.tourSeen) && LAUNCH_KEYS.every((k) => localStorage.getItem(k) === null);
+
+// Non-startup dialogs & views load on first open so startup parses/downloads much less JS and CSS.
+// Memoized while closed so typing never re-renders hidden modal wrappers.
+function later<T extends object>(
+  load: () => Promise<ComponentType<T>>,
+  isOpen: (p: T) => boolean = (p) => Boolean((p as { open?: unknown }).open),
+) {
   let C: ComponentType<T> | null = null, loading: Promise<void> | null = null;
   // a failed load (offline, a newer build's chunk names) is tried again on the next open
   const preload = () => (loading ??= load().then((c) => { C = c; }, (e) => { loading = null; throw e; }));
-  /** Mounts the component the first time `open` is true, and keeps it after (its closing animation needs it). */
-  function Later(props: T) {
+  /** Mounts the component the first time `isOpen(props)` is true, and keeps it after (its closing animation needs it). */
+  const Later = memo(function Later(props: T) {
     const ever = useRef(false), [, loaded] = useState(0);
-    if (props.open) ever.current = true;
+    if (isOpen(props)) ever.current = true;
     useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); });
     return ever.current && C ? <C {...props} /> : null;
-  }
+  }, (prev, next) => !isOpen(prev) && !isOpen(next));
   return Object.assign(Later, { preload });
 }
 const Settings = later(() => import('./Settings').then((m) => m.Settings));
 const CommandCenter = later(() => import('./CommandCenter').then((m) => m.CommandCenter));
 const Palette = later(() => import('./Palette').then((m) => m.Palette));
 const CardSearch = later(() => import('./CardSearch').then((m) => m.CardSearch));
-export const prefetch = () => Promise.all([Settings.preload(), CommandCenter.preload(), Palette.preload(), CardSearch.preload(), import('../docx/import'), import('../docx/export')]).catch(() => {}); // a miss loads again when used
+const SpeechDrop = later(() => import('./SpeechDrop').then((m) => m.SpeechDrop));
+const ComparePanel = later(() => import('./ComparePanel').then((m) => m.ComparePanel));
+const QuickCardsManager = later(() => import('./QuickCards').then((m) => m.QuickCardsManager));
+const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCard), (p) => p.req !== null);
+const SharingPanel = later(() => import('./Sharing').then((m) => m.SharingPanel), (p) => p.tab !== null);
+const Tutorial = later(() => import('./Tutorial').then((m) => m.Tutorial), (p) => p.on);
+let tourStepsMod: typeof import('./tutorial-steps') | null = null;
+const loadTourSteps = () => (tourStepsMod ? Promise.resolve(tourStepsMod) : import('./tutorial-steps').then((m) => (tourStepsMod = m)));
+export const prefetch = () => Promise.all([
+  Settings.preload(), CommandCenter.preload(), Palette.preload(), CardSearch.preload(),
+  SpeechDrop.preload(), ComparePanel.preload(), QuickCardsManager.preload(), AddQuickCard.preload(),
+  SharingPanel.preload(), Tutorial.preload(), loadTourSteps(),
+  import('../docx/import'), import('../docx/export'),
+]).catch(() => {}); // a miss loads again when used
 
 const NO_ITEMS: OutlineItem[] = [], NO_NUMS: string[] = [];
 const MODE_NAME: Record<SaveMode, string> = { asis: '', send: 'send doc', read: 'read doc', marked: 'marked doc' };
@@ -947,11 +964,16 @@ export function App() {
     if (tourDoc.current !== null || !viewRef.current) return;
     setPref(P.tourSeen, true);
     setSettingsOpen(false); setCcOpen(false); setPaletteOpen(false); setShareTab(null);
-    tourFrom.current = { id: activeRef.current, home: homeRef.current, sd: sdLitRef.current };
-    const doc = sampleDoc();
-    tourDoc.current = nextDocId; // before addDoc, so the new tab is never unsaved or backed up
-    addDoc(doc, { name: SAMPLE.name }, true);
-    setTouring(true);
+    const launch = (mod: typeof import('./tutorial-steps')) => {
+      if (tourDoc.current !== null || !viewRef.current) return;
+      tourFrom.current = { id: activeRef.current, home: homeRef.current, sd: sdLitRef.current };
+      const doc = mod.sampleDoc();
+      tourDoc.current = nextDocId; // before addDoc, so the new tab is never unsaved or backed up
+      addDoc(doc, { name: mod.SAMPLE.name }, true);
+      setTouring(true);
+    };
+    if (tourStepsMod) launch(tourStepsMod);
+    else void Promise.all([loadTourSteps(), Tutorial.preload()]).then(([mod]) => launch(mod));
   }, [addDoc]);
   const endTour = useCallback(() => {
     const id = tourDoc.current;
@@ -1823,9 +1845,19 @@ export function App() {
   const docList = docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId }));
 
   // ---- settings that act on the app (the rest act through CSS or in the editor) ----
-  const [, setPrefTick] = useState(0);
+  const [prefTick, setPrefTick] = useState(0);
   useEffect(() => onPrefs(() => setPrefTick((t) => t + 1)), []); // redraw: word-count speeds, recents, the timer
-  useEffect(() => { if (!start.slot) track('app_opened'); whenIdle(() => void prefetch()); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!start.slot) track('app_opened'); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const recentLimit = pref(P.recentCount);
+  const recentsRef = useRef(recents);
+  recentsRef.current = recents;
+  const homeRecents = useMemo(() => recents.slice(0, recentLimit), [recents, recentLimit]);
+  const homeOpenFile = useCallback(() => void fileOpen(), [fileOpen]);
+  const homeOpenRecent = useCallback((r: Recent) => void openRecent(r), [openRecent]);
+  const homeClearRecents = useCallback((undo: boolean) => {
+    if (!undo) { clearedRecents.current = recentsRef.current; setRecents([]); return; }
+    setRecents((cur) => [...cur, ...clearedRecents.current.filter((k) => !cur.some((c) => c.name === k.name && c.path === k.path))]);
+  }, []);
   // Opens by path run one at a time: two at once both read the tab list before either adds its tab,
   // and one is lost (or the same file opens twice). Last session's files and OS opens share the queue.
   const pathQueue = useRef(Promise.resolve());
@@ -2028,7 +2060,7 @@ export function App() {
       {/* After the toolbar on purpose: Electron applies drag regions in document order, so the toolbar's
           drag area (which runs under these buttons) would swallow their clicks if they came first. */}
       <div className="covered" inert={sdOn || modal}>
-      <Tools outline={showOutline} reading={reading}
+      <Tools outline={showOutline} reading={reading} prefTick={prefTick}
         onNew={(speech) => (speech ? fileNewSpeech() : setNewAsk(true))} onOpen={() => void fileOpen()} onSave={(as) => void fileSave(as)}
         onFind={openFind} onOutline={() => { showEditor(); setShowOutline((s) => !s); }}
         onRead={() => { showEditor(); run(toggleRead); }}
@@ -2085,13 +2117,9 @@ export function App() {
       ))}
       </div>
       <div className="covered" inert={!!ask}>
-      <Home open={homeOpen} recents={recents.slice(0, pref(P.recentCount))}
-        onNew={fileNew} onNewSpeech={fileNewSpeech} onOpen={() => void fileOpen()} onSpeechDrop={openSd} onRecent={(r) => void openRecent(r)} onPeek={peekRecent}
-        onClear={(undo) => {
-          if (!undo) { clearedRecents.current = recents; setRecents([]); return; }
-          // Home lists only the newest few; Undo brings back the whole list, behind anything opened since
-          setRecents((cur) => [...cur, ...clearedRecents.current.filter((k) => !cur.some((c) => c.name === k.name && c.path === k.path))]);
-        }} />
+      <Home open={homeOpen} recents={homeRecents}
+        onNew={fileNew} onNewSpeech={fileNewSpeech} onOpen={homeOpenFile} onSpeechDrop={openSd} onRecent={homeOpenRecent} onPeek={peekRecent}
+        onClear={homeClearRecents} />
       <Palette open={paletteOpen === 'files'} onClose={() => setPaletteOpen(false)} docs={docList} recents={recents} onPick={(h) => void openHit(h)}
         canBlocks={blocksReadable} onBlocks={(h) => { setPaletteOpen(false); setCcStart(h); setCcOpen(true); }}
         onSettings={() => { setSettingsPage('search'); setSettingsOpen(true); }} />
@@ -2462,7 +2490,7 @@ function UpdateButton({ u, onInstall }: { u: UpdateInfo; onInstall: () => void }
 
 // ---------- the tools: file and view buttons in a row above the outline ----------
 
-function Tools(props: { outline: boolean; reading: boolean; speech: boolean; onNew: (speech: boolean) => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void }) {
+const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; speech: boolean; prefTick: number; onNew: (speech: boolean) => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void }) {
   const b = (icon: string, title: string, onClick: (e: React.MouseEvent) => void, on = false) => (
     <button className="fs-b" title={title} aria-label={parseTip(title).label} data-on={on || undefined} aria-pressed={on || undefined} onClick={onClick}><SvgIcon name={icon} /></button>
   );
@@ -2479,7 +2507,7 @@ function Tools(props: { outline: boolean; reading: boolean; speech: boolean; onN
       {b('mic', `Speech doc: make this file the speech doc, where ${keyOf('sendToSpeech') ? keyText(keyOf('sendToSpeech')) : 'Send'} sends the selection. Click again to unmark it`, props.onSpeech, props.speech)}
     </div>
   );
-}
+});
 
 // ---------- the top bar: the Classic layout, a two-row grid where each button previews its style ----------
 

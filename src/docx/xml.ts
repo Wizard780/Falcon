@@ -108,7 +108,10 @@ export function parseXml(src: string, onClose?: (el: XEl, parents: readonly XEl[
   while (i < n) {
     const lt = src.indexOf('<', i);
     if (lt < 0) break;
-    if (lt > i && top !== root) top.text += decode(src.slice(i, lt));
+    if (lt > i && top !== root) {
+      const seg = decode(src.slice(i, lt));
+      top.text = top.text ? top.text + seg : seg;
+    }
     const c1 = src.charCodeAt(lt + 1);
     if (c1 === 47) { // </name>
       const gt = src.indexOf('>', lt);

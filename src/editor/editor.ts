@@ -9,14 +9,14 @@ import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
-import { Decoration, EditorView } from 'prosemirror-view';
-import { cardAround, pastedText, toggleColorMark } from './commands';
+import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
+import { pastedText, toggleColorMark } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
 import { falconKeymap } from './keymap';
 import { IS_MAC } from './keybinds';
 import { navPlugins } from './nav-keys';
 import { wordSelection } from './mouse';
-import { footnoteText, schema } from './schema';
+import { footnoteText, levelOf, schema } from './schema';
 import { P, PREFS_META, onPrefs, pref } from './prefs';
 import { cleanPastedHTML } from './paste';
 import { liveHooks } from './live-hooks';
@@ -80,32 +80,72 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
  *   land paragraphs or a whole screen away;
  * - f-cur-card on the card (tag/analytic and its body) that holds the cursor, for the left bar.
  */
-const selectionClasses = new Plugin({
-  props: {
-    decorations(state) {
-      const doc = state.doc;
-      const decos: Decoration[] = [];
-      const live = new Set<number>([0, doc.content.size - doc.lastChild!.nodeSize]);
-      for (const $p of [state.selection.$anchor, state.selection.$head]) {
-        if ($p.depth < 1) continue;
-        const i = $p.index(0), at = $p.before(1);
-        live.add(at);
-        if (i > 0) live.add(at - doc.child(i - 1).nodeSize);
-        if (i + 1 < doc.childCount) live.add($p.after(1));
-      }
-      for (const pos of live) decos.push(Decoration.node(pos, pos + doc.nodeAt(pos)!.nodeSize, { class: 'f-live' }, NEAR));
-      const c = cardAround(doc, state.selection.head);
-      const head = c && doc.child(c.head);
-      if (c && head && (head.attrs.style === 'tag' || head.attrs.style === 'analytic')) {
-        let pos = 0;
-        for (let i = 0; i < c.end; i++) {
+type SelClassState = { decos: DecorationSet };
+
+function buildSelectionClasses(doc: PMNode, sel: EditorState['selection']): SelClassState {
+  const nKids = doc.childCount;
+  if (!nKids) return { decos: DecorationSet.empty };
+  const decos: Decoration[] = [];
+  const live = new Set<number>([0, doc.content.size - doc.lastChild!.nodeSize]);
+  for (const $p of [sel.$anchor, sel.$head]) {
+    if ($p.depth < 1) continue;
+    const i = $p.index(0), at = $p.before(1);
+    live.add(at);
+    if (i > 0) live.add(at - doc.child(i - 1).nodeSize);
+    if (i + 1 < nKids) live.add($p.after(1));
+  }
+  for (const pos of live) {
+    const n = doc.nodeAt(pos);
+    if (n) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-live' }, NEAR));
+  }
+  // Compute current card (tag/analytic + its body) in O(card size) directly from $head.before(1)
+  const $h = sel.$head;
+  if ($h.depth >= 1) {
+    let head = $h.index(0), headPos = $h.before(1);
+    while (head >= 0 && levelOf(doc.child(head)) === 0) {
+      head--;
+      if (head >= 0) headPos -= doc.child(head).nodeSize;
+    }
+    if (head >= 0) {
+      const headNode = doc.child(head);
+      const st = headNode.attrs.style;
+      if (st === 'tag' || st === 'analytic') {
+        let pos = headPos;
+        decos.push(Decoration.node(pos, pos + headNode.nodeSize, { class: 'f-cur-card' }));
+        pos += headNode.nodeSize;
+        for (let i = head + 1; i < nKids; i++) {
           const n = doc.child(i);
-          if (i >= c.head) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
+          if (levelOf(n) > 0) break;
+          decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
           pos += n.nodeSize;
         }
       }
-      return topSet(decos); // all on top-level paragraphs
+    }
+  }
+  return { decos: topSet(decos) };
+}
+
+const selectionClassesKey = new PluginKey<SelClassState>('selectionClasses');
+const selectionClasses = new Plugin<SelClassState>({
+  key: selectionClassesKey,
+  state: {
+    init: (_, state) => buildSelectionClasses(state.doc, state.selection),
+    apply(tr, prev, oldState, state) {
+      if (!tr.docChanged && !tr.selectionSet) return prev;
+      const doc = state.doc;
+      if (!tr.docChanged && doc.childCount === oldState.doc.childCount) {
+        const $a = state.selection.$anchor, $h = state.selection.$head;
+        const $oa = oldState.selection.$anchor, $oh = oldState.selection.$head;
+        if (($a.depth >= 1 ? $a.index(0) : -1) === ($oa.depth >= 1 ? $oa.index(0) : -1)
+          && ($h.depth >= 1 ? $h.index(0) : -1) === ($oh.depth >= 1 ? $oh.index(0) : -1)) {
+          return prev;
+        }
+      }
+      return buildSelectionClasses(doc, state.selection);
     },
+  },
+  props: {
+    decorations: (state) => selectionClassesKey.getState(state)?.decos ?? DecorationSet.empty,
   },
 });
 
@@ -195,7 +235,11 @@ export function createState(doc: PMNode = emptyDoc()) {
     ],
   });
   // tables from other programs can have short rows or overlapping spans: square them up once, on open
-  const fix = fixTables(state);
+  let hasTable = false;
+  for (let i = 0; i < doc.childCount; i++) {
+    if (doc.child(i).type.name === 'table') { hasTable = true; break; }
+  }
+  const fix = hasTable ? fixTables(state) : null;
   return fix ? state.apply(fix.setMeta('addToHistory', false)) : state;
 }
 

@@ -1,7 +1,10 @@
 import { strFromU8, unzipSync } from 'fflate';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { HIGHLIGHTS, DEEP_TURQUOISE_UNDER, schema, type ParaStyle } from '../editor/schema';
+import { markNoFootnotes } from '../editor/footnotes';
 import { parseXml, type XEl } from './xml';
+
+const td = new TextDecoder();
 
 type Element = XEl;
 
@@ -336,7 +339,7 @@ async function unzipParts(data: Uint8Array, want: (name: string) => boolean): Pr
 export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
   const files = await unzipParts(data, (n) => n === 'word/document.xml' || n === 'word/styles.xml' || n === 'word/_rels/document.xml.rels' || n === 'word/footnotes.xml' || n === 'word/_rels/footnotes.xml.rels' || n === 'word/endnotes.xml' || n === 'word/_rels/endnotes.xml.rels' || n.startsWith('word/media/') || n.startsWith('media/'));
   if (!files['word/document.xml']) throw new Error('not a Word document');
-  const str = (name: string) => (files[name] ? strFromU8(files[name]) : undefined);
+  const str = (name: string) => (files[name] ? td.decode(files[name]) : undefined);
   const styles = readStyles(str('word/styles.xml'));
   // each part numbers its own relationships: the body's, the footnotes' and the endnotes' links differ
   type Rels = { links: Map<string, string>; pics: Map<string, string> };
@@ -510,7 +513,7 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
 
   // the body is read block by block as the parser finishes each one (the document's first <w:body>, as before)
   const blocks: PMNode[] = [];
-  const xml = strFromU8(files['word/document.xml']);
+  const xml = td.decode(files['word/document.xml']);
   delete files['word/document.xml']; // the bytes aren't needed once decoded
   parseXml(xml, (el, up) => {
     if (up.length !== 3 || up[1] !== up[0].children[0] || up[2] !== kid(up[1], 'body')) return false;
@@ -518,5 +521,7 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
     return true;
   }, 'rPr');
   if (!blocks.length) blocks.push(schema.nodes.paragraph.create());
-  return schema.node('doc', null, blocks);
+  const doc = schema.node('doc', null, blocks);
+  if (!noteSets.footnoteReference.notes.size && !noteSets.endnoteReference.notes.size) markNoFootnotes(doc);
+  return doc;
 }

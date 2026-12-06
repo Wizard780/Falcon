@@ -23,7 +23,11 @@ const lower = (s: string) => {
   return l.length === s.length ? l : s.replace(/./gsu, (c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c));
 };
 // case and curly-vs-straight quotes don't matter
-export const norm = (s: string) => lower(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+const CURLY = /[‘’“”]/;
+export const norm = (s: string) => {
+  const l = lower(s);
+  return CURLY.test(l) ? l.replace(/[‘’]/g, "'").replace(/[“”]/g, '"') : l;
+};
 
 const CAT: Record<string, number> = { pocket: 0, hat: 0, block: 0, tag: 1, analytic: 2, undertag: 3 };
 function category(para: PMNode): number {
@@ -34,6 +38,8 @@ function category(para: PMNode): number {
   return cite ? 4 : 5;
 }
 
+/** Normalized text + category cached per paragraph node: changing the search query reuses it across all 15k lines. */
+const normCache = new WeakMap<PMNode, { text: string; cat: number }>();
 /** Each line's matches (offsets into it) and category, by node: lines an edit didn't touch are the same node, so typing searches only the line it is in. */
 const searched = new WeakMap<PMNode, { q: string; at: number[]; cat: number }>();
 
@@ -41,17 +47,25 @@ function search(doc: PMNode, query: string): Match[] {
   const q = norm(query);
   if (!q) return [];
   const out: Match[] = [];
+  const qlen = q.length;
   // every paragraph, including the ones in table cells
   doc.descendants((para, pos) => {
     if (!para.isTextblock) return true;
     let hit = searched.get(para);
     if (hit?.q !== q) {
-      const text = norm(para.textBetween(0, para.content.size, undefined, '￼'));
+      let nc = normCache.get(para);
+      if (!nc) {
+        nc = { text: norm(para.textBetween(0, para.content.size, undefined, '￼')), cat: category(para) };
+        normCache.set(para, nc);
+      }
+      const text = nc.text;
       const at: number[] = [];
-      for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) at.push(i);
-      searched.set(para, (hit = { q, at, cat: category(para) }));
+      for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + qlen)) at.push(i);
+      searched.set(para, (hit = { q, at, cat: nc.cat }));
     }
-    for (const i of hit.at) out.push({ from: pos + 1 + i, to: pos + 1 + i + q.length, cat: hit.cat });
+    const base = pos + 1;
+    const at = hit.at;
+    for (let k = 0; k < at.length; k++) out.push({ from: base + at[k], to: base + at[k] + qlen, cat: hit.cat });
     return false;
   });
   return out;

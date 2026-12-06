@@ -37,10 +37,11 @@ async function wordSafe(src: string, size: { w: number; h: number }): Promise<st
 /** An image node for a picture file, no wider than the page (a big screenshot comes in at page width). */
 async function imageFrom(file: Blob): Promise<PMNode | null> {
   if (!/^image\//.test(file.type)) return null;
-  const size = await naturalSize(await readAsDataUrl(file));
+  const raw = await readAsDataUrl(file);
+  const size = await naturalSize(raw);
   if (!size) return null;
   // a picture the file can't hold is refused here, not dropped later when saving
-  const src = await wordSafe(await readAsDataUrl(file), size);
+  const src = await wordSafe(raw, size);
   if (!src) return null;
   const w = Math.min(size.w, PAGE_PX);
   return schema.nodes.image.create({ src, width: w, height: Math.round((w * size.h) / size.w) });
@@ -90,6 +91,7 @@ class ImageView implements NodeView {
     this.dom.className = 'f-img';
     this.img = document.createElement('img');
     this.img.className = 'f-image';
+    this.img.decoding = 'async';
     this.img.draggable = false;
     this.img.addEventListener('error', () => this.dom.classList.add('f-img-broken'));
     this.img.addEventListener('load', () => this.dom.classList.remove('f-img-broken'));

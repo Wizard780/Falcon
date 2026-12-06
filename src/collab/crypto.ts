@@ -9,7 +9,8 @@
  * it, so a good decrypt proves which code sent it. The plaintext is deflated JSON (see Card).
  * WebCrypto only: the same code runs in Electron, the web build, Node (tests) and Workers.
  */
-import { deflateSync, inflateSync } from 'fflate';
+let fflateMod: Promise<typeof import('fflate')> | null = null;
+const fflate = () => (fflateMod ??= import('fflate'));
 
 export const ENVELOPE_VERSION = 1;
 const KEY_LEN = 32, SALT_LEN = 16, IV_LEN = 12, TAG_LEN = 16;
@@ -71,6 +72,7 @@ export async function seal(me: Identity, to: Uint8Array, card: Card): Promise<Ui
   const key = await derive(me.priv, to, salt, CARD_INFO, 'aes');
   const json = te.encode(JSON.stringify({ v: 1, name: card.name, at: card.at, content: card.content, mid: card.mid, invite: card.invite, code: card.code }));
   if (json.length > MAX_PLAIN) throw new TooBig();
+  const { deflateSync } = await fflate();
   const plain = deflateSync(json);
   const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv, additionalData: aad(me.pub, to) }, key, plain));
   const out = new Uint8Array(HEAD + ct.length);
@@ -96,6 +98,7 @@ export async function open(me: Identity, env: Uint8Array): Promise<{ from: Uint8
   } catch { throw new BadEnvelope('decrypt'); }
   let card: Card;
   try {
+    const { inflateSync } = await fflate();
     const out = inflateSync(plain, { out: new Uint8Array(MAX_PLAIN + 1) }); // fills at most this much
     if (out.length > MAX_PLAIN) throw new Error('too big');
     const j = JSON.parse(td.decode(out));

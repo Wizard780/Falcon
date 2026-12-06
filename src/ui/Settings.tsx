@@ -35,7 +35,7 @@ import { PRESETS, SYSTEM, addCustomTheme, chromeLook, customThemes, deleteCustom
 const FEATURE_SETTINGS: SettingSpec[] = [...navSettings, ...docToolSettings, ...cardToolSettings];
 export const DEFAULTS = { zoom: 1, speechMin: 8, showOutline: true, depth: 3, highlight: 'yellow' };
 
-import { FONTS, SIZE_PREFS, UI_FONTS } from './display';
+import { FONTS, SIZE_PREFS, UI_FONTS, preloadAllUiFonts } from './display';
 import { MAX as MAX_RECENTS } from './recents';
 
 const STYLE_OPTS: [string, string][] = [['normal', 'Normal text'], ['pocket', 'Pocket'], ['hat', 'Hat'], ['block', 'Block'], ['tag', 'Tag'], ['analytic', 'Analytic'], ['undertag', 'Undertag']];
@@ -165,6 +165,7 @@ function WpmField({ p, label, blank }: { p: Pref<number>; label: string; blank?:
 
 /** Settings, laid out like the prototype's: a section list on the left, cards of rows on the right. */
 export function Settings(props: Props) {
+  useEffect(() => { if (props.open) preloadAllUiFonts(); }, [props.open]);
   const ref = useRef<HTMLDivElement>(null);
   const [pageId, setPageId] = useState('general');
   const [query, setQuery] = useState('');

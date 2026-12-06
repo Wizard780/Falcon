@@ -50,5 +50,10 @@ export default defineConfig({
   plugins: [react(), relayAsset],
   resolve: { alias },
   base: './',
+  build: {
+    target: 'es2022',
+    modulePreload: { polyfill: false },
+    cssMinify: true,
+  },
   server: { port: 5173, strictPort: true },
 });

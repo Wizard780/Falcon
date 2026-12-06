@@ -3,6 +3,7 @@ import { Plugin, PluginKey, type Command, type EditorState, type Transaction } f
 import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
+import { topSet } from '../window';
 
 /**
  * Card numbering, display only: the numbers are drawn next to the tags (and in the outline) and never
@@ -66,7 +67,7 @@ export function compute(doc: PMNode, marks: Map<number, NumMark>, prev: string[]
   const same = outline.length === prev.length && outline.every((l, i) => l === prev[i]);
   // marks whose heading stopped being one are dropped
   const kept = used.size === marks.size ? marks : used;
-  return { marks: kept, decos: same && mapped ? mapped : DecorationSet.create(doc, decos), outline: same ? prev : outline, win };
+  return { marks: kept, decos: same && mapped ? mapped : topSet(decos), outline: same ? prev : outline, win };
 }
 
 /** Carry each mark to where its heading went. A moved heading (cut out and put back in) is the same

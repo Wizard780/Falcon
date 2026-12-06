@@ -21,7 +21,7 @@
 .sb-list[data-dragging] .sb-row.ol .cite { display: none; }
 /* a tag's card, beside the pane and level with the pointer (outline-preview.ts): card-links.css draws it, this parks it.
    It never takes the pointer. */
-.cl-pv.ol-pv, .cl-pv.ol-pv.cl-on { top: 0; overflow: hidden; pointer-events: none; cursor: default; transform: none; transition: opacity .14s; will-change: transform; }
+.cl-pv.ol-pv, .cl-pv.ol-pv.cl-on { top: 0; overflow: hidden; pointer-events: none; cursor: default; transform: none; transition: opacity .14s; }
 @media (prefers-reduced-motion: reduce) { .cl-pv.ol-pv, .cl-pv.ol-pv.cl-on { transition: none; } }
 .cl-pv.ol-pv .cl-h span:last-child { display: none; }
 .cl-pv.ol-pv.cl-page .cl-h { display: none; }

@@ -247,7 +247,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   useEffect(() => { setFolded(new Set()); setOpened(new Set()); }, [depth, relevel]);
   const seenRelevel = useRef(relevel); // a new 1-4 click brings the heading you're in to the top of the list, like CardMirror
   // the doc changed: row numbers point elsewhere now
-  useEffect(() => { setSel(new Set()); setMenu(null); }, [items]);
+  useEffect(() => { setSel((s) => (s.size ? new Set() : s)); setMenu((m) => (m ? null : m)); }, [items]);
 
   // the numbering keys act on a multi-selection here
   const selRef = useRef(sel);
@@ -306,7 +306,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
 
   // the row to light: the match Up/Down is on, else the current heading (or the nearest shown one above it)
   let lit = -1;
-  const shownIdx = new Set(rows.map((r) => r.i));
+  const shownIdx = useMemo(() => new Set(rows.map((r) => r.i)), [rows]);
   if (step >= 0 && shownIdx.has(step)) lit = step;
   else if (cur >= 0) {
     let level = Infinity;
@@ -317,6 +317,46 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       }
     }
   }
+  const litRow = useMemo(() => (lit >= 0 ? rows.findIndex((r) => r.i === lit) : -1), [rows, lit]);
+
+  // Virtualize large outlines (fixed 32px rows): drops ~1,800 buttons (~9k DOM nodes) to ~60 visible rows.
+  // Small outlines and headless jsdom (clientHeight === 0) render every row directly.
+  const ROW_H = 32, OVERSCAN = 24, VIRT_MIN = 120;
+  const [win, setWin] = useState<{ start: number; end: number; vh: number }>({ start: 0, end: VIRT_MIN, vh: 0 });
+  const virt = rows.length > VIRT_MIN && win.vh > 0;
+  const rowsLenRef = useRef(rows.length);
+  rowsLenRef.current = rows.length;
+  useEffect(() => {
+    const list = listRef.current;
+    const s = list ? scrollerOf(list) : null;
+    if (!list || !s) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const vh = s.clientHeight;
+      if (!vh) return;
+      const total = rowsLenRef.current;
+      if (total <= VIRT_MIN) {
+        setWin((p) => (p.vh === vh && p.start === 0 && p.end >= total ? p : { start: 0, end: Math.max(VIRT_MIN, total), vh }));
+        return;
+      }
+      // distance from scroller top to list top (accounts for sticky header above list)
+      const listOffset = list.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
+      const relTop = Math.max(0, s.scrollTop - listOffset);
+      const first = Math.max(0, Math.floor(relTop / ROW_H) - OVERSCAN);
+      const last = Math.min(total, Math.ceil((relTop + vh) / ROW_H) + OVERSCAN);
+      setWin((p) => {
+        if (p.vh === vh && Math.abs(p.start - first) < 8 && Math.abs(p.end - last) < 8 && first <= p.start + 8 && last >= p.end - 8) return p;
+        return { start: first, end: last, vh };
+      });
+    };
+    const soon = () => { if (!raf) raf = requestAnimationFrame(update); };
+    update();
+    s.addEventListener('scroll', soon, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon);
+    ro?.observe(s);
+    return () => { cancelAnimationFrame(raf); s.removeEventListener('scroll', soon); ro?.disconnect(); };
+  }, [rows.length > 0, visible]);
 
   // one lit pill slides to the active row; the list scrolls to keep it in view
   useLayoutEffect(() => {
@@ -324,22 +364,26 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     if (!list || !act) return;
     const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`), was = list.querySelector('.sb-row.ol[data-on]');
     if (was !== row) { was?.removeAttribute('data-on'); row?.setAttribute('data-on', ''); } // not rendered: see `list`
-    if (!row) { act.style.opacity = '0'; return; }
-    act.style.height = `${row.offsetHeight}px`;
-    act.style.transform = `translateY(${row.offsetTop}px)`;
+    if (litRow < 0) { act.style.opacity = '0'; return; }
+    const rowTop = row ? row.offsetTop : litRow * ROW_H;
+    const rowH = row ? row.offsetHeight : ROW_H;
+    act.style.height = `${rowH}px`;
+    act.style.transform = `translateY(${rowTop}px)`;
     act.style.opacity = '1';
     if (!visible || !follow || dragRef.current?.on) return;
     const s = scrollerOf(list);
     if (!s) return;
     // the header stays put over the top of the pane's scroll; a stacked file's own list starts under its header
     const head = s.classList.contains('ol-body') ? 0 : (list.closest('.ol-sec')?.querySelector('.ol-top') as HTMLElement | null)?.offsetHeight ?? 0;
+    const st = s.getBoundingClientRect();
+    const rtTop = row ? row.getBoundingClientRect().top : list.getBoundingClientRect().top + rowTop;
+    const rtBottom = rtTop + rowH;
     if (seenRelevel.current !== relevel) {
       seenRelevel.current = relevel;
-      s.scrollTop = Math.max(0, row.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop - head - 12); // clear of the "keep it in view" margin below
+      s.scrollTop = Math.max(0, rtTop - st.top + s.scrollTop - head - 12); // clear of the "keep it in view" margin below
       return;
     }
-    const rt = row.getBoundingClientRect(), st = s.getBoundingClientRect();
-    if (rt.top < st.top + head + 8 || rt.bottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rt.top - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (rtTop < st.top + head + 8 || rtBottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rtTop - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
   });
   // the pill only animates after the first placement
   useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true))); return () => cancelAnimationFrame(r); }, []);
@@ -430,16 +474,21 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       if (!v) return;
       const doc = v.state.doc, secs = topSections(doc, d.heads);
       // a gap before each shown row, and one after the last
-      const els = [...list.querySelectorAll<HTMLElement>('.sb-row[data-i]')];
       const lr = list.getBoundingClientRect();
       let best: { gap: number; top: number } | null = null;
       const consider = (gap: number, top: number) => {
         if (!canDrop(doc, secs, gap)) return;
         if (!best || Math.abs(top + lr.top - d.y) < Math.abs(best.top + lr.top - d.y)) best = { gap, top };
       };
-      for (const el of els) { const it = items[Number(el.dataset.i)]; if (it) consider(it.pos, el.offsetTop); }
-      const last = els[els.length - 1];
-      if (last) consider(doc.content.size, last.offsetTop + last.offsetHeight);
+      if (virt) {
+        for (let k = 0; k < rows.length; k++) consider(rows[k].item.pos, k * ROW_H);
+        if (rows.length) consider(doc.content.size, rows.length * ROW_H);
+      } else {
+        const els = [...list.querySelectorAll<HTMLElement>('.sb-row[data-i]')];
+        for (const el of els) { const it = items[Number(el.dataset.i)]; if (it) consider(it.pos, el.offsetTop); }
+        const last = els[els.length - 1];
+        if (last) consider(doc.content.size, last.offsetTop + last.offsetHeight);
+      }
       const b = best as { gap: number; top: number } | null;
       const noop = !b || (secs.length === 1 && (b.gap === secs[0].from || b.gap === secs[0].to));
       d.gap = noop ? null : b!.gap;
@@ -551,27 +600,34 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   // keyed by the heading itself (its path of names), not its position in the doc: every letter typed moves the position
   // of every heading after it, and new keys made Preact build those rows again (~570 rows and their icons a pause in
   // typing, and a 16 ms layout of the sidebar with them)
-  const list = useMemo(() => rows.map(({ item, i, open }) => (
-    <button key={item.key} data-i={i} className={`sb-row ol l${item.level}`} aria-expanded={item.hasKids ? open : undefined}
-      aria-selected={sel.size > 1 ? sel.has(i) : undefined} data-hit={hitSet.has(i) || undefined}
-      style={{ paddingLeft: 6 + (item.level - 1) * 14 }}
-      onMouseDown={(e) => on.current.click(e, item, i, open)}
-      onContextMenu={(e) => on.current.openMenu(e, i)}
-      onDoubleClick={(e) => item.hasKids && !(keep && hide) && !(e.target as HTMLElement).closest('[data-tw]') && on.current.toggle(item, open)}>
-      {item.hasKids ? <span className="ic tw" data-tw><SvgIcon name="chev" /></span> : <span className="ic sp" />}
-      {numbers[i] && <span className="num">{numbers[i]}</span>}
-      <span className={`nm${item.text ? '' : ' empty'}`}>{tidyHeading(item.text) || 'Untitled'}</span>
-      {item.cite && <span className="cite">{item.cite}</span>}
-      {item.level < 4 && item.cards > 0 && <span className="ct">{item.cards}</span>}
-    </button>
-  )), [rows, sel, hitSet, numbers, keep, hide]);
+  const sliceStart = virt ? Math.min(win.start, rows.length) : 0;
+  const sliceEnd = virt ? Math.min(win.end, rows.length) : rows.length;
+  const list = useMemo(() => {
+    const slice = sliceStart === 0 && sliceEnd === rows.length ? rows : rows.slice(sliceStart, sliceEnd);
+    return slice.map(({ item, i, open }) => (
+      <button key={item.key} data-i={i} className={`sb-row ol l${item.level}`} aria-expanded={item.hasKids ? open : undefined}
+        aria-selected={sel.size > 1 ? sel.has(i) : undefined} data-hit={hitSet.has(i) || undefined}
+        style={{ paddingLeft: 6 + (item.level - 1) * 14 }}
+        onMouseDown={(e) => on.current.click(e, item, i, open)}
+        onContextMenu={(e) => on.current.openMenu(e, i)}
+        onDoubleClick={(e) => item.hasKids && !(keep && hide) && !(e.target as HTMLElement).closest('[data-tw]') && on.current.toggle(item, open)}>
+        {item.hasKids ? <span className="ic tw" data-tw><SvgIcon name="chev" /></span> : <span className="ic sp" />}
+        {numbers[i] && <span className="num">{numbers[i]}</span>}
+        <span className={`nm${item.text ? '' : ' empty'}`}>{tidyHeading(item.text) || 'Untitled'}</span>
+        {item.cite && <span className="cite">{item.cite}</span>}
+        {item.level < 4 && item.cards > 0 && <span className="ct">{item.cards}</span>}
+      </button>
+    ));
+  }, [rows, sliceStart, sliceEnd, sel, hitSet, numbers, keep, hide]);
 
   if (!rows.length) return <div className="ol-none">{hits ? 'Nothing in this file matches.' : 'Pockets, hats, blocks and tags show up here.'}</div>;
   return (
     <div ref={listRef} className="sb-list" data-ready={ready || undefined}>
       <span ref={actRef} className="sb-act" />
       {drop && <span className="ol-drop" style={{ transform: `translateY(${drop.top - 1}px)` }} />}
+      {virt && sliceStart > 0 && <div style={{ height: sliceStart * ROW_H }} aria-hidden="true" />}
       {list}
+      {virt && sliceEnd < rows.length && <div style={{ height: (rows.length - sliceEnd) * ROW_H }} aria-hidden="true" />}
       {menuEl}
     </div>
   );

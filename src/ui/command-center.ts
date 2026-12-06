@@ -96,11 +96,19 @@ export function parseArgs(text: string): Arg[] {
   return out;
 }
 
-const BOUNDARY = /[\s\-_.·:/()[\]>,'’"“”]/;
+const isCcBoundary = (c: number) =>
+  c <= 32 || c === 45 || c === 95 || c === 46 || c === 183 || c === 58 || c === 47
+  || c === 40 || c === 41 || c === 91 || c === 93 || c === 62 || c === 44
+  || c === 39 || c === 8217 || c === 34 || c === 8220 || c === 8221;
 const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
 const starts = (text: string) => {
   const out: number[] = [];
-  for (let i = 0; i < text.length; i++) if (!BOUNDARY.test(text[i]) && (i === 0 || BOUNDARY.test(text[i - 1]))) out.push(i);
+  let prevB = true;
+  for (let i = 0; i < text.length; i++) {
+    const b = isCcBoundary(text.charCodeAt(i));
+    if (!b && prevB) out.push(i);
+    prevB = b;
+  }
   return out;
 };
 
@@ -109,20 +117,31 @@ export function wordScore(w: string, text: string): number {
   const i = text.indexOf(w);
   if (i === 0) return 100;
   if (i > 0) {
-    for (let at = i; at >= 0; at = text.indexOf(w, at + 1)) if (BOUNDARY.test(text[at - 1])) return 80;
+    for (let at = i; at >= 0; at = text.indexOf(w, at + 1)) if (isCcBoundary(text.charCodeAt(at - 1))) return 80;
     return 50;
   }
-  if (w.length < 2) return 0;
+  const wlen = w.length;
+  if (wlen < 2 || text.length < wlen) return 0;
+  // Quick subsequence filter before scanning boundaries
+  for (let wi = 0, p = 0; wi < wlen; wi++) {
+    p = text.indexOf(w[wi], p);
+    if (p < 0) return 0;
+    p++;
+  }
   // initials: "sh" is Standardize Highlighting, "cwp" Condense With Pilcrows
   const st = starts(text);
   let k = 0;
-  for (const s of st) if (k < w.length && text[s] === w[k]) k++;
-  if (k === w.length) return 45;
+  for (let si = 0; si < st.length; si++) if (k < wlen && text.charCodeAt(st[si]) === w.charCodeAt(k)) k++;
+  if (k === wlen) return 45;
   // letters in order inside one word ("hlt" in "highlight")
-  for (const s of st) {
-    let j = 0;
-    for (let p = s; p < text.length && !BOUNDARY.test(text[p]) && j < w.length; p++) if (text[p] === w[j]) j++;
-    if (j === w.length && w.length >= 3) return 30;
+  if (wlen >= 3) {
+    for (let si = 0; si < st.length; si++) {
+      let j = 0;
+      for (let p = st[si]; p < text.length && !isCcBoundary(text.charCodeAt(p)) && j < wlen; p++) {
+        if (text.charCodeAt(p) === w.charCodeAt(j)) j++;
+      }
+      if (j === wlen) return 30;
+    }
   }
   return 0;
 }
@@ -141,26 +160,35 @@ export function noteRecent(key: string) {
 // commands edge out settings, which edge out headings, when they match equally well
 const WEIGHT: Record<SourceId, number> = { arg: 40, cmd: 6, set: 3, file: 5, tpl: 6, qc: 4, doc: 0, help: 0, blk: 0 };
 
+const entryCache = new WeakMap<Entry, { label: string; extra: string }>();
+
 /** Rank `entries` against `text`: every word has to hit the label, or (weaker) the group or keywords. */
 export function rank(entries: Entry[], text: string, recent: string[] = [], limit = 80): Entry[] {
   const ws = words(text);
   if (!ws.length) return entries.filter((e) => !e.typedOnly).slice(0, limit);
+  const joined = ws.join(' ');
+  const recentIdx = recent.length ? new Map(recent.map((k, i) => [k, i])) : null;
   const scored: [Entry, number][] = [];
-  for (const e of entries) {
-    const label = e.label.toLowerCase(), extra = `${e.group} ${e.keywords ?? ''}`.toLowerCase();
+  for (let ei = 0; ei < entries.length; ei++) {
+    const e = entries[ei];
+    let c = entryCache.get(e);
+    if (!c) entryCache.set(e, (c = { label: e.label.toLowerCase(), extra: `${e.group} ${e.keywords ?? ''}`.toLowerCase() }));
+    const { label, extra } = c;
     let total = 0;
-    for (const w of ws) {
-      const s = Math.max(wordScore(w, label), wordScore(w, extra) * 0.6);
+    for (let wi = 0; wi < ws.length; wi++) {
+      const w = ws[wi];
+      const sl = wordScore(w, label);
+      const s = sl >= 60 ? sl : Math.max(sl, wordScore(w, extra) * 0.6);
       if (!s) { total = -1; break; }
       total += s;
     }
     if (total < 0) continue;
     total /= ws.length;
-    if (label === ws.join(' ')) total += 40;
+    if (label === joined) total += 40;
     total -= Math.min(15, label.length / 6); // short labels say less that the query didn't ask for
     total += WEIGHT[e.source];
-    const r = recent.indexOf(e.key);
-    if (r >= 0) total += Math.max(4, 20 - r);
+    const r = recentIdx?.get(e.key);
+    if (r !== undefined) total += Math.max(4, 20 - r);
     // "Theme: Light" wins when you typed "light", and stays under Cycle Theme when you only typed "theme"
     if (e.typedOnly) {
       const cut = label.indexOf(': '), name = label.slice(0, cut), choice = label.slice(cut + 2);
@@ -179,7 +207,7 @@ export function matchRanges(label: string, text: string): [number, number][] {
   const l = label.toLowerCase(), out: [number, number][] = [];
   for (const w of words(text)) {
     let i = -1;
-    for (let at = l.indexOf(w); at >= 0; at = l.indexOf(w, at + 1)) { if (at === 0 || BOUNDARY.test(l[at - 1])) { i = at; break; } if (i < 0) i = at; }
+    for (let at = l.indexOf(w); at >= 0; at = l.indexOf(w, at + 1)) { if (at === 0 || isCcBoundary(l.charCodeAt(at - 1))) { i = at; break; } if (i < 0) i = at; }
     if (i >= 0) out.push([i, i + w.length]);
   }
   out.sort((a, b) => a[0] - b[0]);

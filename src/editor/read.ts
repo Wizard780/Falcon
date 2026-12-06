@@ -5,6 +5,7 @@ import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAround } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
+import { startsOf } from './window';
 
 /**
  * Read mode: only what gets read aloud stays visible (headings, tags, analytics, cites, highlighted
@@ -77,6 +78,25 @@ function hideUnread(doc: PMNode): DecorationSet {
   return DecorationSet.create(doc, decos);
 }
 
+/** On-demand `:has()` rule for read mode only: keeping it out of static CSS avoids Blink's
+ *  AffectedBySubjectHas invalidation on every styled run during normal editing and scrolling. */
+const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
+let readStyleCount = 0;
+let readStyleEl: HTMLStyleElement | null = null;
+function setReadCss(on: boolean) {
+  if (typeof document === 'undefined') return;
+  readStyleCount = Math.max(0, readStyleCount + (on ? 1 : -1));
+  if (readStyleCount > 0 && !readStyleEl) {
+    readStyleEl = document.createElement('style');
+    readStyleEl.id = 'f-read-has-style';
+    readStyleEl.textContent = READ_HAS_CSS;
+    document.head.appendChild(readStyleEl);
+  } else if (readStyleCount === 0 && readStyleEl) {
+    readStyleEl.remove();
+    readStyleEl = null;
+  }
+}
+
 export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
   key: readKey,
   state: {
@@ -84,10 +104,23 @@ export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
     apply(tr, prev) {
       const meta = tr.getMeta(readKey) as boolean | undefined;
       const on = meta ?? prev.on;
-      if (!on) return { on, decos: DecorationSet.empty };
+      if (!on) return prev.on ? { on: false, decos: DecorationSet.empty } : prev;
       if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return { on, decos: hideUnread(tr.doc) };
       return prev;
     },
+  },
+  view(view) {
+    let wasOn = isReading(view.state);
+    if (wasOn) setReadCss(true);
+    return {
+      update(v) {
+        const nowOn = isReading(v.state);
+        if (nowOn !== wasOn) { wasOn = nowOn; setReadCss(nowOn); }
+      },
+      destroy() {
+        if (wasOn) { wasOn = false; setReadCss(false); }
+      },
+    };
   },
   props: {
     decorations: (state) => readKey.getState(state)?.decos,
@@ -133,9 +166,9 @@ export const toggleMarker: Command = (state, dispatch) => {
   const card = cardAround(doc, $c.pos);
   let from = $c.before(1), to = $c.after(1);
   if (card) {
-    let p = 0;
-    for (let i = 0; i < card.end; i++) { if (i === card.head) from = p; p += doc.child(i).nodeSize; }
-    to = p;
+    const s = startsOf(doc);
+    from = s[card.head];
+    to = card.end < doc.childCount ? s[card.end] : doc.content.size;
   }
   const markers: { from: number; to: number }[] = [];
   doc.nodesBetween(from, to, (n, pos) => {

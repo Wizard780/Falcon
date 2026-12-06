@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clock } from './home-fx';
 import { tidy, whenLabel, type Recent } from './recents';
 import { keyOf, keyText } from '../editor/keybinds';
@@ -11,7 +11,7 @@ import { P, pref } from '../editor/prefs';
 /** The start screen (and ⌘T): the files you opened recently, the first page of the one you point at beside them. */
 let launched = false; // the falcon's flight plays once per page load, not on every Home
 
-export function Home(props: {
+export const Home = memo(function Home(props: {
   open: boolean;
   recents: Recent[];
   onNew: () => void;
@@ -147,7 +147,7 @@ export function Home(props: {
       </div>
     </section>
   );
-}
+});
 
 // a small seeded random, so the blank page looks the same every time it's drawn
 const rnd = (s: string) => { let x = [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 2147483647, 7) || 7; return () => (x = (x * 16807) % 2147483647) / 2147483647; };

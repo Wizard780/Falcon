@@ -6,10 +6,11 @@ import {
   CellSelection, TableMap, addColumnAfter, columnResizingPluginKey, addColumnBefore, addRowAfter, addRowBefore, columnResizing, deleteColumn, deleteRow,
   deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, tableEditing, toggleHeaderRow,
 } from 'prosemirror-tables';
-import { ReplaceAroundStep } from 'prosemirror-transform';
+import { ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { isReading } from './read';
 import { colWidths, schema } from './schema';
+import { topSet } from './window';
 
 const T = schema.nodes;
 const PAGE_PX = 624; // 6.5in of text width
@@ -123,11 +124,11 @@ class TableBar {
     }
     document.body.append(this.dom);
     this.onScroll = this.onScroll.bind(this);
-    window.addEventListener('scroll', this.onScroll, true);
+    window.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
     window.addEventListener('resize', this.onScroll);
     this.update();
   }
-  private onScroll() { if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.place(); }); }
+  private onScroll() { if (!this.dom.hidden && !this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.place(); }); }
   private tableDom(): HTMLElement | null {
     const t = isInTable(this.view.state) ? findTable(this.view.state.selection.$from) : null;
     if (!t) return null;
@@ -150,7 +151,11 @@ class TableBar {
   }
   update() {
     const { state } = this.view;
-    if (isInTable(state)) for (const b of this.buttons) b.el.disabled = !b.run(state, undefined, this.view);
+    if (!isInTable(state)) {
+      if (!this.dom.hidden) this.dom.hidden = true;
+      return;
+    }
+    for (const b of this.buttons) b.el.disabled = !b.run(state, undefined, this.view);
     this.place();
   }
   destroy() {
@@ -234,20 +239,65 @@ const keepTableWidth = new Plugin({
       cols[col + 1].style.width = `${total - left}px`;
       (dom as HTMLElement).style.width = `${w.reduce<number>((a, x) => a + (x ?? 32), 0)}px`;
     };
-    const onMove = () => { if (!frame) frame = requestAnimationFrame(preview); };
+    const onMove = () => {
+      if (!columnResizingPluginKey.getState(view.state)?.dragging) return;
+      if (!frame) frame = requestAnimationFrame(preview);
+    };
     window.addEventListener('mousemove', onMove);
     return { destroy: () => { window.removeEventListener('mousemove', onMove); if (frame) cancelAnimationFrame(frame); } };
   },
 });
 
+/** Whether a transaction inserted, replaced, or changed attributes on any table node. */
+function touchesTable(tr: Transaction, oldDoc: PMNode): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+      let has = false;
+      step.slice.content.forEach((n) => { if (n.type === T.table) has = true; });
+      if (has) return true;
+      if (step.from < step.to) {
+        const d = tr.docs[i];
+        d.nodesBetween(step.from, step.to, (n) => { if (n.type === T.table) has = true; return !has; });
+        if (has) return true;
+      }
+    } else {
+      // AttrStep / SetDocAttrStep etc.: check if a table exists in the doc
+      let has = false;
+      oldDoc.forEach((n) => { if (n.type === T.table) has = true; });
+      if (has) return true;
+    }
+  }
+  return false;
+}
+
+function buildBorderless(doc: PMNode): { decos: DecorationSet; hasTables: boolean } {
+  const decos: Decoration[] = [];
+  let hasTables = false;
+  doc.forEach((n, pos) => {
+    if (n.type === T.table) {
+      hasTables = true;
+      if (!n.attrs.borders) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-noborder' }));
+    }
+  });
+  return { decos: topSet(decos), hasTables };
+}
+
 /** A table Word draws without lines gets faint guide lines here (the class goes on the table's wrapper). */
-const borderless = new Plugin({
-  props: {
-    decorations(state) {
-      const decos: Decoration[] = [];
-      state.doc.forEach((n, pos) => { if (n.type === T.table && !n.attrs.borders) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-noborder' })); });
-      return decos.length ? DecorationSet.create(state.doc, decos) : null;
+const borderlessKey = new PluginKey<{ decos: DecorationSet; hasTables: boolean }>('borderless');
+const borderless = new Plugin<{ decos: DecorationSet; hasTables: boolean }>({
+  key: borderlessKey,
+  state: {
+    init: (_c, state) => buildBorderless(state.doc),
+    apply(tr, prev, oldState) {
+      if (!tr.docChanged) return prev;
+      if (!prev.hasTables && !touchesTable(tr, oldState.doc)) return prev;
+      if (prev.decos === DecorationSet.empty && !touchesTable(tr, oldState.doc)) return prev;
+      return buildBorderless(tr.doc);
     },
+  },
+  props: {
+    decorations: (state) => borderlessKey.getState(state)?.decos ?? DecorationSet.empty,
   },
 });
 
@@ -258,14 +308,48 @@ const borderless = new Plugin({
 const lineAfterTable = new Plugin({
   appendTransaction(trs, _old, state) {
     if (!trs.some((t) => t.docChanged)) return null;
+    const doc = state.doc;
+    const nKids = doc.childCount;
+    if (!nKids) return null;
+    // Fast path: if no step touched a table and lastChild isn't a table and childCount didn't shrink, skip full walk
     const at: number[] = [];
-    state.doc.forEach((n, pos, i) => {
-      const next = i + 1 < state.doc.childCount ? state.doc.child(i + 1) : null;
-      if (n.type === T.table && (!next || next.type === T.table)) at.push(pos + n.nodeSize);
-    });
+    const checked = new Set<number>();
+    const check = (idx: number, pos: number) => {
+      if (idx < 0 || idx >= nKids || checked.has(idx)) return;
+      checked.add(idx);
+      const n = doc.child(idx);
+      if (n.type !== T.table) return;
+      const next = idx + 1 < nKids ? doc.child(idx + 1) : null;
+      if (!next || next.type === T.table) at.push(pos + n.nodeSize);
+    };
+    // Check last child in O(1)
+    const last = doc.lastChild!;
+    if (last.type === T.table) check(nKids - 1, doc.content.size - last.nodeSize);
+    // Check top-level children around every changed range across the transactions
+    for (const tr of trs) {
+      if (!tr.docChanged) continue;
+      // Only inspect top-level boundaries around mapped edits
+      let lo = Infinity, hi = -Infinity;
+      tr.mapping.maps.forEach((m, i) => m.forEach((_a, _b, start, end) => {
+        const rest = tr.mapping.slice(i + 1);
+        lo = Math.min(lo, rest.map(start, -1));
+        hi = Math.max(hi, rest.map(end, 1));
+      }));
+      if (lo > hi) continue;
+      const $lo = doc.resolve(Math.max(0, Math.min(lo, doc.content.size)));
+      const $hi = doc.resolve(Math.max(0, Math.min(hi, doc.content.size)));
+      const i0 = Math.max(0, $lo.index(0) - 1);
+      const i1 = Math.min(nKids - 1, $hi.index(0) + 1);
+      let pos = $lo.posAtIndex(i0, 0);
+      for (let i = i0; i <= i1; i++) {
+        check(i, pos);
+        pos += doc.child(i).nodeSize;
+      }
+    }
     if (!at.length) return null;
+    at.sort((a, b) => b - a);
     const tr = state.tr;
-    for (const pos of at.reverse()) tr.insert(pos, T.paragraph.create());
+    for (const pos of at) tr.insert(pos, T.paragraph.create());
     return tr;
   },
 });

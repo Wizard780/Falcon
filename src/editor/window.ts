@@ -85,7 +85,7 @@ function remember(view: EditorView, from: number, to: number, keep: { from: numb
 
 /** Top-level children's start positions, per doc: a paragraph view has to know it isn't in a table cell. */
 const starts = new WeakMap<PMNode, Uint32Array>();
-function startsOf(doc: PMNode): Uint32Array {
+export function startsOf(doc: PMNode): Uint32Array {
   let s = starts.get(doc);
   if (!s) {
     s = new Uint32Array(doc.childCount);
@@ -140,10 +140,12 @@ export const topSet = (decos: Decoration[]): DecorationSet =>
 function decorate(doc: PMNode, from: number, to: number): DecorationSet {
   const decos: Decoration[] = [];
   const end = Math.min(to, doc.childCount);
-  let pos = 0;
-  for (let i = 0; i < end; i++) {
+  if (from >= end) return DecorationSet.empty;
+  const s = startsOf(doc);
+  let pos = s[from];
+  for (let i = from; i < end; i++) {
     const n = doc.child(i);
-    if (i >= from) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
+    decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
     pos += n.nodeSize;
   }
   return topSet(decos);
@@ -280,7 +282,9 @@ export const windowPlugin = new Plugin<Win>({
     ro?.observe(view.dom);
     soon();
     return {
-      update(v, prev) { if (v.state.doc !== prev.doc) soon(); },
+      // ResizeObserver already triggers `soon()` when typing wraps lines and changes page height;
+      // only force a re-measure here when the block count changed (Enter/Backspace/paste/doc swap) or without ResizeObserver
+      update(v, prev) { if (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount)) soon(); },
       destroy() { cancelAnimationFrame(raf); ro?.disconnect(); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true }); },
     };
   },
