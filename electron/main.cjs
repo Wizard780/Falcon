@@ -7,7 +7,8 @@ const path = require('node:path');
 const { createIndex } = require('./indexer.cjs');
 const updater = require('./updater.cjs');
 const speechdrop = require('./speechdrop.cjs');
-const telemetry = require('./telemetry.cjs');
+let telemetryMod = null;
+const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
 const { createEditorBridge, bridgeDir } = require('./editor-bridge.cjs');
 const { createSecrets, askSecret, promptSecret } = require('./secrets.cjs');
 
@@ -64,7 +65,7 @@ function tellWindows() {
 }
 
 function createWindow(start = null) {
-  const theme = lastTheme();
+  const theme = lastThemeJson ? lastTheme() : seedLastTheme();
   nativeTheme.themeSource = themeSource(theme.dark, theme.system);
   // a new window starts down and right of the newest one, so it doesn't land exactly on top of it
   const from = [...windows.values()].at(-1)?.win.getBounds();
@@ -194,6 +195,7 @@ function loadRecent() {
 let recentWrite = Promise.resolve(); // writes in order, so the file ends with the latest list
 async function rememberPath(p) {
   await loadRecent();
+  if (recentPaths[0] === p) return;
   recentPaths = [p, ...recentPaths.filter((x) => x !== p)].slice(0, MAX_RECENT);
   recentWrite = recentWrite.then(() => fs.writeFile(recentFile(), JSON.stringify(recentPaths))).catch(() => { /* recents are a convenience */ });
   await recentWrite;
@@ -288,6 +290,12 @@ ipcMain.on('falcon:force-close', (e, quit) => {
 });
 
 let lastThemeJson = '';
+// Seed lastThemeJson from disk once on startup so the renderer's initial theme sync doesn't trigger a redundant write
+function seedLastTheme() {
+  const t = lastTheme();
+  lastThemeJson = JSON.stringify({ bg: t.bg, dark: t.dark === true, system: t.system === true });
+  return t;
+}
 // a card or an invite came in: every window hears it, so one cue per arrival, and none while a Falcon window is in front
 let attentionAt = 0;
 ipcMain.on('falcon:attention', (e) => {
@@ -347,7 +355,7 @@ ipcMain.handle('falcon:save-copy-beside', (_e, opts) => {
     let p = path.join(path.dirname(abs), `${stem}.docx`);
     for (let n = 2; await fs.stat(p).then(() => true, () => false); n++) p = path.join(path.dirname(abs), `${stem} ${n}.docx`);
     const tmp = `${p}.falcon-tmp`;
-    try { await fs.writeFile(tmp, Buffer.from(opts.data)); await fs.rename(tmp, p); } catch (err) { await fs.rm(tmp, { force: true }); throw err; }
+    try { await fs.writeFile(tmp, opts.data); await fs.rename(tmp, p); } catch (err) { await fs.rm(tmp, { force: true }); throw err; }
     await rememberPath(p);
     return { path: p, name: path.basename(p) };
   });
@@ -430,7 +438,7 @@ async function saveFile(e, opts) {
   // write to a temp file first so a crash mid-save never truncates the real file
   const tmp = `${p}.falcon-tmp`;
   try {
-    await fs.writeFile(tmp, Buffer.from(opts.data));
+    await fs.writeFile(tmp, opts.data);
     await fs.rename(tmp, p);
   } catch (err) {
     await fs.rm(tmp, { force: true });
@@ -768,7 +776,9 @@ function startEditorBridge() {
 app.on('will-quit', () => editorBridge?.stop());
 
 ipcMain.on('falcon:track', (_e, event, props) => {
-  if (telemetry.enabled({ dev: DEV, headless: HEADLESS })) telemetry.track(event, props);
+  if (!app.isPackaged || DEV || HEADLESS) return;
+  const t = getTelemetry();
+  if (t.enabled({ dev: DEV, headless: HEADLESS })) t.track(event, props);
 });
 
 if (primary) app.whenReady().then(() => {

@@ -15,12 +15,17 @@ export function Tips() {
   const [tip, setTip] = useState<Tip | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let el: HTMLElement | null = null, timer = 0, hiddenAt = 0;
+    let el: HTMLElement | null = null, timer = 0, alive = 0, hiddenAt = 0;
     const hide = () => {
       clearTimeout(timer);
+      clearInterval(alive);
+      alive = 0;
       if (el) hiddenAt = performance.now();
       el = null;
       setTip(null);
+    };
+    const watchAlive = () => {
+      if (!alive) alive = window.setInterval(() => { if (el && !el.isConnected) hide(); }, 250);
     };
     // the title moves to data-tip, so the slow native tooltip never shows; the label and
     // description stay readable to screen readers
@@ -39,11 +44,12 @@ export function Tips() {
       if (!t || t.closest('.ProseMirror')) return;
       if (t.title) harvest(t);
       el = t;
+      watchAlive();
       // moving straight from one button to the next shows the next one at once
       if (performance.now() - hiddenAt < WARM) show(t); else timer = window.setTimeout(() => show(t), DELAY);
     };
     // React writes a title back when it changes (Bigger's "now 12 pt"): take it again and refresh a
-    // showing tip; and a button that goes away takes its tip with it
+    // showing tip. Avoid childList so ProseMirror's DOM edits never generate MutationRecords.
     const mo = new MutationObserver((ms) => {
       for (const m of ms) if (m.type === 'attributes' && (m.target as HTMLElement).title) {
         const t = m.target as HTMLElement;
@@ -52,9 +58,9 @@ export function Tips() {
       }
       if (el && !el.isConnected) hide();
     });
-    mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['title'] });
+    mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['title'] });
     const leave = (e: PointerEvent) => { if (!e.relatedTarget) hide(); };
-    const down = () => { clearTimeout(timer); el = null; hiddenAt = 0; setTip(null); };
+    const down = () => { clearTimeout(timer); clearInterval(alive); alive = 0; el = null; hiddenAt = 0; setTip(null); };
     document.addEventListener('pointerover', over);
     document.addEventListener('pointerout', leave);
     document.addEventListener('pointerdown', down, true);
@@ -63,6 +69,7 @@ export function Tips() {
     addEventListener('scroll', hide, true);
     return () => {
       clearTimeout(timer);
+      clearInterval(alive);
       mo.disconnect();
       document.removeEventListener('pointerover', over);
       document.removeEventListener('pointerout', leave);

@@ -38,11 +38,29 @@ function migrateLineHeight() {
   if (localStorage.getItem(P.lineHeight.key) === '1.2') safeSet(P.lineHeight.key, '1.3');
   safeSet('falcon.lineHeightMoved', 'on');
 }
+/** Optional UI fonts loaded on demand so unused font faces stay out of the startup CSS. */
+const UI_FONT_LOADERS: Record<string, () => Promise<unknown>> = {
+  inter: () => import('./fonts/inter.css'),
+  figtree: () => import('./fonts/figtree.css'),
+  halden: () => import('./fonts/halden.css'),
+  switzer: () => import('./fonts/switzer.css'),
+};
+const loadedUiFonts = new Set<string>();
+export function ensureUiFont(id: string) {
+  const load = UI_FONT_LOADERS[id];
+  if (load && !loadedUiFonts.has(id)) { loadedUiFonts.add(id); void load(); }
+}
+export function preloadAllUiFonts() {
+  for (const id of Object.keys(UI_FONT_LOADERS)) ensureUiFont(id);
+}
+
 function applyDisplay() {
   const root = document.documentElement;
   const v = (k: string, val: string) => (val ? root.style.setProperty(k, val) : root.style.removeProperty(k));
   v('--doc-font', FONTS.find(([id]) => id === pref(P.font))?.[2] ?? '');
-  const ui = UI_FONTS.find(([id]) => id === pref(P.uiFont))?.[2];
+  const uiId = pref(P.uiFont);
+  ensureUiFont(uiId);
+  const ui = UI_FONTS.find(([id]) => id === uiId)?.[2];
   v('--ui-font', ui ? `${ui}, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif` : '');
   v('--doc-lh', pref(P.lineHeight));
   for (const [id, , p] of SIZE_PREFS) v(`--sz-${id}`, `${pref(p)}pt`);

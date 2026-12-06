@@ -10,24 +10,41 @@ import { footnoteText, noteNodes, schema, type FootnoteContent } from './schema'
 const FN = schema.nodes.footnote;
 type Note = { pos: number; node: PMNode };
 
+/** Docs known to hold zero footnotes (set by .docx import so open skips a full 100k-node descendant scan). */
+const noFootnotes = new WeakSet<PMNode>();
+export function markNoFootnotes(doc: PMNode) { noFootnotes.add(doc); }
+export function hasNoFootnotes(doc: PMNode) { return noFootnotes.has(doc); }
+
 /** Footnotes in document order. */
 function notesOf(doc: PMNode): Note[] {
+  if (noFootnotes.has(doc)) return [];
   const out: Note[] = [];
   doc.descendants((node, pos) => {
     if (node.type === FN) out.push({ pos, node });
     return node.isBlock; // inline content can't hold blocks: stop at text level
   });
+  if (!out.length) noFootnotes.add(doc);
   return out;
 }
 
 /** Whether a transaction added, removed or changed a footnote: only then are the numbers and the list redone. */
-const touchesFootnote = (tr: Transaction) => tr.steps.some((step, i) => {
+const touchesFootnote = (tr: Transaction, prevEmpty: boolean) => tr.steps.some((step, i) => {
   const doc = tr.docs[i];
   let found = false;
   const hit = (n: PMNode) => { if (n.type === FN) found = true; return !found; };
-  if (step instanceof AttrStep) return doc.nodeAt(step.pos)?.type === FN;
+  if (step instanceof AttrStep) return !prevEmpty && doc.nodeAt(step.pos)?.type === FN;
+  const slice = (step as { slice?: { content: { childCount: number; firstChild: PMNode | null; descendants(f: (n: PMNode) => boolean): void } } }).slice;
+  if (slice && slice.content.childCount) {
+    // Fast path for plain text typing: single text child cannot contain a footnote
+    if (slice.content.childCount === 1 && slice.content.firstChild?.isText) {
+      if (prevEmpty) return false;
+    } else {
+      slice.content.descendants(hit);
+      if (found) return true;
+    }
+  }
+  if (prevEmpty) return false;
   step.getMap().forEach((from, to) => { if (!found && to > from) doc.nodesBetween(from, to, hit); });
-  (step as { slice?: { content: { descendants(f: (n: PMNode) => boolean): void } } }).slice?.content.descendants(hit);
   return found;
 });
 
@@ -100,7 +117,7 @@ class NoteEditor {
     this.dom.hidden = true;
     document.body.append(this.dom);
     this.onScroll = this.onScroll.bind(this);
-    window.addEventListener('scroll', this.onScroll, true);
+    window.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
     this.update();
   }
   private onScroll() { if (!this.dom.hidden) this.place(); }
@@ -196,7 +213,15 @@ export const footnotePlugin = new Plugin<FnState>({
   state: {
     init: (_c, state) => ({ decos: decorate(state.doc), open: false }),
     apply(tr, prev, _old, state) {
-      const decos = !tr.docChanged ? prev.decos : touchesFootnote(tr) ? decorate(tr.doc) : prev.decos.map(tr.mapping, tr.doc);
+      let decos = prev.decos;
+      if (tr.docChanged) {
+        const empty = prev.decos === DecorationSet.empty;
+        if (touchesFootnote(tr, empty)) decos = decorate(tr.doc);
+        else {
+          if (empty) noFootnotes.add(tr.doc);
+          else decos = prev.decos.map(tr.mapping, tr.doc);
+        }
+      }
       const sel = state.selection;
       const onNote = sel instanceof NodeSelection && sel.node.type === FN;
       // a click selects with ProseMirror's 'pointer' meta; edits from the editor keep it open

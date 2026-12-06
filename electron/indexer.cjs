@@ -8,28 +8,55 @@ const MAX_FILES = 20000; // per folder: a whole home folder stays bounded
 const STALE_MS = 15000; // a list older than this is scanned again (in the background) when asked for
 const SKIP_DIRS = new Set(['node_modules', 'Library', 'AppData', '$RECYCLE.BIN', 'System Volume Information']);
 
+const WALK_CONCURRENCY = 16;
+const STAT_CONCURRENCY = 32;
+
 /** Every .docx under `root`, skipping hidden folders, Word's ~$ lock files and app folders. */
 async function scan(root) {
   const files = [];
-  async function walk(dir, depth) {
-    if (depth > MAX_DEPTH || files.length >= MAX_FILES) return;
-    let entries;
-    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; } // no access: skip it
-    const subdirs = [];
-    for (const e of entries) {
-      if (e.name.startsWith('.')) continue;
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) subdirs.push(p); }
-      else if (e.isFile() && e.name.toLowerCase().endsWith('.docx') && !e.name.startsWith('~$')) {
-        if (files.length >= MAX_FILES) return;
-        files.push(p);
+  const queue = [[root, 0]];
+  let head = 0;
+  let active = 0;
+
+  await new Promise((resolve) => {
+    const pump = () => {
+      while (active < WALK_CONCURRENCY && head < queue.length && files.length < MAX_FILES) {
+        const [dir, depth] = queue[head++];
+        active++;
+        fs.readdir(dir, { withFileTypes: true }).then((entries) => {
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            const name = e.name;
+            if (name.charCodeAt(0) === 46) continue; // '.'
+            if (e.isDirectory()) {
+              if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
+            } else if (e.isFile() && name.length > 5 && name.slice(-5).toLowerCase() === '.docx' && !(name.charCodeAt(0) === 126 && name.charCodeAt(1) === 36)) {
+              if (files.length < MAX_FILES) files.push(path.join(dir, name));
+            }
+          }
+        }, () => { /* no access: skip it */ }).finally(() => {
+          active--;
+          if (active === 0 && (head >= queue.length || files.length >= MAX_FILES)) resolve();
+          else pump();
+        });
       }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
+
+  // Bounded parallel stat for modified times (avoids opening 20k concurrent stat requests)
+  const out = new Array(files.length);
+  let idx = 0;
+  const statWorker = async () => {
+    while (idx < files.length) {
+      const i = idx++;
+      const p = files[i];
+      out[i] = { path: p, mtime: await fs.stat(p).then((s) => s.mtimeMs, () => 0) };
     }
-    for (const d of subdirs) await walk(d, depth + 1);
-  }
-  await walk(root, 0);
-  // modified times, for ranking newer files first among equal matches
-  return Promise.all(files.map(async (p) => ({ path: p, mtime: await fs.stat(p).then((s) => s.mtimeMs, () => 0) })));
+  };
+  await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, files.length) }, statWorker));
+  return out;
 }
 
 /** True when `p` is `root` itself or inside it (path.relative, so /a/Docs2 is not inside /a/Docs). */

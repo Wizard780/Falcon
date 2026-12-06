@@ -82,32 +82,68 @@ export function collectHits(
 }
 
 const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
-const BOUNDARY = /[\s\-_.·()[\]]/;
+const isBoundary = (c: number) => c <= 32 || c === 45 || c === 95 || c === 46 || c === 183 || c === 40 || c === 41 || c === 91 || c === 93;
 
-/** How well one query word matches `text` (lowercase): 0 = not at all. */
-function wordScore(w: string, text: string): number {
+type Indexed = { lower: string; wordOf: Uint16Array | null; isStart: Uint8Array | null };
+const hitCache = new WeakMap<FileHit, { name: Indexed; folder: Indexed }>();
+
+function prep(s: string): Indexed {
+  return { lower: s.toLowerCase(), wordOf: null, isStart: null };
+}
+function ensureBounds(ix: Indexed) {
+  if (ix.wordOf) return;
+  const text = ix.lower, len = text.length;
+  const wordOf = new Uint16Array(len);
+  const isStart = new Uint8Array(len);
+  let prevB = true, n = 0;
+  for (let k = 0; k < len; k++) {
+    const b = isBoundary(text.charCodeAt(k));
+    if (!b && prevB) {
+      if (k > 0) n++;
+      isStart[k] = 1;
+    }
+    wordOf[k] = n;
+    prevB = b;
+  }
+  ix.wordOf = wordOf;
+  ix.isStart = isStart;
+}
+
+/** How well one query word matches `ix` (lowercase): 0 = not at all. */
+function wordScore(w: string, ix: Indexed): number {
+  const text = ix.lower;
   const i = text.indexOf(w);
   if (i === 0) return 100;
   if (i > 0) {
     // the start of a word ("2ac" in "Aff---2AC"), or a run inside one
     let at = i;
-    while (at >= 0 && !(at === 0 || BOUNDARY.test(text[at - 1]))) at = text.indexOf(w, at + 1);
+    while (at >= 0 && !(at === 0 || isBoundary(text.charCodeAt(at - 1)))) at = text.indexOf(w, at + 1);
     return at >= 0 ? 80 : 55;
   }
   // abbreviations: each letter comes later in the same word ("cp" for "Counterplan") or starts a new
   // word ("cpda" for "China CP DA"), so letters scattered across words ("cap" in "China CP DA") don't count
-  if (w.length < 2) return 0;
-  const wordOf: number[] = [];
-  for (let k = 0, n = 0; k < text.length; k++) { if (k > 0 && BOUNDARY.test(text[k - 1]) && !BOUNDARY.test(text[k])) n++; wordOf.push(n); }
-  const start = (k: number) => !BOUNDARY.test(text[k]) && (k === 0 || BOUNDARY.test(text[k - 1]));
-  const failed = new Set<number>(); // (word letter, text position) pairs already tried: keeps it polynomial
+  const wlen = w.length;
+  if (wlen < 2 || text.length < wlen) return 0;
+  // Quick character-presence filter before allocating/walking boundary arrays
+  for (let wi = 0, p = 0; wi < wlen; wi++) {
+    p = text.indexOf(w[wi], p);
+    if (p < 0) return 0;
+    p++;
+  }
+  ensureBounds(ix);
+  const wordOf = ix.wordOf!, isStart = ix.isStart!, tlen = text.length;
+  const stride = tlen + 1;
+  const failed = new Uint8Array(wlen * stride);
   const from = (wi: number, prev: number): boolean => {
-    if (wi === w.length) return true;
-    if (failed.has(wi * 10000 + prev + 1)) return false;
-    for (let k = prev + 1; k < text.length; k++) {
-      if (text[k] === w[wi] && ((wi > 0 && wordOf[k] === wordOf[prev]) || start(k)) && from(wi + 1, k)) return true;
+    if (wi === wlen) return true;
+    const key = wi * stride + prev + 1;
+    if (failed[key]) return false;
+    const ch = w.charCodeAt(wi);
+    const prevWord = prev >= 0 ? wordOf[prev] : -1;
+    for (let k = prev + 1; k < tlen; k++) {
+      if (text.charCodeAt(k) === ch && ((wi > 0 && wordOf[k] === prevWord) || isStart[k]) && from(wi + 1, k)) return true;
     }
-    failed.add(wi * 10000 + prev + 1);
+    failed[key] = 1;
     return false;
   };
   return from(0, -1) ? 35 : 0;
@@ -117,19 +153,25 @@ function wordScore(w: string, text: string): number {
 export function rankHits(hits: FileHit[], query: string, limit = 50): FileHit[] {
   const ws = words(query);
   if (!ws.length) return hits.slice(0, limit);
+  const joined = ws.join(' ');
   const scored: [FileHit, number][] = [];
-  for (const h of hits) {
-    const name = h.name.toLowerCase(), folder = h.folder.toLowerCase();
+  for (let hi = 0; hi < hits.length; hi++) {
+    const h = hits[hi];
+    let c = hitCache.get(h);
+    if (!c) hitCache.set(h, (c = { name: prep(h.name), folder: prep(h.folder) }));
+    const name = c.name, folder = c.folder;
     let total = 0;
-    for (const w of ws) {
-      const s = Math.max(wordScore(w, name), wordScore(w, folder) * 0.4);
+    for (let wi = 0; wi < ws.length; wi++) {
+      const w = ws[wi];
+      const sn = wordScore(w, name);
+      const s = sn >= 40 ? sn : Math.max(sn, wordScore(w, folder) * 0.4);
       if (!s) { total = -1; break; }
       total += s;
     }
     if (total < 0) continue;
     // a whole-name match wins; then shorter names (less left unmatched); open docs edge out the rest
-    if (name === ws.join(' ')) total += 50;
-    total -= Math.min(20, name.length / 4);
+    if (name.lower === joined) total += 50;
+    total -= Math.min(20, name.lower.length / 4);
     if (h.kind === 'open') total += 8;
     if (h.starred || h.pinned) total += 120; // starred and pinned files go to the very top of what matches
     scored.push([h, total]);

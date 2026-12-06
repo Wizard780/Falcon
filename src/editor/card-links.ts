@@ -4,6 +4,7 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { levelOf, schema } from './schema';
 import { P, pref } from './prefs';
 import { scrollToTop } from './nav/sections';
+import { topSet } from './window';
 import './card-links.css';
 
 /**
@@ -43,13 +44,33 @@ function citeRun(n: PMNode): string {
 const hasCite = (n: PMNode) => { let y = false; n.forEach((t) => { if (cite.isInSet(t.marks)) y = true; }); return y; };
 
 const built = new WeakMap<PMNode, Index>();
-const cites = new WeakMap<PMNode, { name: string; year: string } | null>(); // an unchanged paragraph keeps its node across edits
-function citeOf(n: PMNode) {
+type CachedCite = { name: string; year: string; key: string; label: string };
+const cites = new WeakMap<PMNode, CachedCite | null>(); // an unchanged paragraph keeps its node across edits
+function citeOf(n: PMNode): CachedCite | null {
   let c = cites.get(n);
-  if (c === undefined) { c = parseCite(citeRun(n)); cites.set(n, c); }
+  if (c === undefined) {
+    const parsed = parseCite(citeRun(n));
+    c = parsed ? { name: parsed.name, year: parsed.year, key: keyOf(parsed.name, parsed.year), label: `${parsed.name} ${parsed.year}` } : null;
+    cites.set(n, c);
+  }
   return c;
 }
-let lastAlt = '', lastRe: RegExp | null = null; // typing rarely changes the names: keep the compiled pattern
+const escapedName = new Map<string, string>();
+const escapeName = (s: string) => {
+  let e = escapedName.get(s);
+  if (e === undefined) {
+    e = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+').replace(/['’]/g, "['’]");
+    escapedName.set(s, e);
+  }
+  return e;
+};
+let lastNames = new Set<string>();
+let lastRe: RegExp | null = null; // typing rarely changes the names: keep the compiled pattern
+function sameNames(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
 /** Every card's cite name → the cards with it, in file order. A card's cite line is the first non-empty,
  *  non-undertag paragraph after its tag (after an analytic only when it has cite-marked text). */
 export function cardIndex(doc: PMNode): Index {
@@ -57,29 +78,52 @@ export function cardIndex(doc: PMNode): Index {
   if (known) return known;
   const cards = new Map<string, CardRef[]>();
   const names = new Set<string>();
-  let head: { node: PMNode; pos: number; done: boolean } | null = null;
+  const docEnd = doc.content.size;
+  const nKids = doc.childCount;
+  let headPos = -1;
+  let headIsTag = false;
+  let headDone = true;
   let last: CardRef | null = null;
-  doc.forEach((n, pos) => {
-    const level = levelOf(n);
-    if (level) {
+  for (let i = 0, pos = 0; i < nKids; i++) {
+    const n = doc.child(i);
+    const sz = n.nodeSize;
+    const style = n.attrs.style as string | undefined;
+    if (style && style !== 'normal' && style !== 'undertag') {
       if (last) last.end = pos;
       last = null;
-      head = level === 4 ? { node: n, pos, done: false } : null;
-      return;
+      if (style === 'tag' || style === 'analytic') {
+        headPos = pos;
+        headIsTag = style === 'tag';
+        headDone = false;
+      } else {
+        headPos = -1;
+        headDone = true;
+      }
+      pos += sz;
+      continue;
     }
-    if (!head || head.done || !n.isTextblock || n.attrs.style === 'undertag' || n.content.size === 0) return;
-    head.done = true;
-    if (head.node.attrs.style !== 'tag' && !hasCite(n)) return;
-    const c = citeOf(n);
-    if (!c) return;
-    const k = keyOf(c.name, c.year);
-    last = { pos: head.pos, end: doc.content.size, name: `${c.name} ${c.year}` };
-    cards.set(k, [...(cards.get(k) ?? []), last]);
-    names.add(c.name);
-  });
-  const alt = [...names].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+').replace(/['’]/g, "['’]")).join('|');
-  // the year can't run on into a bigger number ("Smith 24,000", "23.5") or a percentage ("prices rose 23%")
-  if (alt !== lastAlt) { lastAlt = alt; lastRe = alt ? new RegExp(`(?<![\\p{L}\\p{N}])(${alt})[\\s,]+['’]?(\\d{4}|\\d{2})(?![\\p{L}\\p{N}%]|[.,]\\d)`, 'giu') : null; }
+    if (!headDone && style !== 'undertag' && n.content.size > 0 && n.isTextblock) {
+      headDone = true;
+      if (headIsTag || hasCite(n)) {
+        const c = citeOf(n);
+        if (c) {
+          last = { pos: headPos, end: docEnd, name: c.label };
+          const list = cards.get(c.key);
+          if (list) list.push(last);
+          else cards.set(c.key, [last]);
+          names.add(c.name);
+        }
+      }
+    }
+    pos += sz;
+  }
+  // Only rebuild the alternation RegExp when the set of cite names actually changed
+  if (!sameNames(names, lastNames)) {
+    lastNames = names;
+    const alt = names.size ? [...names].sort((a, b) => b.length - a.length).map(escapeName).join('|') : '';
+    // the year can't run on into a bigger number ("Smith 24,000", "23.5") or a percentage ("prices rose 23%")
+    lastRe = alt ? new RegExp(`(?<![\\p{L}\\p{N}])(${alt})[\\s,]+['’]?(\\d{4}|\\d{2})(?![\\p{L}\\p{N}%]|[.,]\\d)`, 'giu') : null;
+  }
   const idx: Index = { cards, re: lastRe };
   built.set(doc, idx);
   return idx;
@@ -189,9 +233,12 @@ function hit(view: EditorView, x: number, y: number): { ref: Ref; range: Range }
 const serializer = DOMSerializer.fromSchema(schema);
 /** The nearest pocket, hat or block above `pos`: where the card sits, for the preview's corner. */
 function section(doc: PMNode, pos: number): string {
-  let s = '';
-  doc.forEach((n, p) => { if (p < pos && levelOf(n) && levelOf(n) < 4) s = n.textContent.trim(); });
-  return s;
+  const idx = Math.min(doc.resolve(Math.min(pos, doc.content.size)).index(0), doc.childCount - 1);
+  for (let i = idx - 1; i >= 0; i--) {
+    const n = doc.child(i), lv = levelOf(n);
+    if (lv && lv < 4) return n.textContent.trim();
+  }
+  return '';
 }
 
 function previewOne(doc: PMNode, card: { pos: number; end: number }, m: Mode, hint = 'Click to open'): HTMLElement {
@@ -399,8 +446,11 @@ export const cardLinksPlugin = new Plugin<St>({
       const f = cardLinksKey.getState(state)?.flash;
       if (!f || f.until <= Date.now()) return null;
       const decos: Decoration[] = [];
-      state.doc.forEach((n, pos) => { if (pos >= f.from && pos < f.to) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'cl-flash' })); });
-      return DecorationSet.create(state.doc, decos);
+      state.doc.nodesBetween(Math.max(0, f.from), Math.min(state.doc.content.size, f.to), (n, pos) => {
+        if (pos >= f.from && pos < f.to) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'cl-flash' }));
+        return false;
+      });
+      return topSet(decos);
     },
     handleDOMEvents: {
       // a click is caught here and on mouseup, not by handleClick: mouse.ts takes mousedown over for word selection,

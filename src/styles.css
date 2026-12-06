@@ -192,7 +192,7 @@ svg { flex: none; }
 .sb-row .ct { font: 12px var(--mono); color: var(--u-mut); font-variant-numeric: tabular-nums; }
 
 /* the outline: attached to the document, docked on the page's left edge */
-.olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: var(--ol-w); z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); user-select: none;
+.olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: var(--ol-w); z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); user-select: none; contain: layout style;
   transform: translateX(-100%); opacity: 0; pointer-events: none; transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease); }
 .olp.shown { transform: none; opacity: 1; pointer-events: auto; }
 /* the outline's right edge drags it wider or narrower, like the rail's */
@@ -563,8 +563,7 @@ button.b:active { transform: scale(.97); }
 .f-read p.f-read-flow { margin-left: 0 !important; }
 .f-read p.f-read-flow.f-cur-card::before { content: none; }
 .f-read p.f-read-flow::after { content: ' '; }
-/* a styled run whose text is all hidden must not leave an empty box or underline behind */
-.f-read :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }
+/* styled-run empty hide rule in read mode is injected on demand by src/editor/read.ts so normal editing pays zero :has() cost */
 .f-read { caret-color: transparent; }
 
 .f-find { background: rgba(255, 170, 0, 0.35); border-radius: 2px; }

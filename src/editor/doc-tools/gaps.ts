@@ -25,7 +25,10 @@ export const gapClassSetting: SettingSpec = {
 // Bookends are word characters (quotes count, so a quoted word still bridges). Dashes are never gap
 // characters: they join words, so a seam at a dash is one the user chose.
 const WORD = "\\p{L}\\p{N}'\"‘’“”";
-const isWordChar = (c: string) => new RegExp(`[${WORD}]`, 'u').test(c);
+const WORD_CHAR_RE = new RegExp(`[${WORD}]`, 'u');
+const GAP_RE_SPACE = new RegExp(`([${WORD}])([ ]+)(?=[${WORD}])`, 'gu');
+const GAP_RE_BOTH = new RegExp(`([${WORD}])([.,;:?()! ]+)(?=[${WORD}])`, 'gu');
+const isWordChar = (c: string) => WORD_CHAR_RE.test(c);
 const gapChars = () => (readSetting(gapClassSetting) === 'space' ? ' ' : '.,;:?()! ');
 const charAt = (doc: PMNode, pos: number) => doc.textBetween(pos, pos + 1, '\n', '\n');
 const isPunct = (doc: PMNode, pos: number) => { const c = charAt(doc, pos); return !!c && !isWordChar(c) && !/\s/.test(c); };
@@ -34,13 +37,14 @@ type Gap = { from: number; to: number; left: PMNode; right: PMNode };
 
 /** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). */
 function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void) {
-  const re = new RegExp(`([${WORD}])([${gapChars()}]+)(?=[${WORD}])`, 'gu');
+  const re = readSetting(gapClassSetting) === 'space' ? GAP_RE_SPACE : GAP_RE_BOTH;
   doc.nodesBetween(from, to, (para, pos) => {
     if (!para.isTextblock) return true;
     if (para.attrs.style !== 'normal') return false;
     const start = pos + 1, a = Math.max(from, start), b = Math.min(to, start + para.content.size);
     // a line break is one position and one '\n', so string offsets stay document offsets
     const text = para.textBetween(a - start, b - start, undefined, '\n');
+    re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
       const gf = a + m.index! + m[1].length, gt = gf + m[2].length;
       fn({ from: gf, to: gt, left: para.childAfter(gf - 1 - start).node!, right: para.childAfter(gt - start).node! });
@@ -174,7 +178,7 @@ export const autoBridgePlugin = new Plugin({
     const out = state.tr, doc = state.doc;
     for (const r of operatingRanges(old, tr)) {
       // only spaces or punctuation were picked: that was deliberate, leave it
-      if (!new RegExp(`[${WORD}]`, 'u').test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
+      if (!WORD_CHAR_RE.test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
       const near = withNeighbors(doc, r);
       eachGap(doc, near.from, near.to, (g) => {
         if (g.from - 1 >= r.from && g.to < r.to) return;

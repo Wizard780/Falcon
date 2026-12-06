@@ -111,7 +111,24 @@ function bodyWords(para: PMNode): [number, number] {
 }
 /** Seconds to read `r` at `cardWpm`, with tags, analytics and cites at `tagWpm` (0: the card speed). */
 export const readSeconds = (r: ReadSplit, cardWpm: number, tagWpm = 0) => (r.cards / cardWpm + r.tags / (tagWpm || cardWpm)) * 60;
-const count = (s: string) => (s.match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu) ?? []).length;
+const NON_ASCII = /[^\x00-\x7f]/;
+const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu;
+function count(s: string): number {
+  if (!s) return 0;
+  if (NON_ASCII.test(s)) return (s.match(WORD_RE) ?? []).length;
+  // Zero-allocation ASCII fast path matching [A-Za-z0-9][A-Za-z0-9'.-]*
+  let n = 0, inWord = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const alnum = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+    if (!inWord) {
+      if (alnum) { n++; inWord = true; }
+    } else if (!alnum && c !== 39 && c !== 45 && c !== 46) {
+      inWord = false;
+    }
+  }
+  return n;
+}
 
 /**
  * Outline search: the rows whose heading text contains the query, limited to one level when `level`

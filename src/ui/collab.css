@@ -5,7 +5,7 @@
 .cf.co-sh { align-self: start; margin-top: max(24px, min(10vh, 96px)); }
 /* the Cards | Live switch: a glass pill, its highlight sliding to the lit tab */
 .sh-sw { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; margin: 6px 0 12px; padding: 3px; border-radius: 999px;
-  background: var(--u-deep); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); box-shadow: var(--u-top); }
+  background: var(--u-deep); box-shadow: var(--u-top); }
 .sh-sw i { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 999px; background: var(--u-ctl-on); box-shadow: var(--u-top);
   transition: transform 220ms var(--u-ease); }
 .sh-sw[data-tab="live"] i { transform: translateX(100%); }
