@@ -28,7 +28,7 @@
 .cf.co .co-main svg { color: var(--ink-ui); }
 
 /* a row that goes folds shut in place (Collab.tsx: FOLD); the row's hover fill still reaches past its text */
-.co-fold { display: grid; grid-template-rows: 1fr; margin: 0 -12px; transition: grid-template-rows 320ms var(--u-ease), opacity 220ms ease-out; }
+.co-fold { display: grid; grid-template-rows: 1fr; margin: 0 -12px; transition: grid-template-rows 250ms var(--u-ease), opacity 220ms ease-out; }
 .co-fold > div { min-height: 0; overflow: hidden; padding: 0 12px; }
 .co-fold[data-gone] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
 .co-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
@@ -196,7 +196,7 @@
 @keyframes lv-in { from { opacity: 0; transform: translateY(-4px); } }
 .lv-pop h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; outline: none; }
 .lv-pop .line { margin: 0 0 8px; font-size: 12px; color: var(--u-mut); }
-.lv-fold { display: grid; grid-template-rows: 1fr; margin: 0 -10px; transition: grid-template-rows 320ms var(--u-ease), opacity 220ms ease-out; }
+.lv-fold { display: grid; grid-template-rows: 1fr; margin: 0 -10px; transition: grid-template-rows 250ms var(--u-ease), opacity 220ms ease-out; }
 .lv-fold > div { min-height: 0; overflow: hidden; }
 .lv-fold[data-gone] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
 .lv-pop .pr { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; }

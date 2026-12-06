@@ -248,42 +248,14 @@ function loadBackups(start: WindowStart): Backup[] {
 }
 const whenIdle = (f: () => void) => ('requestIdleCallback' in window ? requestIdleCallback(f, { timeout: 3000 }) : setTimeout(f, 0));
 
-/** Smooth-scroll the page so `pos` sits just below the top. Paragraphs off screen have estimated
- *  heights (content-visibility), so the target moves as they render: the animation re-reads it every frame. */
-let stopScroll = () => {};
-/** Where a scrollToPos is headed while it runs: the outline marks that heading the whole way, not each one passed. */
-let scrollGoal: { view: EditorView; pos: number } | null = null;
+/** Scroll the page so `pos` sits just below the top. Paragraphs off screen have estimated heights (content-visibility),
+ *  so the target moves as they render: a few passes, each drawing what the last one brought on screen, land it. */
 function scrollToPos(view: EditorView, pos: number) {
   const sc = view.dom.closest('.f-scroll') as HTMLElement | null;
-  // looked up each frame: a far paragraph's placeholder is replaced by the real one as the page nears it (window.ts).
-  // Null once that paragraph is gone (another file shown, the paragraph edited, the pane closed), which ends the scroll
-  const want = view.state.doc.nodeAt(pos);
-  const node = () => (!view.isDestroyed && view.state.doc.nodeAt(pos) === want ? view.nodeDOM(pos) as HTMLElement | null : null);
+  const node = () => view.nodeDOM(pos) as HTMLElement | null;
   if (!sc || !node()) return;
-  stopScroll();
   const target = () => Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, (node()?.getBoundingClientRect().top ?? 0) - sc.getBoundingClientRect().top + sc.scrollTop - 16));
-  if (reducedMotion()) { for (let i = 0; i < 4; i++) { sc.scrollTop = target(); drawNear(view); } return; }
-  const from = sc.scrollTop, t0 = performance.now();
-  const dur = Math.min(700, 300 + Math.abs(target() - from) / 20);
-  let raf = 0, still = 0;
-  const step = (now: number) => {
-    if (!node()) { stopScroll(); return; }
-    const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
-    const goal = target();
-    sc.scrollTop = from + (goal - from) * e;
-    // drawn in this frame, before it's painted (the scroll event only comes next frame): a long jump stays drawn the whole way
-    drawNear(view);
-    // keep going after the curve ends until the target stops moving
-    if (t === 1) still = Math.abs(sc.scrollTop - goal) < 1 ? still + 1 : 0;
-    if (still < 3) raf = requestAnimationFrame(step); else stopScroll();
-  };
-  // the user's own scrolling wins
-  const cancel = () => stopScroll();
-  stopScroll = () => { cancelAnimationFrame(raf); sc.removeEventListener('wheel', cancel); sc.removeEventListener('pointerdown', cancel); scrollGoal = null; stopScroll = () => {}; };
-  scrollGoal = { view, pos };
-  sc.addEventListener('wheel', cancel, { passive: true });
-  sc.addEventListener('pointerdown', cancel);
-  raf = requestAnimationFrame(step);
+  for (let i = 0; i < 4; i++) { sc.scrollTop = target(); drawNear(view); }
 }
 
 /** A toast message, with an optional button (Undo after a send). */
@@ -654,7 +626,6 @@ export function App() {
   /** Put `state` in the editor as document `id`. The caller has already stashed the outgoing doc. */
   const show = useCallback((id: number, state: EditorState, scroll: number) => {
     const v = viewRef.current!;
-    stopScroll();
     swapState(v, state);
     lastDocs.current.set(v, v.state.doc);
     activeRef.current = id;
@@ -706,7 +677,6 @@ export function App() {
       const old = viewRef.current;
       if (old && !old.isDestroyed && findInfo(old.state)) clearFind(old); // find belongs to the file it searched
       setFindOpen(false);
-      stopScroll();
       viewRef.current = p.view;
       scrollRef.current = p.scroll;
       activeRef.current = id;
@@ -1797,8 +1767,6 @@ export function App() {
     const caret = v.coordsAtPos(head);
     // stores the row index, not the position, so typing within a block doesn't re-render the app
     const mark = (pos: number) => setCurItem(currentItem(outlineRef.current, pos));
-    // on the way to a heading (an outline click, a card link): that heading, not each one the page passes
-    if (scrollGoal?.view === v) { mark(scrollGoal.pos); return; }
     if (caret.bottom > box.top && caret.top < box.bottom) { mark(head); return; }
     const pm = v.dom.getBoundingClientRect(), top = box.top + 90;
     if (pm.top > top) { mark(0); return; }
@@ -2049,7 +2017,7 @@ export function App() {
   };
   const saveScroll = useCallback(() => {
     const sc = scrollRef.current, top = sc?.scrollTop ?? 0;
-    return () => { stopScroll(); if (sc) sc.scrollTop = top; };
+    return () => { if (sc) sc.scrollTop = top; };
   }, []);
 
   // SpeechDrop's Upload sends the doc you came from, as it is now; a .docx from the room opens as a tab
@@ -2471,14 +2439,11 @@ function SharingButton({ cards, invites, onClick }: { cards: number; invites: nu
   );
 }
 
-/** Check for updates: the arrows turn once on hover, and keep turning while it looks (styles.css: .chk). */
+/** Check for updates: the arrows keep turning while it looks (styles.css: .chk). */
 function CheckButton({ checking, onCheck }: { checking: boolean; onCheck: () => void }) {
-  const [turn, setTurn] = useState(false);
-  useEffect(() => { if (checking) setTurn(false); }, [checking]); // the spin takes over, and no turn is left to replay after it
   return (
     <button className="fs-b chk" title={checking ? 'Checking for updates' : 'Check for updates'} aria-label="Check for updates"
-      aria-busy={checking || undefined} data-busy={checking || undefined} data-turn={(turn && !checking) || undefined}
-      onMouseEnter={() => { if (!checking && !reducedMotion()) setTurn(true); }} onAnimationEnd={() => setTurn(false)} onClick={() => { if (!checking) onCheck(); }}>
+      aria-busy={checking || undefined} data-busy={checking || undefined} onClick={() => { if (!checking) onCheck(); }}>
       <SvgIcon name="refresh" /><span className="lbl">{checking ? 'Checking' : 'Check for updates'}</span></button>
   );
 }

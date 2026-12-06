@@ -1,8 +1,8 @@
 /* Cmd-K file search: the Settings surface, one search field over one list, sitting high like a launcher */
 .pk-back { position: fixed; inset: 0; z-index: 3050; display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh;
-  background: rgba(0, 0, 0, calc(.4 * var(--u-sh))); backdrop-filter: blur(4px); animation: st-fade 140ms ease-out; -webkit-app-region: no-drag; }
+  background: rgba(0, 0, 0, calc(.4 * var(--u-sh))); backdrop-filter: blur(4px); -webkit-app-region: no-drag; }
 .pk { width: min(640px, calc(100vw - 48px)); display: flex; flex-direction: column; max-height: min(520px, 72vh); border-radius: 16px; overflow: hidden;
-  background: var(--u-panel); color: var(--u-tx); box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 180ms var(--u-ease); user-select: none; }
+  background: var(--u-panel); color: var(--u-tx); box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); user-select: none; }
 .pk svg { width: 16px; height: 16px; flex: none; }
 .pk-search { flex: none; display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 20px; color: var(--u-mut); cursor: text; }
 .pk-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 16px var(--ui-font); }

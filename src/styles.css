@@ -76,8 +76,8 @@ svg { flex: none; }
 /* the files panel: hovering the file icons slides it out beside the rail, every row level with its icon */
 .files { position: fixed; z-index: 1; top: 8px; bottom: 8px; left: calc(var(--strip-w) + 4px); width: 280px; border-radius: 20px; background: var(--u-deep);
   box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px;
-  opacity: 0; transform: translateX(-8px); pointer-events: none; transition: opacity 150ms ease-out, transform 220ms var(--u-ease); }
-.files[data-open] { opacity: 1; transform: none; pointer-events: auto; }
+  opacity: 0; pointer-events: none; transition: opacity 150ms ease-out; }
+.files[data-open] { opacity: 1; pointer-events: auto; }
 .files-h { position: absolute; left: 22px; right: 22px; height: 36px; display: flex; align-items: center; justify-content: space-between; }
 .files-h b { font-size: 16px; font-weight: 500; }
 .files-h span { font: 12px var(--mono); color: var(--u-mut); }
@@ -150,29 +150,16 @@ svg { flex: none; }
 .sb-logo { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--u-tx); cursor: pointer; transition: background 150ms ease-out; }
 .sb-logo:hover { background: var(--u-hover); }
 .sb-logo svg { width: 20px !important; height: 20px !important; }
-/* the Head turns up from its neck on hover, with a small overshoot, and blinks once */
-.sb-logo svg { transform-origin: 25% 100%; transition: transform 500ms cubic-bezier(.34, 1.45, .5, 1); }
-.sb-logo:hover svg { transform: rotate(-9deg); }
-.sb-logo .logo-eye { transform-box: fill-box; transform-origin: center; }
-.sb-logo:hover .logo-eye { animation: logo-blink 500ms 150ms; }
+/* the Home perch's falcon blinks once on hover (.hm-perch below) */
 @keyframes logo-blink { 0%, 100% { transform: scaleY(1); } 45%, 60% { transform: scaleY(.1); } }
-.reduce-motion .sb-logo svg { transition: none; } .reduce-motion .sb-logo:hover svg { transform: none; } .reduce-motion .sb-logo:hover .logo-eye { animation: none; }
-@media (prefers-reduced-motion: reduce) { .sb-logo svg { transition: none; } .sb-logo:hover svg { transform: none; } .sb-logo:hover .logo-eye { animation: none; } }
 .fs-b { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--u-mut); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }
 .fs-b:hover { background: var(--u-hover); color: var(--u-tx); }
 .fs-b:active, .sb-logo:active { transform: scale(.97); }
-/* settings cog turns two teeth (120deg, so it lands back on its own shape) with a small overshoot */
-.gear-b svg { transition: transform 600ms cubic-bezier(.34, 1.45, .5, 1); }
-.gear-b:hover svg { transform: rotate(120deg); }
-@media (prefers-reduced-motion: reduce) { .gear-b svg { transition: none; } .gear-b:hover svg { transform: none; } }
-/* check for updates: the arrows turn once on hover (App.tsx sets data-turn until it ends), and keep turning while it looks */
-/* its own keyframes, so the spin starting mid-turn restarts from the icon's rest instead of retiming the turn */
-.chk[data-turn] svg { animation: chk-turn 600ms var(--u-ease); }
+/* check for updates: the arrows keep turning while it looks */
 .chk[data-busy] { cursor: progress; }
 .chk[data-busy] svg { animation: chk-spin 900ms linear infinite; }
 @keyframes chk-spin { to { transform: rotate(360deg); } }
-@keyframes chk-turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .chk[data-turn] svg, .chk[data-busy] svg { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .chk[data-busy] svg { animation: none; } }
 .fs-b[data-on] { color: var(--u-tx); background: var(--u-raised); box-shadow: var(--u-top); }
 .fs-b[data-on]::before { content: ''; position: absolute; left: -10px; top: 10px; bottom: 10px; width: 2px; border-radius: 1px; background: var(--ink-ui); }
 .sb-ico { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--u-mut); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }

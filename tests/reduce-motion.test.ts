@@ -18,12 +18,12 @@ async function withHeadings(app: Awaited<ReturnType<typeof mountApp>>) {
 }
 
 describe('outline scrolling the current heading into view', () => {
-  it('is smooth by default', async () => {
+  it('jumps, never glides: it follows the caret, hundreds of times a day', async () => {
     await freshStorage();
     const app = await mountApp();
     const scrollTo = await withHeadings(app);
     expect(scrollTo).toHaveBeenCalled();
-    expect(scrollTo.mock.calls.map((c) => (c[0] as ScrollToOptions).behavior)).toContain('smooth');
+    expect(scrollTo.mock.calls.map((c) => (c[0] as ScrollToOptions).behavior)).not.toContain('smooth');
   });
 
   it('jumps instead when Reduce motion is on in Settings', async () => {
