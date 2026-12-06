@@ -14,6 +14,7 @@ import { outlineContentSetting, outlineHideSetting, outlineLevelSetting } from '
 import { SvgIcon } from './icons';
 import { tidyHeading } from './recents';
 import { safeSet } from './storage';
+import { reducedMotion } from './motion';
 import { outlinePreview, scrollerOf } from './outline-preview';
 import { OL_DEFAULT, OL_MAX, OL_MIN, loadOutlineWidth, outlineMax, outlineWidth, saveOutlineWidth } from './outline-width';
 import { IS_MAC } from '../editor/keybinds';
@@ -382,7 +383,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       s.scrollTop = Math.max(0, rtTop - st.top + s.scrollTop - head - 12); // clear of the "keep it in view" margin below
       return;
     }
-    if (rtTop < st.top + head + 8 || rtBottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rtTop - st.top - st.height / 3 });
+    if (rtTop < st.top + head + 8 || rtBottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rtTop - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
   });
   // the pill only animates after the first placement
   useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true))); return () => cancelAnimationFrame(r); }, []);

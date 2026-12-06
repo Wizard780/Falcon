@@ -163,7 +163,7 @@ const FLASH_MS = 1200;
 export const canGoBack = (state: EditorState) => !!cardLinksKey.getState(state)?.back.length;
 const scroller = (view: EditorView) => view.dom.closest('.f-scroll') as HTMLElement | null;
 
-/** Go to a card: the cursor to its tag, the page scrolled to it (the app's scroll to a heading when it listens), and a short flash. */
+/** Go to a card: the cursor to its tag, the page scrolled to it (the app's smooth scroll when it listens), and a short flash. */
 export function goToCard(view: EditorView, card: CardRef) {
   const { state } = view;
   const tr = state.tr.setSelection(TextSelection.create(state.doc, card.pos + 1)).setMeta(cardLinksKey, {

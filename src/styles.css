@@ -155,16 +155,29 @@ svg { flex: none; }
 .sb-logo { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--u-tx); cursor: pointer; transition: background 150ms ease-out; }
 .sb-logo:hover { background: var(--u-hover); }
 .sb-logo svg { width: 20px !important; height: 20px !important; }
-/* the Home perch's falcon blinks once on hover (.hm-perch below) */
+/* the Head turns up from its neck on hover, with a small overshoot, and blinks once */
+.sb-logo svg { transform-origin: 25% 100%; transition: transform 500ms cubic-bezier(.34, 1.45, .5, 1); }
+.sb-logo:hover svg { transform: rotate(-9deg); }
+.sb-logo .logo-eye { transform-box: fill-box; transform-origin: center; }
+.sb-logo:hover .logo-eye { animation: logo-blink 500ms 150ms; }
 @keyframes logo-blink { 0%, 100% { transform: scaleY(1); } 45%, 60% { transform: scaleY(.1); } }
+.reduce-motion .sb-logo svg { transition: none; } .reduce-motion .sb-logo:hover svg { transform: none; } .reduce-motion .sb-logo:hover .logo-eye { animation: none; }
+@media (prefers-reduced-motion: reduce) { .sb-logo svg { transition: none; } .sb-logo:hover svg { transform: none; } .sb-logo:hover .logo-eye { animation: none; } }
 .fs-b { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--u-mut); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }
 .fs-b:hover { background: var(--u-hover); color: var(--u-tx); }
 .fs-b:active, .sb-logo:active { transform: scale(.97); }
-/* check for updates: the arrows keep turning while it looks */
+/* settings cog turns two teeth (120deg, so it lands back on its own shape) with a small overshoot */
+.gear-b svg { transition: transform 600ms cubic-bezier(.34, 1.45, .5, 1); }
+.gear-b:hover svg { transform: rotate(120deg); }
+@media (prefers-reduced-motion: reduce) { .gear-b svg { transition: none; } .gear-b:hover svg { transform: none; } }
+/* check for updates: the arrows turn once on hover (App.tsx sets data-turn until it ends), and keep turning while it looks */
+/* its own keyframes, so the spin starting mid-turn restarts from the icon's rest instead of retiming the turn */
+.chk[data-turn] svg { animation: chk-turn 600ms var(--u-ease); }
 .chk[data-busy] { cursor: progress; }
 .chk[data-busy] svg { animation: chk-spin 900ms linear infinite; }
 @keyframes chk-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .chk[data-busy] svg { animation: none; } }
+@keyframes chk-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .chk[data-turn] svg, .chk[data-busy] svg { animation: none; } }
 .fs-b[data-on] { color: var(--u-tx); background: var(--u-raised); box-shadow: var(--u-top); }
 .fs-b[data-on]::before { content: ''; position: absolute; left: -10px; top: 10px; bottom: 10px; width: 2px; border-radius: 1px; background: var(--ink-ui); }
 .sb-ico { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--u-mut); cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }
