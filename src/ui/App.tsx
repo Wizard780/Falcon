@@ -2240,6 +2240,19 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
   // a class, not `:root:has([data-drag])`: with :has, every element added anywhere restyles the whole page
   useEffect(() => { document.documentElement.classList.toggle('f-dragging', dragId !== null); return () => document.documentElement.classList.remove('f-dragging'); }, [dragId]);
   const [gap, setGap] = useState<number | null>(null); // the gap the line sits in: before row `gap`, or after the last
+  // after a drop, the rows that moved glide from where they were into their new slots instead of jumping there
+  const settle = useRef<{ box: HTMLElement; tops: Map<string, number> } | null>(null);
+  useLayoutEffect(() => {
+    const s = settle.current;
+    settle.current = null;
+    if (!s || reducedMotion()) return;
+    const easing = getComputedStyle(document.documentElement).getPropertyValue('--u-ease').trim() || 'ease-out';
+    for (const r of s.box.children as HTMLCollectionOf<HTMLElement>) {
+      const was = r.dataset.id ? s.tops.get(r.dataset.id) : undefined;
+      const dy = was === undefined ? 0 : was - r.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 1) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 200, easing });
+    }
+  }, [props.docs]);
   const reorder = (id: number) => (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('.doc-x, .files-x')) return;
     const box = e.currentTarget.parentElement!, x0 = e.clientX, y0 = e.clientY;
@@ -2282,7 +2295,8 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
       setDragId(null);
       setGap(null);
       if (ok && at !== null) {
-        const from = rows().findIndex((r) => r.dataset.id === String(id));
+        const rs = rows(), from = rs.findIndex((r) => r.dataset.id === String(id));
+        settle.current = { box, tops: new Map(rs.map((r) => [r.dataset.id!, r.getBoundingClientRect().top])) };
         props.onMove(id, at > from ? at - 1 : at);
       }
       // the click that ends a drag isn't a switch; clear the flag after it would have fired

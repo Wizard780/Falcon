@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 // on hover the title moves to data-tip (so the slow native tooltip never shows) and this draws it.
 const DELAY = 350, WARM = 400;
 
-type Tip = { label: string; key?: string; desc?: string; r: DOMRect };
+type Tip = { label: string; key?: string; desc?: string; r: DOMRect; warm?: boolean };
 
 export function parseTip(t: string): Omit<Tip, 'r'> {
   const m = /^(.*?)(?: \(([^)]+)\))?(?:: (.*))?$/s.exec(t)!;
@@ -36,7 +36,7 @@ export function Tips() {
       t.dataset.tip = t.title;
       t.removeAttribute('title');
     };
-    const show = (t: HTMLElement) => { if (el === t && t.isConnected) setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect() }); };
+    const show = (t: HTMLElement, warm = false) => { if (el === t && t.isConnected) setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect(), warm }); };
     const over = (e: PointerEvent) => {
       const t = (e.target as Element).closest?.<HTMLElement>('[title], [data-tip]');
       if (t === el) return;
@@ -45,8 +45,8 @@ export function Tips() {
       if (t.title) harvest(t);
       el = t;
       watchAlive();
-      // moving straight from one button to the next shows the next one at once
-      if (performance.now() - hiddenAt < WARM) show(t); else timer = window.setTimeout(() => show(t), DELAY);
+      // moving straight from one button to the next shows the next one at once, with no entrance
+      if (performance.now() - hiddenAt < WARM) show(t, true); else timer = window.setTimeout(() => show(t), DELAY);
     };
     // React writes a title back when it changes (Bigger's "now 12 pt"): take it again and refresh a
     // showing tip. Avoid childList so ProseMirror's DOM edits never generate MutationRecords.
@@ -54,7 +54,7 @@ export function Tips() {
       for (const m of ms) if (m.type === 'attributes' && (m.target as HTMLElement).title) {
         const t = m.target as HTMLElement;
         harvest(t);
-        if (t === el) setTip((cur) => (cur ? { ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect() } : cur));
+        if (t === el) setTip((cur) => (cur ? { ...cur, ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect() } : cur));
       }
       if (el && !el.isConnected) hide();
     });
@@ -93,7 +93,7 @@ export function Tips() {
   }, [tip]);
   if (!tip) return null;
   return (
-    <div ref={ref} className="tip" role="tooltip">
+    <div ref={ref} className="tip" role="tooltip" data-warm={tip.warm || undefined}>
       <div className="tip-h"><b>{tip.label}</b>{tip.key && <kbd>{tip.key}</kbd>}</div>
       {tip.desc && <p>{tip.desc}</p>}
     </div>

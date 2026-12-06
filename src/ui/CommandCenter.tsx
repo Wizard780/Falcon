@@ -63,7 +63,6 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const actRef = useRef<HTMLSpanElement>(null);
-  const [ready, setReady] = useState(false);
   const restore = useRef<(() => void) | null>(null);
   // .docx files in the folders Settings > File search allows (desktop only)
   const [indexed, setIndexed] = useState<IndexedFile[]>([]);
@@ -200,12 +199,6 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     act.style.opacity = '1';
     el.scrollIntoView({ block: 'nearest' });
   });
-  // no slide on the first frame: the pill starts where it belongs
-  useEffect(() => {
-    if (!open) { setReady(false); return; }
-    const raf = requestAnimationFrame(() => setReady(true));
-    return () => cancelAnimationFrame(raf);
-  }, [open]);
   // arrowing onto a heading shows it on the page behind
   useEffect(() => {
     if (!open || !row?.peek) return;
@@ -344,7 +337,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   return (
     <div className="cc-back" onMouseDown={(e) => { if (e.target === e.currentTarget) close(false); }}>
       <div className="cc" role="dialog" aria-label="Command center" style={place ? { left: place.left, width: place.width } : undefined}>
-        <div ref={listRef} id="cc-list" className="cc-list" role="listbox" aria-label="Results" data-ready={ready || undefined} onMouseDown={(e) => e.preventDefault()}>
+        <div ref={listRef} id="cc-list" className="cc-list" role="listbox" aria-label="Results" onMouseDown={(e) => e.preventDefault()}>
           <span ref={actRef} className="cc-act" />
           {!typed && !nested && !source && (
             <div className="cc-start">
