@@ -449,10 +449,14 @@ export function App() {
   // the tutorial's sample doc (null when no tour runs), and what was showing before it opened
   const tourDoc = useRef<number | null>(null);
   const tourFrom = useRef<{ id: number; home: boolean; sd: number | null }>({ id: 1, home: false, sd: null });
-  const isDirty = (id: number, doc: PMNode) => {
+  const isDirty = (id: number, doc: PMNode, hintIdx = -1) => {
     if (id === tourDoc.current) return false; // nothing saves it, so nothing asks about it
     const saved = savedDocs.current.get(id);
-    return !saved || saved.content.size !== doc.content.size || !saved.eq(doc);
+    if (!saved) return true;
+    if (saved === doc) return false;
+    if (saved.content.size !== doc.content.size || saved.childCount !== doc.childCount) return true;
+    if (hintIdx >= 0 && hintIdx < doc.childCount && !saved.child(hintIdx).eq(doc.child(hintIdx))) return true;
+    return !saved.eq(doc);
   };
 
   const patch = useCallback((id: number, p: Partial<OpenDoc>) => setDocs((ds) => ds.map((d) => (d.id === id ? { ...d, ...p } : d))), []);
@@ -499,14 +503,42 @@ export function App() {
       if (spoken >= 0) { speechRef.current = restored[spoken].id; setSpeechId(restored[spoken].id); }
     }
     let saveTimer = 0, outlineTimer = 0;
+    let lastTickSig = '';
+    let lastNumsRef: readonly string[] | null = null;
+    const tickSignature = (v: EditorView) => {
+      const st = v.state, sel = st.selection;
+      const paraIdx = sel.$head.depth >= 1 ? sel.$head.index(0) : -1;
+      const brushK = brushKey.getState(st)?.kind ?? '';
+      const rd = isReading(st) ? '1' : '0';
+      const back = canGoBack(st) ? '1' : '0';
+      const fi = findInfo(st);
+      const fSig = fi?.query ? `${fi.query}:${fi.matches.length}:${fi.index}:${fi.grouped ? 1 : 0}` : '';
+      const nums = outlineNumbers(st);
+      const numsChanged = nums !== lastNumsRef;
+      lastNumsRef = nums;
+      if (numsChanged || !sel.empty) return `${Math.random()}`; // always re-render on range selection or numbering change
+      const style = sel.$from.parent.attrs.style as string;
+      const ms = st.storedMarks ?? sel.$from.marks();
+      let mk = '', sz = '';
+      for (let i = 0; i < ms.length; i++) {
+        const name = ms[i].type.name;
+        mk += name + ',';
+        if (name === 'size') sz = String(ms[i].attrs.pt ?? '');
+      }
+      return `${style}|${mk}|${sz}|${brushK}|${rd}|${back}|${paraIdx}|${fSig}`;
+    };
     backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { if (!backup()) warnBig(); }), 800); };
-    // an editor changed: `id` is the doc it holds. Only the focused one redraws the toolbar and outline
+    // an editor changed: `id` is the doc it holds. Only re-render App when toolbar/selection/find/outline-row state actually changed
     viewChanged.current = (v, id) => {
       const focused = v === viewRef.current;
-      if (focused) setTick((t) => t + 1);
+      if (focused) {
+        const sig = tickSignature(v);
+        if (sig !== lastTickSig) { lastTickSig = sig; setTick((t) => t + 1); }
+      }
       if (v.state.doc === lastDocs.current.get(v)) return;
       lastDocs.current.set(v, v.state.doc);
-      const dirty = isDirty(id, v.state.doc);
+      const hi = v.state.selection.$head.depth >= 1 ? v.state.selection.$head.index(0) : -1;
+      const dirty = isDirty(id, v.state.doc, hi);
       setDocs((ds) => (ds.some((d) => d.id === id && d.dirty !== dirty) ? ds.map((d) => (d.id === id ? { ...d, dirty } : d)) : ds));
       // split files each show an outline, so any of them changing refreshes it
       if (focused || panes.current.has(id)) {

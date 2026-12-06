@@ -52,6 +52,12 @@ export function clock(el: HTMLElement): () => void {
     prev = t;
   };
   tick();
-  const t = window.setInterval(tick, 1000);
-  return () => clearInterval(t);
+  // Align to the next minute boundary instead of waking up 60 times/minute while Home is open
+  let timer = 0;
+  const schedule = () => {
+    const wait = 60_000 - (Date.now() % 60_000) + 50;
+    timer = window.setTimeout(() => { tick(); schedule(); }, wait);
+  };
+  schedule();
+  return () => clearTimeout(timer);
 }

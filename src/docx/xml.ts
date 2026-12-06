@@ -99,7 +99,7 @@ function closes(src: string, from: number, to: number, name: string): boolean {
  * old generation, which is where most of the import's garbage-collection time and peak memory went.
  * Elements named `rawOf` keep their source text in `raw` (the importer keys a cache on it).
  */
-export function parseXml(src: string, onClose?: (el: XEl, parents: readonly XEl[]) => boolean, rawOf?: string): XDoc {
+export function parseXml(src: string, onClose?: (el: XEl, parents: readonly XEl[]) => boolean, rawOf?: string, skipRsid = false): XDoc {
   const root = new XEl('#document', '#document', [], { xml: 'http://www.w3.org/XML/1998/namespace', xmlns: XMLNS });
   const stack: XEl[] = [root];
   let top = root;
@@ -149,6 +149,11 @@ export function parseXml(src: string, onClose?: (el: XEl, parents: readonly XEl[
       const quote = src[q];
       const end = src.indexOf(quote, q + 1);
       if (eq < 0 || end < 0 || (quote !== '"' && quote !== "'")) throw new Error('bad XML');
+      // Skip Word's noisy revision-tracking attributes when importing .docx (saves hundreds of thousands of allocations)
+      if (skipRsid && (name.startsWith('w:rsid') || name === 'w14:paraId' || name === 'w14:textId')) {
+        j = end + 1;
+        continue;
+      }
       const value = decode(src.slice(q + 1, end));
       if (name === 'xmlns' || name.startsWith('xmlns:')) {
         if (!own) { ns = Object.create(ns) as NS; own = true; }

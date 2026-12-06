@@ -7,7 +7,8 @@ const path = require('node:path');
 const { createIndex } = require('./indexer.cjs');
 const updater = require('./updater.cjs');
 const speechdrop = require('./speechdrop.cjs');
-const telemetry = require('./telemetry.cjs');
+let telemetryMod = null;
+const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
 const { createEditorBridge, bridgeDir } = require('./editor-bridge.cjs');
 const { createSecrets, askSecret, promptSecret } = require('./secrets.cjs');
 
@@ -775,7 +776,9 @@ function startEditorBridge() {
 app.on('will-quit', () => editorBridge?.stop());
 
 ipcMain.on('falcon:track', (_e, event, props) => {
-  if (telemetry.enabled({ dev: DEV, headless: HEADLESS })) telemetry.track(event, props);
+  if (!app.isPackaged || DEV || HEADLESS) return;
+  const t = getTelemetry();
+  if (t.enabled({ dev: DEV, headless: HEADLESS })) t.track(event, props);
 });
 
 if (primary) app.whenReady().then(() => {

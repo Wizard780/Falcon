@@ -519,7 +519,7 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
     if (up.length !== 3 || up[1] !== up[0].children[0] || up[2] !== kid(up[1], 'body')) return false;
     readBlock(el, blocks, false);
     return true;
-  }, 'rPr');
+  }, 'rPr', true);
   if (!blocks.length) blocks.push(schema.nodes.paragraph.create());
   const doc = schema.node('doc', null, blocks);
   if (!noteSets.footnoteReference.notes.size && !noteSets.endnoteReference.notes.size) markNoFootnotes(doc);
