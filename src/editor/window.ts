@@ -225,9 +225,9 @@ export const WINDOW_META = 'falcon-window';
 /** Each view's measure (the plugin's view below), for code that moves the page itself. */
 const measures = new WeakMap<EditorView, () => void>();
 /**
- * Draw the paragraphs near the screen now, in this frame. For code that sets the page's scrollTop in an animation
- * frame (a smooth scroll to a heading): the scroll event that would draw them comes only on the next frame, so
- * without this each frame of a long, fast scroll is painted over paragraphs still skipped, and the page shows blank.
+ * Draw the paragraphs near the screen now, in this frame. For code that sets the page's scrollTop itself (the jump
+ * to a heading): the scroll event that would draw them comes only on the next frame, so without this the page is
+ * painted over paragraphs still skipped, and shows blank for a frame.
  */
 export function drawNear(view: EditorView) { measures.get(view)?.(); }
 
