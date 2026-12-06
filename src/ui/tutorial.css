@@ -4,13 +4,16 @@
 .tour-dim { position: absolute; inset: 0; pointer-events: none; }
 .tour-dim path { fill: rgba(0, 0, 0, calc(.3 + .22 * var(--u-sh))); pointer-events: auto; }
 .tour-block { position: absolute; inset: 0; pointer-events: auto; }
-.tour-ring { position: absolute; left: 0; top: 0; border-radius: 8px; pointer-events: none;
-  box-shadow: 0 0 0 2px var(--ink, #00e5ff), 0 0 18px 3px color-mix(in srgb, var(--ink, #00e5ff) 45%, transparent);
-  animation: tour-glow 2.4s ease-in-out infinite; }
-@keyframes tour-glow { 50% { box-shadow: 0 0 0 2px var(--ink, #00e5ff), 0 0 26px 6px color-mix(in srgb, var(--ink, #00e5ff) 30%, transparent); } }
+.tour-ring { position: absolute; left: 0; top: 0; border-radius: 8px; pointer-events: none; box-shadow: 0 0 0 2px var(--ink, #00e5ff); }
+/* the glow breathes between a tight one and a wide one: two still shadows crossfading on opacity, so nothing
+   repaints while the tour waits (an animated box-shadow redrew the ring every frame) */
+.tour-ring::before, .tour-ring::after { content: ''; position: absolute; inset: 0; border-radius: inherit; animation: tour-glow 2.4s ease-in-out infinite; }
+.tour-ring::before { box-shadow: 0 0 18px 3px color-mix(in srgb, var(--ink, #00e5ff) 45%, transparent); }
+.tour-ring::after { box-shadow: 0 0 26px 6px color-mix(in srgb, var(--ink, #00e5ff) 30%, transparent); opacity: 0; animation-name: tour-glow-in; }
+@keyframes tour-glow { 50% { opacity: 0; } }
+@keyframes tour-glow-in { 50% { opacity: 1; } }
 /* around a line of text the edge is thinner, so it fits in the line's own leading (Tutorial.tsx ringBox) */
-.tour-ring[data-line] { box-shadow: 0 0 0 1.5px var(--ink, #00e5ff), 0 0 18px 3px color-mix(in srgb, var(--ink, #00e5ff) 45%, transparent); animation-name: tour-glow-line; }
-@keyframes tour-glow-line { 50% { box-shadow: 0 0 0 1.5px var(--ink, #00e5ff), 0 0 26px 6px color-mix(in srgb, var(--ink, #00e5ff) 30%, transparent); } }
+.tour-ring[data-line] { box-shadow: 0 0 0 1.5px var(--ink, #00e5ff); }
 .tour[data-moving] .tour-card { transition: left 320ms var(--u-ease), top 320ms var(--u-ease); }
 .tour-card { position: absolute; left: 0; top: 0; width: 320px; padding: 16px 16px 12px; border-radius: 14px; pointer-events: auto;
   background: var(--u-pop); color: var(--u-tx); user-select: none;
@@ -24,5 +27,5 @@
 .tour-foot .tour-next { background: var(--u-ctl); color: var(--u-tx); }
 .tour-foot .tour-next:hover { background: var(--u-ctl2); }
 .tour-foot button:focus-visible { outline: none; background: var(--u-ctl2); color: var(--u-tx); }
-.reduce-motion .tour-ring { animation: none; }
-@media (prefers-reduced-motion: reduce) { .tour-ring { animation: none; } }
+.reduce-motion .tour-ring::before, .reduce-motion .tour-ring::after { animation: none; }
+@media (prefers-reduced-motion: reduce) { .tour-ring::before, .tour-ring::after { animation: none; } }
