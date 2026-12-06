@@ -140,7 +140,7 @@ export function TimerFace({ rc, low }: { rc: RoundClocks; low: number }) {
     <button className={`tw-p ${lowOf(id) ?? ''}`} data-on={c.on === id || undefined} title={`${who}: click to start or pause. Right-click to reset`}
       onClick={() => rc.toggle(id)} onContextMenu={(e) => { e.preventDefault(); rc.reset(id); }}>
       <span className="who">{who}</span>
-      <span className="tw-bar"><i style={{ width: `${(c[id] / prepSec) * 100}%` }} /></span>
+      <span className="tw-bar"><i style={{ transform: `translateX(${(c[id] / prepSec) * 100 - 100}%)` }} /></span>
       <span className="num">{clock(c[id])}</span>
     </button>
   );

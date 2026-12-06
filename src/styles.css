@@ -136,6 +136,7 @@ svg { flex: none; }
 .tip { position: fixed; z-index: 3000; max-width: 280px; padding: 7px 10px; border-radius: 8px; background: var(--u-raised); color: var(--u-tx); box-shadow: var(--u-top), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh)));
   font-size: 12.5px; line-height: 1.35; pointer-events: none; animation: tip-in 120ms ease-out both; }
 .tip[data-from="bottom"] { animation-name: tip-up; }
+.tip[data-warm] { animation: none; } /* the first tip in a sweep fades in; the next ones are just there */
 .tip-h { display: flex; align-items: center; gap: 8px; }
 .tip-h b { font-weight: 500; }
 .tip kbd { font: 11px var(--mono); color: var(--u-mut); }
@@ -221,7 +222,7 @@ svg { flex: none; }
 .bar .end { margin-left: auto; }
 .bar .g, .bar .end { display: grid; grid-template-rows: 32px 32px; grid-auto-flow: column; gap: 6px 4px; }
 .bar .g > .b, .bar .end > .b { width: 100%; }
-.b { position: relative; isolation: isolate; height: 32px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
+.b { position: relative; isolation: isolate; height: 32px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; transition: transform 160ms var(--u-ease); }
 .b::before, .b::after { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; pointer-events: none; transition: opacity 150ms ease-out; }
 .b::before { background: var(--u-hover); }
 .b::after { background: var(--u-raised); box-shadow: var(--u-top); }
@@ -270,9 +271,9 @@ button.b:active { transform: scale(.97); }
 .bar .end > .b.clock { grid-row: span 2; align-self: center; min-width: 84px; padding: 0 10px; gap: 6px; }
 .b.clock svg { width: 16px; height: 16px; }
 .pop { position: fixed; z-index: 2000; display: flex; flex-wrap: wrap; gap: 8px; max-width: 236px; padding: 10px; border-radius: 12px; background: var(--u-pop);
-  box-shadow: inset 0 1px 0 var(--u-hover), 0 12px 32px rgba(0, 0, 0, calc(.55 * var(--u-sh))); opacity: 0; transform: scale(.98); transition: opacity 160ms ease-out, transform 180ms cubic-bezier(.23, 1, .32, 1); }
+  box-shadow: inset 0 1px 0 var(--u-hover), 0 12px 32px rgba(0, 0, 0, calc(.55 * var(--u-sh))); opacity: 0; transform: scale(.98); transition: opacity 160ms ease-out, transform 180ms var(--u-ease); }
 .pop.in { opacity: 1; transform: none; }
-.pop .sw { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 14%, transparent); transition: transform 150ms cubic-bezier(.23, 1, .32, 1); position: relative; overflow: hidden; }
+.pop .sw { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 14%, transparent); transition: transform 150ms var(--u-ease); position: relative; overflow: hidden; }
 @media (hover: hover) { .pop .sw:hover { transform: scale(1.12); } }
 .pop .sw[aria-current] { box-shadow: 0 0 0 2px var(--u-pop), 0 0 0 3px var(--u-tx); overflow: visible; }
 .pop .sw.none { background: var(--u-tx); }
@@ -342,7 +343,7 @@ button.b:active { transform: scale(.97); }
 .findbar button:hover { background: var(--u-hover); color: var(--u-tx); }
 
 .toast { position: fixed; left: 50%; bottom: 72px; z-index: 3300; /* over every full-window layer (dialogs 3100, the switcher 3200): an arriving card or invite is never hidden under a backdrop */ display: flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 10px; background: var(--u-raised); color: var(--u-tx); font-size: 13px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); transform: translate(-50%, 8px); opacity: 0; pointer-events: none; transition: transform 200ms cubic-bezier(.23, 1, .32, 1), opacity 150ms ease-out; }
+  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); transform: translate(-50%, 8px); opacity: 0; pointer-events: none; transition: transform 200ms var(--u-ease), opacity 150ms ease-out; }
 .toast.show { transform: translate(-50%, 0); opacity: 1; }
 .toast:empty { visibility: hidden; transition: none; } /* the message and the class go together: its fade-out would play hidden, a quarter second of frames for nothing */
 .toast.has-action { gap: 12px; padding-right: 8px; pointer-events: auto; }
@@ -475,8 +476,10 @@ button.b:active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) {
   .olp, .lv-hl, .sb-list[data-ready] .sb-act, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo { transition: none !important; }
   .hm-page { animation: none !important; }
-  .tip { animation: none !important; }
-  .files { transition: none !important; }
+  .files, .upd-card { transition: none !important; }
+  /* fewer and gentler, not none: dialogs and tips still fade, they just don't move */
+  @keyframes tip-in { from { opacity: 0; } }
+  @keyframes tip-up { from { opacity: 0; } }
   button.b:active { transform: none; }
 }
 
@@ -563,6 +566,7 @@ button.b:active { transform: scale(.97); }
 .st-back { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; }
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-in { from { opacity: 0; transform: scale(.98) translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { @keyframes st-in { from { opacity: 0; } } } /* after the one above, so it wins */
 .st { width: min(1040px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px)); display: grid; grid-template-columns: 232px 1fr; border-radius: 16px; overflow: hidden; background: var(--u-panel); color: var(--u-tx);
   box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); outline: none; animation: st-in 200ms var(--u-ease); user-select: none; }
 .st svg { width: 16px; height: 16px; }
@@ -613,7 +617,7 @@ button.b:active { transform: scale(.97); }
 .st-seg button[data-on] { background: var(--u-ctl-on); box-shadow: var(--u-top); color: var(--u-tx); }
 .st-pens { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; max-width: 250px; }
 .st-pens button { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, calc(.25 * var(--u-sh))); transition: transform 120ms ease-out; }
-.st-pens button:hover { transform: scale(1.1); }
+@media (hover: hover) and (pointer: fine) { .st-pens button:hover { transform: scale(1.1); } }
 .st-pens button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--u-panel), 0 0 0 4px var(--u-tx); }
 .st-kbd { display: flex; gap: 6px; }
 .st-kbd kbd { min-width: 26px; height: 26px; padding: 0 7px; display: grid; place-items: center; border-radius: 6px; background: var(--u-ctl); box-shadow: var(--u-top); font: 12px var(--mono); color: var(--u-tx2); }

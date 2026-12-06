@@ -33,7 +33,7 @@ svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width:
 .tw-p .who { flex: 1; color: var(--u-tx2, #a1a1a6); font-size: 13.5px; }
 .tw-p:hover .who, .tw-p[data-on] .who { color: var(--u-tx, #ededed); }
 .tw-bar { width: 64px; height: 4px; border-radius: 2px; background: var(--u-ctl2, #2c2c30); overflow: hidden; }
-.tw-bar i { display: block; height: 100%; border-radius: 2px; background: var(--u-tx2, #a1a1a6); transition: width 300ms linear; }
+.tw-bar i { display: block; height: 100%; border-radius: 2px; background: var(--u-tx2, #a1a1a6); transition: transform 300ms linear; }
 .tw-p[data-on] .tw-bar i { background: var(--ink-ui, #00e5ff); }
 .tw-p .num { width: 44px; text-align: right; font-size: 16px; }
 .tw-p[data-on] .num { color: var(--ink-ui, #00e5ff); }
