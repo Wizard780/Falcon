@@ -155,7 +155,26 @@ function decorate(doc: PMNode, from: number, to: number): DecorationSet {
  *  the edit touched: mapping drops the mark from a paragraph Enter splits or Backspace joins (its edge
  *  moves), and the next measure finds the range unchanged, so it stayed skipped (blank) once the caret
  *  left it. Not decorate(): it marks by index, so paragraphs added above the screen would move the marks off it. */
-function remark(tr: Transaction, v: Win): DecorationSet {
+function remark(tr: Transaction, v: Win): Win {
+  const doc = tr.doc, old = tr.before, oldN = old.childCount, n = doc.childCount;
+  // the range moves with the edit, as the marks do: kept by index, a paragraph pasted or split above it would push the
+  // marks past its end and leave its first paragraph unmarked, a paragraph deleted above it the last one. The measure
+  // trusts the range, so that paragraph stayed blank on screen (drawn only while the caret was on or next to it)
+  const edge = (i: number, assoc: -1 | 1) => {
+    if (i >= oldN) return i - oldN + n; // past the end (a range not yet clamped) stays past the end
+    const $p = doc.resolve(tr.mapping.map(startsOf(old)[i], assoc));
+    // landed inside a paragraph (a join across the edge): it holds the range's text, so it's in
+    return $p.depth && assoc > 0 ? $p.index(0) + 1 : $p.index(0);
+  };
+  const from = Math.min(edge(v.from, -1), n), size = v.to - v.from;
+  let to = Math.max(from, edge(v.to, 1));
+  // a replace over the range (a file reloaded from disk, a long paste) would stretch it over everything inserted and
+  // build all of that for real: keep its size (the measure re-aims it). Growing by more than 64 means more than 64
+  // paragraphs were touched, so marks() rebuilds them by index and they still match the range
+  if (to - from > size + 64) to = from + size;
+  return { from, to, decos: marks(tr, v, from, to) };
+}
+function marks(tr: Transaction, v: Win, from: number, to: number): DecorationSet {
   const doc = tr.doc;
   let decos = v.decos.map(tr.mapping, doc);
   let lo = Infinity, hi = -Infinity;
@@ -168,14 +187,14 @@ function remark(tr: Transaction, v: Win): DecorationSet {
   const a = doc.resolve(Math.min(lo, doc.content.size)).index(0);
   const b = Math.min(doc.resolve(Math.min(hi, doc.content.size)).index(0), doc.childCount - 1);
   // a wide edit (replace all, a long paste): each find/remove below scans every mark, so rebuild once
-  if (b - a > 64) return decorate(doc, v.from, v.to);
+  if (b - a > 64) return decorate(doc, from, to);
   let pos = doc.resolve(Math.min(lo, doc.content.size)).posAtIndex(a, 0);
   const add: Decoration[] = [];
   for (let i = a; i <= b; i++) {
     const n = doc.child(i);
     // find() also returns the neighbours' marks that only touch this paragraph's edges
     decos = decos.remove(decos.find(pos, pos + n.nodeSize).filter((d) => d.from < pos + n.nodeSize && d.to > pos));
-    if (i >= v.from && i < v.to) add.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
+    if (i >= from && i < to) add.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
     pos += n.nodeSize;
   }
   return topSet((add.length ? decos.add(doc, add) : decos).find());
@@ -238,7 +257,7 @@ export const windowPlugin = new Plugin<Win>({
     apply(tr, v) {
       const w = tr.getMeta(windowKey) as { from: number; to: number } | undefined;
       if (w) return { ...w, decos: decorate(tr.doc, w.from, w.to) };
-      return tr.docChanged ? { ...v, decos: remark(tr, v) } : v;
+      return tr.docChanged ? remark(tr, v) : v;
     },
   },
   props: { decorations: (state) => windowKey.getState(state)!.decos, nodeViews: { paragraph: paragraphView } },

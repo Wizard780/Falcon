@@ -80,4 +80,42 @@ describe('near-screen window', () => {
     s = s.apply(s.tr.setMeta(windowKey, { from: 0, to: 1 }));
     expect(near(run(s, 9, splitBlockKeepMarks))).toBe('aaa bbb:SKIPPED _:SKIPPED ccc:SKIPPED');
   });
+  it('after edits the marks are exactly the range the window thinks it draws', () => {
+    // The measure only redraws when the range [from, to) stops covering the screen. If edits leave a paragraph in that
+    // range unmarked (lines deleted above it shift it in, lines pasted above push the marks past it), it stays blank on
+    // screen, drawn only while the caret is on or next to it.
+    let seed = 11;
+    const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    for (const [from, to] of [[24, 72], [0, 48], [48, 999]]) {
+      let s = EditorState.create({ doc: schema.nodes.doc.create(null, Array.from({ length: 120 }, (_, i) => p(`p${i}`))), plugins: [windowPlugin] });
+      s = s.apply(s.tr.setMeta(windowKey, { from, to }));
+      for (let k = 0; k < 300; k++) {
+        const tr = s.tr;
+        const inText = (pos: number) => { const $p = tr.doc.resolve(pos); return $p.parent.isTextblock ? pos : $p.pos + 1; };
+        const size = tr.doc.content.size, a = inText(1 + rand(size - 2)), b = inText(Math.min(size - 1, a + rand(k % 10 === 0 ? 400 : 12)));
+        const op = rand(4);
+        if (op === 0) tr.split(a);
+        else if (op === 1 && a < b) tr.deleteRange(a, b);
+        else if (op === 3) tr.insert(tr.doc.resolve(a).before(1), [p('new1'), p('new2'), p('new3')]);
+        else tr.insertText('x', a);
+        if (tr.doc.childCount < 30) continue; // keep the doc long enough to have a range in it
+        s = s.apply(tr);
+        const w = windowKey.getState(s)!;
+        const marked: number[] = [];
+        let pos = 0;
+        s.doc.forEach((n, _o, i) => { if (w.decos.find(pos, pos + n.nodeSize).some((d) => d.from === pos && d.to === pos + n.nodeSize)) marked.push(i); pos += n.nodeSize; });
+        const want = Array.from({ length: Math.max(0, Math.min(w.to, s.doc.childCount) - w.from) }, (_, i) => w.from + i);
+        expect(marked).toEqual(want);
+      }
+    }
+  });
+  it('a file reloaded over itself keeps the range its size, not every paragraph drawn', () => {
+    const many = (k: number) => Array.from({ length: k }, (_, i) => p(`p${i}`));
+    let s = EditorState.create({ doc: schema.nodes.doc.create(null, many(2000)), plugins: [windowPlugin] });
+    s = s.apply(s.tr.setMeta(windowKey, { from: 100, to: 200 }));
+    s = s.apply(s.tr.replaceWith(0, s.doc.content.size, schema.nodes.doc.create(null, many(2000)).content));
+    const w = windowKey.getState(s)!;
+    expect(w.to - w.from).toBe(100);
+    expect(w.decos.find().length).toBe(100);
+  });
 });
