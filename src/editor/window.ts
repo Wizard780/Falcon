@@ -166,7 +166,12 @@ function remark(tr: Transaction, v: Win): Win {
     // landed inside a paragraph (a join across the edge): it holds the range's text, so it's in
     return $p.depth && assoc > 0 ? $p.index(0) + 1 : $p.index(0);
   };
-  const from = Math.min(edge(v.from, -1), n), to = Math.max(from, edge(v.to, 1));
+  const from = Math.min(edge(v.from, -1), n), size = v.to - v.from;
+  let to = Math.max(from, edge(v.to, 1));
+  // a replace over the range (a file reloaded from disk, a long paste) would stretch it over everything inserted and
+  // build all of that for real: keep its size (the measure re-aims it). Growing by more than 64 means more than 64
+  // paragraphs were touched, so marks() rebuilds them by index and they still match the range
+  if (to - from > size + 64) to = from + size;
   return { from, to, decos: marks(tr, v, from, to) };
 }
 function marks(tr: Transaction, v: Win, from: number, to: number): DecorationSet {

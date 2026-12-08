@@ -109,4 +109,13 @@ describe('near-screen window', () => {
       }
     }
   });
+  it('a file reloaded over itself keeps the range its size, not every paragraph drawn', () => {
+    const many = (k: number) => Array.from({ length: k }, (_, i) => p(`p${i}`));
+    let s = EditorState.create({ doc: schema.nodes.doc.create(null, many(2000)), plugins: [windowPlugin] });
+    s = s.apply(s.tr.setMeta(windowKey, { from: 100, to: 200 }));
+    s = s.apply(s.tr.replaceWith(0, s.doc.content.size, schema.nodes.doc.create(null, many(2000)).content));
+    const w = windowKey.getState(s)!;
+    expect(w.to - w.from).toBe(100);
+    expect(w.decos.find().length).toBe(100);
+  });
 });
