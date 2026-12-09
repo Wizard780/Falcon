@@ -26,7 +26,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
-import { DropShelf } from './DropShelf';
+import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
 import type { Ctx } from './cc-sources';
 import type { FileHit } from './file-search';
@@ -2198,7 +2198,7 @@ export function App() {
         {toast?.msg}
         {toast?.action && <button onMouseDown={(e) => e.preventDefault()} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}
       </div>
-      <DropShelf onFiles={dropOpen} />
+      <DropZone onFiles={dropOpen} />
       <Tips />
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>

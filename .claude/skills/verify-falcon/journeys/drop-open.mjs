@@ -1,5 +1,5 @@
-// Drag a .docx onto the window: the shelf springs out of the top edge, grows when the file nears it, and the
-// drop opens the file as a tab. A non-.docx shows the shelf's "Word documents only"; pictures and SpeechDrop's
+// Drag a .docx onto the window: a drop zone covers the editor, closes its edge to solid once the file is over
+// it, and the drop opens the file as a tab. A non-.docx shows "Word documents only"; pictures and SpeechDrop's
 // room keep their own drops. Drags are DragEvents carrying a real DataTransfer, as Chromium hands them over.
 import fs from 'node:fs';
 import { openFalcon, SEED } from '../lib/falcon.mjs';
@@ -29,29 +29,32 @@ await page.evaluate(({ seed, DOCX }) => {
     drop() { clearInterval(drag.timer); return fire('drop', drag.x, drag.y); },
   };
 }, { seed, DOCX });
-const look = () => page.evaluate(() => document.querySelector('.shelf')?.className);
-const size = () => page.evaluate(() => { const r = document.querySelector('.shelf').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+const look = () => page.evaluate(() => document.querySelector('.dropzone')?.className);
+const shown = () => page.evaluate(() => getComputedStyle(document.querySelector('.dropzone')).visibility === 'visible');
+const covers = () => page.evaluate(() => { const a = document.querySelector('.dropzone').getBoundingClientRect(), b = document.querySelector('.f-main').getBoundingClientRect(); return [a.x, a.y, a.width, a.height].map(Math.round).join() === [b.x, b.y, b.width, b.height].map(Math.round).join(); });
 const W = await page.evaluate(() => innerWidth);
 
-want((await look()).includes('off') && (await size())[1] === 0, 'no shelf before a drag');
+want((await look()).includes('off') && !(await shown()), 'no drop zone before a drag');
 await f.shot('before');
 
-await page.evaluate(([x, y]) => window.__drag.start('docx', x, y), [W / 2, 500]);
+// over the toolbar first: the zone is up but the file isn't over it yet
+await page.evaluate(([x, y]) => window.__drag.start('docx', x, y), [W / 2, 40]);
 await page.waitForTimeout(700);
-want((await look()).includes('open') && !(await look()).includes('near'), `dragging a .docx opens the shelf (${await look()})`);
-want(JSON.stringify(await size()) === '[300,76]', `the shelf settles at 300x76 (${await size()})`);
-want(await page.textContent('.shelf-tx b') === 'Drop to open', 'it says Drop to open');
-await f.shot('shelf-open');
+want((await look()).includes('open') && !(await look()).includes('inside') && await shown(), `dragging a .docx shows the drop zone (${await look()})`);
+want(await covers(), 'the zone covers the whole editor');
+want(await page.textContent('.dz-mid b') === 'Drop to open', 'it says Drop to open');
+await f.shot('zone-open');
 
-await page.evaluate(([x, y]) => window.__drag.move(x, y), [W / 2 + 40, 110]);
+await page.evaluate(([x, y]) => window.__drag.move(x, y), [W / 2 + 120, 420]);
 await page.waitForTimeout(700);
-want((await look()).includes('near') && JSON.stringify(await size()) === '[340,92]', `near the shelf it grows to 340x92 (${await size()})`);
-want(await page.textContent('.shelf-tx b') === 'Release to open', 'and says Release to open');
-await f.shot('shelf-near');
+want((await look()).includes('inside'), `over the editor the zone is armed (${await look()})`);
+want(await page.textContent('.dz-mid b') === 'Release to open', 'and says Release to open');
+want(await page.evaluate(() => document.querySelector('.dropzone').style.getPropertyValue('--x') !== ''), 'the dot bloom follows the pointer');
+await f.shot('zone-inside');
 
 const tabsBefore = await page.locator('.doc-row .doc-nm').count();
 const taken = await page.evaluate(() => !window.__drag.drop()); // dispatchEvent is false when the drop was taken (preventDefault)
-want(taken, 'the shelf takes the drop');
+want(taken, 'the zone takes the drop');
 await page.waitForTimeout(120);
 want((await look()).includes('taking'), 'the drop plays the take-in');
 await f.shot('taking');
@@ -59,40 +62,40 @@ await page.locator('.doc-row .doc-nm[aria-label="Dropped Speech"]').waitFor({ ti
 want(await page.locator('.doc-row .doc-nm[aria-label="Dropped Speech"]').count() === 1, 'the dropped file opens as a tab named after it');
 want(await page.locator('.doc-row .doc-nm').count() <= tabsBefore + 1, 'at most one tab added (a blank Untitled gives way, as with Open)');
 want((await page.evaluate(() => window.__falconView.state.doc.textContent)).includes('needle'), 'the tab shows the dropped file\'s text');
-await page.waitForTimeout(700);
-want((await look()).includes('off') && (await size())[1] === 0, 'the shelf folds back up after the drop');
+await page.waitForTimeout(900);
+want((await look()).includes('off') && !(await shown()), 'the zone is gone after the drop');
 await f.shot('opened');
 
 // two at once: both open
 await page.evaluate(([x, y]) => window.__drag.start('two', x, y), [W / 2, 400]);
 await page.waitForTimeout(300);
-want(await page.textContent('.shelf-tx small') === '2 documents', 'two files say 2 documents');
+want(await page.textContent('.dz-mid small') === '2 documents', 'two files say 2 documents');
 await page.evaluate(() => window.__drag.drop());
 await page.locator('.doc-row .doc-nm[aria-label="Two"]').waitFor({ timeout: 5000 }).catch(() => {});
 want(await page.locator('.doc-row .doc-nm[aria-label="One"]').count() === 1 && await page.locator('.doc-row .doc-nm[aria-label="Two"]').count() === 1, 'both dropped files open');
-await page.waitForTimeout(700);
+await page.waitForTimeout(900);
 
-// a PDF: the shelf says no and the drop opens nothing
+// a PDF: the zone says no and the drop opens nothing
 const n = await page.locator('.doc-row .doc-nm').count();
 await page.evaluate(([x, y]) => window.__drag.start('pdf', x, y), [W / 2, 400]);
 await page.waitForTimeout(500);
-want((await look()).includes('reject') && await page.textContent('.shelf-tx b') === 'Falcon opens .docx files', `a PDF shows the no (${await look()})`);
+want((await look()).includes('reject') && await page.textContent('.dz-mid b') === 'Falcon opens .docx files', `a PDF shows the no (${await look()})`);
 await f.shot('reject');
 await page.evaluate(() => window.__drag.drop());
 await page.waitForTimeout(600);
-want(await page.locator('.doc-row .doc-nm').count() === n && (await look()).includes('off'), 'dropping it opens nothing and the shelf closes');
+want(await page.locator('.doc-row .doc-nm').count() === n && (await look()).includes('off'), 'dropping it opens nothing and the zone closes');
 
-// leaving the window closes the shelf
+// leaving the window closes the zone
 await page.evaluate(([x, y]) => window.__drag.start('docx', x, y), [W / 2, 400]);
 await page.waitForTimeout(300);
 await page.evaluate(() => window.__drag.release());
 await page.waitForTimeout(400);
-want((await look()).includes('off'), 'dragging out of the window closes the shelf');
+want((await look()).includes('off'), 'dragging out of the window closes the zone');
 
-// a picture is the editor's (it goes into the doc): no shelf
+// a picture is the editor's (it goes into the doc): no drop zone
 await page.evaluate(([x, y]) => window.__drag.start('png', x, y), [W / 2, 400]);
 await page.waitForTimeout(300);
-want((await look()).includes('off'), 'an image drag shows no shelf');
+want((await look()).includes('off'), 'an image drag shows no drop zone');
 await page.evaluate(() => window.__drag.release());
 
 await f.done();
