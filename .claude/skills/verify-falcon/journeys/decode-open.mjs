@@ -1,5 +1,6 @@
 // Labs > Decode on open: a file opened through Open… decodes in over the page (a canvas.decode-in for ~1.5s),
-// a key finishes it at once, switching tabs never plays it, and turning the Labs toggle off stops it.
+// a key finishes it at once, switching tabs never plays it, with Slots on it plays over the slot the file went
+// into, and turning the Labs toggle off stops it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,5 +64,30 @@ await openFile(copy('Third File.docx'));
 await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].some((b) => b.getAttribute('aria-label') === 'Third File'));
 await page.waitForTimeout(600);
 want((await log()).length === 0, 'with it off, opening a file plays nothing');
+
+// 5. Slots on: the file shows in a slot's pane (the main page is hidden), so it decodes over that pane
+await page.evaluate(() => localStorage.setItem('falcon.decodeOpen', 'on'));
+const s = await openFalcon('decode-open-slots', { viewport: { width: 1440, height: 900 }, storage: { 'falcon.slots': 'on' } });
+await s.page.evaluate(() => {
+  window.__dl = [];
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains('decode-in')) { const r = n.getBoundingClientRect(); window.__dl.push([r.x, r.y, r.width, r.height].map(Math.round).join()); } })
+    .observe(document.body, { childList: true });
+});
+const slotOpen = async (name, slot) => {
+  await s.page.evaluate(() => { window.__dl = []; });
+  const [fc] = await Promise.all([s.page.waitForEvent('filechooser'), s.page.click('.tools [aria-label="Open…"]')]);
+  await fc.setFiles(copy(name));
+  if (slot) { await s.page.waitForSelector('.slot-ask'); await s.page.keyboard.press(String(slot)); }
+  await s.page.waitForSelector('canvas.decode-in', { timeout: 3000 }).catch(() => {});
+  return s.page.evaluate(() => window.__dl);
+};
+const one = await slotOpen('Slot One.docx');
+s.want(one.length === 1, `Slots: the first file decodes (${JSON.stringify(one)})`);
+await s.page.waitForTimeout(1700);
+const two = await slotOpen('Slot Two.docx', 2);
+await s.page.waitForTimeout(400); await s.shot('slot-2-mid-decode');
+const right = await s.page.evaluate(() => Math.max(...[...document.querySelectorAll('.f-scroll')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => Math.round(e.getBoundingClientRect().x))));
+s.want(two.length === 1 && +two[0].split(',')[0] === right, `Slots: a file opened into slot 2 decodes over slot 2's pane (${JSON.stringify(two)}, pane x ${right})`);
+await s.done();
 
 await f.done();
