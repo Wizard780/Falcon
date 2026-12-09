@@ -3,6 +3,7 @@ import { bridge, type SdFile, type SdResult } from '../editor/host';
 import type { Ask } from './Confirm';
 import { SvgIcon } from './icons';
 import { readJson, safeSet } from './storage';
+import { SdDropBox } from './SdDropBox';
 import './speechdrop.css';
 
 /**
@@ -87,6 +88,9 @@ export function SpeechDrop(props: {
   const [fresh, setFresh] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState<string | null>(null); // "Uploading 1AC.docx…"
   const [drag, setDrag] = useState(false);
+  const [sending, setSending] = useState<string | null>(null); // the file going up, for the upload box
+  const [sent, setSent] = useState<string | null>(null); // the one that just went
+  const sentTimer = useRef(0);
   const [at, setAt] = useState(0);
   const here = useRef<string | null>(null); // the room this tab is in right now, for answers that come back after leaving it
   const known = useRef<Set<number> | null>(null);
@@ -141,19 +145,24 @@ export function SpeechDrop(props: {
     return true;
   }, [api, take, flash]);
 
-  const leave = () => { here.current = null; setRoom(null); setFiles([]); setFresh(new Set()); known.current = null; };
+  const leave = () => { here.current = null; setRoom(null); setSent(null); setFiles([]); setFresh(new Set()); known.current = null; };
 
   const send = useCallback(async (name: string, data: Uint8Array) => {
     if (!api || !room || here.current !== room.code) return; // left mid-batch: the rest stay unsent
     uploading.current.add(name);
     setBusy(`Uploading ${name}…`);
+    setSending(name);
+    setSent(null);
     let r: SdResult<{ files: SdFile[]; index: number | null }>;
     try { r = await api.upload(room.code, name, data); }
-    finally { setBusy(null); }
+    finally { setBusy(null); setSending(null); }
     if (!r.ok) { uploading.current.delete(name); flash(`Couldn't upload ${name}: ${say(r.error)}`); return; }
     if (r.value.index !== null) setMine(room.code, r.value.index, true);
     if (here.current === room.code) { setOwned(mine(room.code)); take(r.value.files, false); }
     uploading.current.delete(name);
+    setSent(name);
+    clearTimeout(sentTimer.current);
+    sentTimer.current = window.setTimeout(() => setSent(null), 2200);
     flash(`Uploaded ${name} to ${room.name}`);
   }, [api, room, take, flash]);
 
@@ -258,7 +267,8 @@ export function SpeechDrop(props: {
                 <button className="hm-act sd-leave" onClick={leave}><span>Leave room</span></button>
               </div>
             </header>
-            <p className="sd-busy" role="status">{busy ?? (files.length ? '' : 'Waiting for uploads… Drop files here or use Upload')}</p>
+            <SdDropBox room={room.name} state={{ drag, sending, sent }} onPick={() => void uploadPicked()} />
+            <p className="sd-busy" role="status">{busy && !sending ? busy : ''}</p>
             <div className="sd-list" role="list" aria-label="Files in the room">
               {files.map((f, i) => {
                 const own = owned[f.index] !== undefined;
@@ -278,7 +288,6 @@ export function SpeechDrop(props: {
               })}
             </div>
             {files.length > 1 && <p className="hm-keys"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>↵</kbd> open</p>}
-            <div className={`sd-drop${drag ? ' on' : ''}`} aria-hidden="true"><SvgIcon name="upload" /><b>Drop to upload to {room.name}</b></div>
           </>
         ) : <Lobby join={join} make={async (name) => {
           const r = await api.make(name);

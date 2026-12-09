@@ -40,13 +40,28 @@
 .sd-x:hover { background: var(--u-hover); color: var(--u-tx); }
 .sd .hm-keys { margin-top: 16px; }
 
-/* a file dragged over the room */
-.sd-drop { position: fixed; inset: 16px 16px 16px calc(var(--strip-w) + 16px); z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border-radius: 16px;
-  background: color-mix(in srgb, var(--u-deep) 86%, transparent); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink-ui) 60%, transparent); color: var(--u-tx); font-size: 15px;
-  opacity: 0; pointer-events: none; transition: opacity 150ms var(--u-ease); }
-.sd-drop svg { width: 28px; height: 28px; color: var(--ink-ui); }
-.sd-drop b { font-weight: 500; }
-.sd-drop.on { opacity: 1; }
+/* the upload box above the files: the drop zone's dot grid in a box (SdDropBox.tsx draws the canvas) */
+.sd-box { position: relative; display: block; width: 100%; height: 124px; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: var(--u-card); box-shadow: var(--u-top);
+  color: var(--u-tx); font: inherit; text-align: center; cursor: pointer; transition: background 150ms var(--u-ease); }
+.sd-box:hover:not(:disabled) { background: color-mix(in srgb, var(--u-card) 70%, var(--u-hover)); }
+.sd-box:disabled { cursor: progress; }
+.sd-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sd .sd-box-edge { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.sd-box-edge rect { width: calc(100% - 1.5px); height: calc(100% - 1.5px); fill: none; stroke: color-mix(in srgb, var(--u-tx) 22%, transparent); stroke-width: 1.5; stroke-dasharray: 6 6; transition: stroke .2s; }
+.sd-box:hover .sd-box-edge rect { stroke: color-mix(in srgb, var(--u-tx) 40%, transparent); }
+.sd-box.drag .sd-box-edge rect { stroke: var(--u-tx); animation: dz-march .6s linear infinite; }
+.sd-box.sending .sd-box-edge rect, .sd-box.sent .sd-box-edge rect { stroke: color-mix(in srgb, var(--u-tx) 40%, transparent); }
+.sd-box-mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+/* the words sit on pads of the box's own color, so the dots never run under them */
+.sd-box-mid b, .sd-box-mid small { max-width: calc(100% - 48px); padding: 0 6px; border-radius: 4px; background: var(--u-card); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-box-mid b { font-size: 14px; font-weight: 500; }
+.sd-box-mid small { margin-top: 4px; font: 12px var(--mono); color: var(--u-mut); }
+.sd-box-ic { display: grid; place-items: center; width: 32px; height: 32px; margin-bottom: 10px; border-radius: 8px; background: var(--u-card); box-shadow: inset 0 0 0 1px var(--u-line), var(--u-top), 0 4px 14px rgba(0, 0, 0, .3);
+  color: var(--u-mut); transition: translate .3s var(--u-ease), color .2s; }
+.sd-box.drag .sd-box-ic { translate: 0 -3px; color: var(--u-tx); }
+.sd-box.sent .sd-box-ic, .sd-box.sending .sd-box-ic { color: var(--ink-ui); }
+.sd-box:focus-visible { outline: 2px solid color-mix(in srgb, var(--u-tx) 50%, transparent); outline-offset: 2px; }
+.sd-busy { margin-top: 10px; }
 
 /* the lobby: the code box, rooms joined before, and making a room */
 .sd-form { margin-bottom: 28px; }
@@ -66,4 +81,4 @@
 .sd button:focus-visible { outline: 2px solid color-mix(in srgb, var(--u-tx) 50%, transparent); outline-offset: -2px; }
 .sd .sd-f:focus-visible { outline: none; }
 
-@media (prefers-reduced-motion: reduce) { .sd, .sd.open, .sd-drop, .sd-x { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .sd, .sd.open, .sd-x, .sd-box, .sd-box-ic { transition: none !important; } .sd-box.drag .sd-box-edge rect { animation: none; } }
