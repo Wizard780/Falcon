@@ -12,8 +12,8 @@ const M = schema.marks;
 
 export const autoBridgeSetting: SettingSpec = {
   section: 'Formatting gaps', key: 'falcon.autoBridge', kind: 'toggle', default: true,
-  label: 'Bridge formatting across gaps automatically',
-  hint: 'Formatting a word next to a formatted word also formats the space between them. Fix Formatting Gaps in the Doc menu works either way.',
+  label: 'Bridge highlighting across gaps automatically',
+  hint: 'Highlighting a word next to a highlighted word also highlights the space between them. Underline never spreads to the space. Fix Formatting Gaps in the Doc menu works either way.',
 };
 export const gapClassSetting: SettingSpec = {
   section: 'Formatting gaps', key: 'falcon.bridgeGaps', kind: 'choice', default: 'space', // a comma between two underlined words stays plain
@@ -54,16 +54,11 @@ function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void) {
 }
 
 const ptOf = (n: PMNode) => M.size.isInSet(n.marks)?.attrs.pt ?? (M.cite.isInSet(n.marks) ? 13 : 11);
-const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType) => {
-  let all = to > from;
-  doc.nodesBetween(from, to, (n) => { if (n.isText && !type.isInSet(n.marks)) all = false; return all; });
-  return all;
-};
 
 /**
  * Bring a gap's marks in line with its two bookends: a mark both carry spans the gap (the left one's color
  * wins), a mark they disagree on comes off it. `named` covers underline, emphasis and cite; the automatic
- * bridge after a highlight leaves those alone, since whatever the gap carries there was set on purpose.
+ * bridge only ever takes those off a gap, never puts them on, and leaves them alone after a highlight.
  * Marks are added over `mod` and stripped over `strip` (both default to the whole gap).
  */
 function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod?: Span; strip?: Span }) {
@@ -74,14 +69,20 @@ function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod
   const both = (t: MarkType) => (t.isInSet(L) && t.isInSet(R) ? t.isInSet(L)! : null);
   if (o.named) {
     const lu = !!(M.underline.isInSet(L) || M.emphasis.isInSet(L)), ru = !!(M.underline.isInSet(R) || M.emphasis.isInSet(R));
-    const ee = !!both(M.emphasis);
-    // Emphasis on both sides keeps a continuous emphasized phrase whole. Otherwise two read words are joined
-    // with underline: always when typing a format (the read-aloud join), and for mixed underline/emphasis by hand.
-    if (ee && (!o.auto || fullyHas(tr.doc, mod.from, mod.to, M.emphasis))) add.push(M.emphasis.create());
-    else if (lu && ru) add.push(M.underline.create());
-    else off.push(M.underline, M.emphasis);
     const cite = both(M.cite);
-    cite ? add.push(cite) : off.push(M.cite);
+    if (o.auto) {
+      // Formatting a word never underlines the space next to it: the gap keeps what it had, unless the
+      // bookends disagree, when a stray underline, emphasis or cite comes off it.
+      if (!(lu && ru)) off.push(M.underline, M.emphasis);
+      if (!cite) off.push(M.cite);
+    } else {
+      // Fix Formatting Gaps: emphasis on both sides keeps an emphasized phrase whole; otherwise two read
+      // words are joined with underline.
+      if (both(M.emphasis)) add.push(M.emphasis.create());
+      else if (lu && ru) add.push(M.underline.create());
+      else off.push(M.underline, M.emphasis);
+      cite ? add.push(cite) : off.push(M.cite);
+    }
   }
   for (const t of [M.highlight, M.shading]) { const m = both(t); m ? add.push(m) : off.push(t); }
   if (!o.auto) {
