@@ -22,7 +22,7 @@ const rows = () => page.$$eval('.doc-row', (rs) => rs.map((r) => ({
 const goto = async (label) => { await page.click(`.doc-row .doc-nm[aria-label="${label}"]`); await page.mouse.move(800, 600); await page.waitForTimeout(500); };
 const caretIn = async (text) => { await page.click(`.ProseMirror :text("${text}")`); await page.waitForTimeout(100); };
 const send = async () => { await page.keyboard.press('Backquote'); await page.waitForTimeout(300); };
-const toast = async () => (await page.textContent('.toast')).trim();
+const toast = async () => (await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).trim();
 const speechMap = async () => { await goto(SPEECH); return f.markMap(); };
 const caretPara = () => page.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
 
@@ -36,7 +36,7 @@ want(after[0].on && !after[1].on, 'the source file is still the open one');
 want((await f.markMap()) === seed && !(await f.markMap()).includes('`'), 'the source text is unchanged and has no `');
 want(!after[0].unsaved && after[1].unsaved, 'only the speech doc is marked unsaved');
 want((await caretPara()).startsWith('Global growth'), 'the caret did not move in the source');
-want((await toast()) === 'Sent “Growth is slowing” to SpeechUndo', `toast names the send and offers Undo: ${await toast()}`);
+want((await toast()) === 'Sent “Growth is slowing” to Speech' && (await page.locator('.toast:not(.gone) .tst-acts button:has-text("Undo")').count()) > 0, `toast names the send and offers Undo: ${await toast()}`);
 await f.shot('first-send');
 
 want((await speechMap()) === CARD1, 'the speech doc holds card 1: tag, cite and body');
@@ -47,7 +47,7 @@ await f.shot('speech-doc');
 await goto('seed');
 await caretIn('Warming Block');
 await send();
-await page.click('.toast button');
+await page.click('.toast:not(.gone) .tst-acts button >> nth=-1');
 want((await speechMap()) === CARD1, 'Undo on the toast removes the last send while the speech doc is in the background');
 
 await goto('seed');
@@ -64,7 +64,7 @@ await goto('seed');
 await caretIn('Warming Block');
 await send();
 await goto(SPEECH);
-await page.click('.toast button');
+await page.click('.toast:not(.gone) .tst-acts button >> nth=-1');
 await page.waitForTimeout(200);
 want((await f.markMap()) === CARD1, 'Undo on the toast works once the speech doc is the open one');
 
@@ -79,7 +79,7 @@ await caretIn('Warming Block');
 await send();
 await goto(SPEECH);
 await page.keyboard.type('x');
-await page.click('.toast button');
+await page.click('.toast:not(.gone) .tst-acts button >> nth=-1');
 const typed = await f.markMap();
 want(typed.endsWith('The needle finds this line.x') && (await toast()).includes('has changed since'), `Undo steps aside once the speech doc was edited: ${await toast()}`);
 await page.keyboard.press(`${MOD}+z`);

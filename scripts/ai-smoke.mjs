@@ -63,7 +63,7 @@ await win.keyboard.type('john smith 2024 https://example.com/a');
 await win.keyboard.press(`${MOD}+a`);
 await win.keyboard.press(`${MOD}+Shift+x`);
 await win.waitForTimeout(300);
-want(seen.length === 0 && (await win.textContent('.toast')).includes('Settings > AI'), 'with AI off nothing is sent and it says where to turn it on');
+want(seen.length === 0 && (await win.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).includes('Settings > AI'), 'with AI off nothing is sent and it says where to turn it on');
 
 // settings
 await win.click('.fstrip [aria-label="Settings"]');
@@ -159,7 +159,7 @@ await win.keyboard.press('Enter');
 await win.waitForSelector('.cf');
 want((await win.textContent('.cf')).includes('2 cites go'), 'it says how many requests before it starts');
 await win.click('.cf-ok');
-await win.waitForFunction((n) => document.querySelector('.toast')?.textContent.includes(`${n} cites reformatted`), 2, { timeout: 8000 });
+await win.waitForFunction((n) => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg.includes(`${n} cites reformatted`), 2, { timeout: 8000 });
 want(seen.length === before + 2, `two requests: ${seen.length - before}`);
 want((await win.textContent(editor)).includes('some body text'), 'body text left alone');
 await win.screenshot({ path: 'shots/ai-reformatted.png' });
@@ -186,7 +186,7 @@ await win.waitForFunction(() => document.querySelector('.ProseMirror').textConte
 want(seen.at(-1).body.model === 'vendor/some-model:v2', `the pasted model goes out as is: ${seen.at(-1).body.model}`);
 want(seen.at(-1).body.fallbacks === undefined, 'no fallbacks on a model that may not take them');
 want(!(await win.textContent(editor)).includes('jane doe 2020'), 'a plain answer replaces the selection');
-await win.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('F8'), null, { timeout: 3000 });
+await win.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg.includes('F8'), null, { timeout: 3000 });
 want(true, 'it says the name and date still need marking');
 
 // four or more authors: one line each, in one paragraph; cite mark on the lead, plain bold on the co-authors
@@ -257,7 +257,7 @@ await win.keyboard.type('ann lee 2021');
 await win.keyboard.press('Shift+Home');
 const beforeRouter = seen.length;
 await win.keyboard.press(`${MOD}+Shift+x`);
-await win.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('Paste an OpenRouter model'), null, { timeout: 3000 });
+await win.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg.includes('Paste an OpenRouter model'), null, { timeout: 3000 });
 want(seen.length === beforeRouter, 'with no model pasted nothing is sent and it says so');
 await win.click('.fstrip [aria-label="Settings"]');
 await win.click('.st-nav >> text=AI');

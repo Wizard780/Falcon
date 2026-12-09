@@ -24,7 +24,7 @@ await first.waitForSelector('.ProseMirror', { state: 'attached' });
 const editors = async () => { const out = []; for (const p of app.windows()) if (await p.locator('.ProseMirror').count().catch(() => 0)) out.push(p); return out; };
 const names = (p) => p.evaluate(() => [...document.querySelectorAll('.doc-nm')].map((b) => b.getAttribute('aria-label')));
 const page = async (n) => { for (const p of await editors()) if ((await names(p)).includes(n)) return p; return null; };
-const toast = (p) => p.evaluate(() => document.querySelector('.toast')?.textContent ?? '');
+const toast = (p) => p.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '');
 const anyToast = async (re) => { for (const p of await editors()) { const x = await toast(p).catch(() => ''); if (re.test(x)) return { p, x }; } return false; };
 await until(async () => (await names(first)).includes('One'));
 await first.click('.fstrip [aria-label="Settings"]');

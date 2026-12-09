@@ -84,6 +84,6 @@ await page.keyboard.type('speech doc, or stop');
 await page.waitForTimeout(300);
 await page.keyboard.press('Enter');
 await page.waitForTimeout(300);
-const toast = await page.textContent('.toast').catch(() => '');
+const toast = await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '').catch(() => '');
 want(/is the speech doc now/.test(toast), `the command makes the open file the speech doc: ${toast}`);
 await f.done();

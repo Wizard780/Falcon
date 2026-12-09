@@ -202,7 +202,7 @@ await page.waitForTimeout(300);
 await page.locator(`.fs-docs .doc-nm[aria-label="${ro[2]}"]`).click({ modifiers: ['Shift'] });
 await away();
 await page.waitForTimeout(200);
-want((await page.textContent('.toast')).includes('You can join up to 2 files'), 'Shift-clicking a third file past the max says so');
+want((await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).includes('You can join up to 2 files'), 'Shift-clicking a third file past the max says so');
 want((await panes()).length === 2, 'and the split stays at two');
 await f.shot('max');
 await page.keyboard.press('Escape');

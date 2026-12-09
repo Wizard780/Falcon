@@ -110,7 +110,7 @@ const r = await fetch(`${RELAY}/v1/inbox/${await inboxId(parsed.pub)}`, { method
 want(r.status === 201, `the partner's card was stored by the relay (${r.status})`);
 await win.click('.ProseMirror:not(.hm-doc)');
 await win.keyboard.type('Typing here.');
-const toastSeen = await win.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Card from Robin'), null, { timeout: 15000 }).then(() => true, () => false);
+const toastSeen = await win.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Card from Robin'), null, { timeout: 15000 }).then(() => true, () => false);
 want(toastSeen, 'desktop: a toast says Robin sent a card');
 want(await win.isVisible('.fstrip [aria-label="Sharing, 1 card waiting"] .share-n'), "desktop: the rail's Sharing button counts the card waiting");
 want((await railEnd(win)).join(' | ') === 'Sharing, 1 card waiting | Check for updates | Settings', `desktop, no update: Sharing sits directly above Check for updates (${(await railEnd(win)).join(' | ')})`);
@@ -127,8 +127,8 @@ want(map === 'normal: Typing here.\ntag: Desktop gets cards\nnormal: [Lee 25]{ci
 await win.click('.ProseMirror:not(.hm-doc) :text("Desktop gets cards")');
 await command(win, 'send card');
 await win.keyboard.press('Enter');
-await win.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
-want((await win.textContent('.toast')).trim() === 'Sent “Desktop gets cards” to Robin', 'desktop: Send Card to… sends it back');
+await win.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
+want((await win.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).trim() === 'Sent “Desktop gets cards” to Robin', 'desktop: Send Card to… sends it back');
 // the partner collects it the way Falcon does: prove the key, take the card, ack it
 const inbox = await inboxId(partner.pub);
 const got = await new Promise((resolve, reject) => {

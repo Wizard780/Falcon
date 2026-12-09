@@ -15,7 +15,7 @@ async function open(f, file) {
   const name = path.basename(file).replace(/\.(docx|pdf)$/i, '');
   const [fc] = await Promise.all([f.page.waitForEvent('filechooser'), f.page.click('.tools [aria-label="Open…"]')]);
   await fc.setFiles(file);
-  await f.page.waitForSelector(`.doc-row .doc-nm[aria-label="${name}"]`, { timeout: 30000 }).catch(async () => { await f.shot('open-failed'); throw new Error(`${name} didn't open: ${await f.page.locator('.toast').textContent().catch(() => '')}`); });
+  await f.page.waitForSelector(`.doc-row .doc-nm[aria-label="${name}"]`, { timeout: 30000 }).catch(async () => { await f.shot('open-failed'); throw new Error(`${name} didn't open: ${await f.page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '').catch(() => '')}`); });
   await f.page.waitForTimeout(400);
 }
 
@@ -40,15 +40,14 @@ const saved = `${f.out}/card-tagged.docx`;
 await dl.saveAs(saved);
 
 await open(f, UNSTYLED);
-const toast = page.locator('.toast');
-await toast.waitFor({ state: 'visible' });
-const toastText = (await toast.textContent()) ?? '';
+await page.locator('.toast:not(.gone)').last().waitFor({ state: 'visible' });
+const toastText = await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '');
 want(/no Verbatim styles/.test(toastText), `opening an unstyled .docx offers Auto-Format ("${toastText}")`);
 const beforeFix = await f.markMap();
 fs.writeFileSync(`${f.out}/unstyled-before.markmap.txt`, beforeFix + '\n');
 want(!/^tag:/m.test(beforeFix), 'the unstyled file opens with no tags');
 await f.shot('unstyled-opened');
-await page.locator('.toast button', { hasText: 'Auto-Format' }).click();
+await page.locator('.toast:not(.gone) .tst-acts button', { hasText: 'Auto-Format' }).last().click();
 await page.waitForTimeout(300);
 const afterFix = await f.markMap();
 fs.writeFileSync(`${f.out}/unstyled-after.markmap.txt`, afterFix + '\n');

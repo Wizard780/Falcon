@@ -37,7 +37,7 @@ const setSwitch = async (p) => {
   await p.click('[role=switch][aria-label="Open files in new windows"]');
   await p.keyboard.press('Escape');
 };
-const toast = (p) => p.evaluate(() => document.querySelector('.toast')?.textContent ?? '');
+const toast = (p) => p.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '');
 const speechText = (p) => p.evaluate(() => window.__falconView.state.doc.textContent);
 const caretInCard = (p) => p.evaluate(() => {
   const v = window.__falconView; let at = -1;
@@ -101,7 +101,7 @@ const speech = await page('Speech');
 want(await until(async () => (await speechText(speech)).length > 20), 'the card landed in it');
 want(await until(async () => /^Sent/.test(await toast(onePage))), `the sender says so: "${await toast(onePage)}"`);
 const once = await speechText(speech);
-await onePage.locator('.toast button').click();
+await onePage.locator('.toast:not(.gone) .tst-acts button').last().click();
 want(await until(async () => (await speechText(speech)).length < once.length), 'Undo on the toast takes it back in the other window');
 const three1 = await page('Three');
 await caretInCard(three1);

@@ -114,10 +114,10 @@ want(await until(async () => (await boxLook()).includes('idle'), 4000), 'the box
 await win.click('.fs-docs .doc-nm[aria-label="Untitled"]');
 want(!(await win.$('section.sd.open')), 'clicking the doc tab shows the doc');
 mock.rooms.get('abc234').files.push({ name: 'Neg 2NC.docx', ctime: Date.now(), bytes: seedDocx });
-want(await until(async () => (await win.textContent('.toast'))?.includes('New in SpeechDrop: Neg 2NC.docx'), 9000), 'a new file in the room shows a toast');
+want(await until(async () => (await win.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).includes('New in SpeechDrop: Neg 2NC.docx'), 9000), 'a new file in the room shows a toast');
 want(!!(await win.$('.fs-docs .sd-tab .dot.new')), 'and a dot on the SpeechDrop tab');
 await shot('3-new-file-toast');
-await win.click('.toast button');
+await win.locator('.toast:not(.gone) .tst-acts button').last().click();
 await win.waitForSelector('section.sd.open');
 want(await win.$eval('.sd-row[data-fresh] .nm', (n) => n.textContent).catch(() => null) === 'Neg 2NC.docx', 'Show opens the tab with the new file marked');
 await win.waitForTimeout(350);

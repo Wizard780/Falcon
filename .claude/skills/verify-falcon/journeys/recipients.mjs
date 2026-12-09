@@ -15,7 +15,7 @@ async function journey(theme) {
   const { page, want } = f;
   const wait = (ms) => page.waitForTimeout(ms);
   const names = (root = '.st') => page.$$eval(`${root} .rcp-row .rcp-nm`, (x) => x.map((n) => n.value));
-  const toast = async () => (await page.textContent('.toast').catch(() => '')).trim();
+  const toast = async () => (await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '').catch(() => '')).trim();
   const command = async (text) => {
     await page.keyboard.press(`${MOD}+Shift+Space`);
     await page.waitForSelector('.cc input');
@@ -133,7 +133,7 @@ async function journey(theme) {
   await wait(250);
   await page.click('.ProseMirror:not(.hm-doc) :text("Trade solves war")');
   want((await command('send card to starred')) === 'Send Card to starred recipient', 'the command center finds Send Card to starred recipient');
-  await page.waitForFunction(() => /Maya Ortiz/.test(document.querySelector('.toast')?.textContent ?? '') && !/Sending/.test(document.querySelector('.toast')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => {});
+  await page.waitForFunction(() => /Maya Ortiz/.test([...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '') && !/Sending/.test([...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? ''), null, { timeout: 15000 }).catch(() => {});
   want(/Couldn't reach Maya Ortiz's relay/.test(await toast()) && !(await page.$('.co-send')), `Send Card to starred goes straight to Maya Ortiz, no list (${await toast()})`);
 
   // remove: the row folds shut where it is, focus moves on

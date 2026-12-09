@@ -52,7 +52,7 @@ const B = await openFalcon('send-card/b');
 const want = A.want;
 for (const f of [A, B]) await f.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 const wait = (f, ms) => f.page.waitForTimeout(ms);
-const toast = async (f) => (await f.page.textContent('.toast')).trim();
+const toast = async (f) => (await f.page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')).trim();
 const command = async (f, text) => {
   await f.page.keyboard.press(`${MOD}+Shift+Space`);
   await f.page.waitForSelector('.cc input');
@@ -146,13 +146,13 @@ want((await command(A, 'send card')) === 'Send Card to…', 'A: the command cent
 want((await A.page.textContent('#co-st')) === 'Send “Growth is slowing” to…', 'A: the picker names the card at the caret');
 await A.shot('a-send-picker');
 await A.page.keyboard.press('Enter');
-await A.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
+await A.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
 want((await toast(A)) === 'Sent “Growth is slowing” to Blake', `A: the toast says it went (${await toast(A)})`);
 want(reqs.join() === 'POST', `A: one POST to B's relay (relay 2, not A's own) and no preflight (${reqs.join()}); relay saw ${(R2.log.match(/OPTIONS \/v1/g) ?? []).length} OPTIONS`);
 // (the all-zero inbox is the Relay box checking A's relay when it was entered: no card goes there)
 want(!/OPTIONS \/v1/.test(R2.log) && !/POST \/v1\/inbox\/(?!0{64})/.test(R1.log), "B's relay log has no OPTIONS request, and A's relay saw no card POSTed");
 
-await B.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Card from'), null, { timeout: 15000 }).catch(() => {});
+await B.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Card from'), null, { timeout: 15000 }).catch(() => {});
 await B.page.keyboard.type('it arrives.');
 const bText = await B.page.evaluate(() => window.__falconView.state.doc.textContent);
 want((await toast(B)).startsWith("Card from a code not in your recipients, who says they're Avery: “Growth is slowing”"), `B: a toast says a card came (${await toast(B)})`);
@@ -190,10 +190,10 @@ B.page.on('request', (r) => { if (/\/v1\/inbox\//.test(r.url()) && r.method() ==
 await B.page.click('.ProseMirror:not(.hm-doc) :text("Global")');
 want((await command(B, 'send card')) === 'Send Card to…', 'B: Send Card to…');
 await B.page.keyboard.press('Enter');
-await B.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
+await B.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Sent'), null, { timeout: 10000 }).catch(() => {});
 want((await toast(B)) === 'Sent “Growth is slowing” to Avery', `B: sent back to Avery (${await toast(B)})`);
 want(backReqs.join() === RELAY, `B's card went to A's relay, relay 1 (${backReqs.join()})`);
-want(await A.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Card from'), null, { timeout: 15000 }).then(() => true, () => false), `A: the card from Blake arrives through A's own relay (${await toast(A)})`);
+want(await A.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Card from'), null, { timeout: 15000 }).then(() => true, () => false), `A: the card from Blake arrives through A's own relay (${await toast(A)})`);
 
 // light theme screens
 await command(B, 'theme light');
@@ -248,7 +248,7 @@ R2.stop();
 await wait(A, 1500);
 await command(A, 'send card');
 await A.page.keyboard.press('Enter');
-await A.page.waitForFunction(() => !document.querySelector('.toast')?.textContent?.startsWith('Sending'), null, { timeout: 10000 }).catch(() => {});
+await A.page.waitForFunction(() => ![...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Sending'), null, { timeout: 10000 }).catch(() => {});
 want((await toast(A)) === "Couldn't reach Blake's relay. Check the wifi, then send it again", `B's relay stopped: A's send says it failed, and whose relay (${await toast(A)})`);
 await command({ page: B2 }, 'card sharing');
 await B2.waitForFunction(() => /^Can't reach the relay/.test(document.querySelector('.co-line')?.textContent ?? ''), null, { timeout: 10000 }).catch(() => {});
@@ -289,9 +289,9 @@ await C.page.keyboard.type('A tag to send');
 await command(C, 'send card');
 want((await C.page.textContent('.co-send .co-line')) === NO_RELAY, 'no relay: the picker says so');
 await C.page.keyboard.press('Enter'); // Avery: their code carries their relay
-await C.page.waitForFunction(() => /^Sent|^Couldn/.test(document.querySelector('.toast')?.textContent ?? ''), null, { timeout: 10000 }).catch(() => {});
+await C.page.waitForFunction(() => /^Sent|^Couldn/.test([...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? ''), null, { timeout: 10000 }).catch(() => {});
 want((await toast(C)) === 'Sent “A tag to send” to Avery', `no relay of its own: C can still send to Avery, through Avery's relay (${await toast(C)})`);
-want(await A.page.waitForFunction(() => /^Card from a code not in your recipients: “A tag to send”/.test(document.querySelector('.toast')?.textContent ?? ''), null, { timeout: 15000 }).then(() => true, () => false), `A: C's card arrives (${await toast(A)})`);
+want(await A.page.waitForFunction(() => /^Card from a code not in your recipients: “A tag to send”/.test([...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? ''), null, { timeout: 15000 }).then(() => true, () => false), `A: C's card arrives (${await toast(A)})`);
 await command(C, 'send card');
 await C.page.keyboard.press('ArrowDown');
 await C.page.keyboard.press('Enter'); // Old Code: a v1 code, and C has no relay

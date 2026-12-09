@@ -30,7 +30,7 @@ let win = await app.firstWindow();
 await win.setViewportSize({ width: 1300, height: 820 });
 await win.waitForFunction((n) => [...document.querySelectorAll('.doc-nm')].some((b) => b.getAttribute('aria-label') === n), name, { timeout: 30000 });
 await win.waitForTimeout(300);
-const toast = await win.evaluate(() => document.querySelector('.toast')?.textContent ?? '');
+const toast = await win.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '');
 want(!/too big/.test(toast), `opening says nothing about being too big: "${toast}"`);
 // a hidden window has no OS focus, so the caret is placed the way f.select does; the typing is real keys
 await win.evaluate(() => {
