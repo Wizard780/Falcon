@@ -23,7 +23,9 @@ export function SdDropBox({ room, state, onPick }: { room: string; state: BoxSta
   const wakeRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const el = box.current!, canvas = cv.current!, ctx = canvas.getContext('2d')!;
+    const el = box.current!, ctx = cv.current!.getContext('2d');
+    if (!ctx) return; // no canvas (tests): the box still works, just without the field
+    const canvas = ctx.canvas;
     // a: spotlight strength, p: upload fill (0..1), f: the fill's fade once it's up
     const s = { x: -999, y: 0, a: 0, ta: 0, p: 0, f: 0, W: 0, H: 0, dot: '', ink: '', fill: '' };
     let raf = 0, last = 0;
