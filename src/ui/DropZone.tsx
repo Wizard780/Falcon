@@ -32,14 +32,14 @@ const BAYER = Float32Array.from([
   0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
   3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
 ], (v) => (v + 0.5) / 64);
-const bayer = (x: number, y: number) => BAYER[(y & 7) * 8 + (x & 7)];
+export const bayer = (x: number, y: number) => BAYER[(y & 7) * 8 + (x & 7)];
 const C = 4; // cell size, px
 const SPOT = 170; // spotlight radius, px
 const RIM = 150; // the reveal's dithered rim, px
 const REVEAL = 750; // the drop's reveal, ms (a whole editor's worth: a card-sized zone would want half)
 
 /** A theme token as a canvas fill, resolved once per drag. */
-function resolve(el: Element, v: string, alpha = 1): string {
+export function resolve(el: Element, v: string, alpha = 1): string {
   const c = document.createElement('canvas').getContext('2d')!;
   c.fillStyle = getComputedStyle(el).getPropertyValue(v).trim() || '#888';
   const n = parseInt(String(c.fillStyle).slice(1), 16); // canvas hands an opaque color back as #rrggbb

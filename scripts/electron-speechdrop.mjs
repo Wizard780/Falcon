@@ -75,6 +75,41 @@ await win.click('.sd button:has-text("Upload file")');
 want(await until(async () => (await files())[0] === 'Cards.txt'), 'Upload file… uploads the picked file');
 want(mock.rooms.get('abc234').files.at(-1)?.bytes.toString() === 'some cards', 'with its bytes');
 
+// the upload box above the files: a file dragged over the room lights it, the drop uploads, the box fills while it goes
+const boxLook = () => win.$eval('.sd-box', (b) => b.className);
+await until(async () => (await boxLook()).includes('idle'), 4000);
+const above = await win.evaluate(() => { const b = document.querySelector('.sd-box')?.getBoundingClientRect(), l = document.querySelector('.sd-list')?.getBoundingClientRect(); return !!b && !!l && b.bottom <= l.top && b.height > 80; });
+want(above, 'the upload box sits above the files');
+want((await win.textContent('.sd-box b')) === 'Drop files to upload', `the box waits: ${await win.textContent('.sd-box b')}`);
+const lit = () => win.evaluate(() => { // canvas cells the spotlight or fill lit (bright pixels), against the quiet dot grid
+  const c = document.querySelector('.sd-box canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 64) n++; return n;
+});
+const quiet = await lit();
+const drag = (type, x, y) => win.evaluate(([type, x, y]) => {
+  const dt = new DataTransfer(); dt.items.add(new File(['dropped cards'], 'Dropped.txt', { type: 'text/plain' }));
+  document.querySelector('.sd-box').dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+}, [type, x, y]);
+const bb = await win.$eval('.sd-box', (b) => { const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+await drag('dragover', bb.x, bb.y);
+await win.waitForTimeout(400);
+want((await boxLook()).includes('drag') && (await win.textContent('.sd-box b')).startsWith('Drop to upload to Round 3'), `dragging over the room lights the box: ${await boxLook()}`);
+const spot = await lit();
+want(spot > quiet + 200, `a dithered spotlight under the pointer (${quiet} -> ${spot} lit pixels)`);
+await shot('3-box-drag');
+mock.uploadDelay = 1500;
+await drag('drop', bb.x, bb.y);
+want(await until(async () => (await boxLook()).includes('sending'), 2000), 'the drop starts the upload in the box');
+await win.waitForTimeout(700);
+want((await win.textContent('.sd-box b')) === 'Uploading Dropped.txt', `the box says what's going up: ${await win.textContent('.sd-box b')}`);
+want((await lit()) > quiet + 200, 'the box fills with dither while it goes');
+await shot('4-box-sending');
+want(await until(async () => (await boxLook()).includes('sent'), 4000), 'then says it went');
+want((await files())[0] === 'Dropped.txt' && mock.rooms.get('abc234').files.at(-1)?.bytes.toString() === 'dropped cards', 'and the dropped file is in the room');
+await shot('5-box-sent');
+mock.uploadDelay = 0;
+want(await until(async () => (await boxLook()).includes('idle'), 4000), 'the box goes back to waiting');
+
 // someone else uploads while you're in the doc: it appears (polled, the socket is off here), a toast and a dot
 await win.click('.fs-docs .doc-nm[aria-label="Untitled"]');
 want(!(await win.$('section.sd.open')), 'clicking the doc tab shows the doc');

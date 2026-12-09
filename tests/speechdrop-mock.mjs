@@ -53,6 +53,7 @@ export async function startMock({ port = 0 } = {}) {
       const file = (await form()).get('file');
       if (!file || typeof file === 'string') return send(400, JSON.stringify({ err: 'no_file' }));
       if (/\.exe$/i.test(file.name)) return send(400, JSON.stringify({ err: 'bad_type' }));
+      if (api.uploadDelay) await new Promise((ok) => setTimeout(ok, api.uploadDelay));
       r.files.push({ name: file.name, ctime: Date.now(), bytes: Buffer.from(await file.arrayBuffer()) });
       return send(200, index(r), { 'Content-Type': 'application/json', 'X-Uploaded-File-Index': String(r.files.length - 1) });
     }
@@ -66,14 +67,17 @@ export async function startMock({ port = 0 } = {}) {
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
-  return {
+  const api = {
     url,
+    /** ms each upload waits before it lands, so a test can see one going up */
+    uploadDelay: 0,
     rooms,
     log,
     /** A room with these files, oldest first. */
     seed(code, name, files = []) { rooms.set(code, { name, files: files.map((f, i) => ({ ctime: Date.now() - (files.length - i) * 60_000, ...f, bytes: Buffer.from(f.bytes ?? f.name) })) }); },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+  return api;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
