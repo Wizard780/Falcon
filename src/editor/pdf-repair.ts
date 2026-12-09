@@ -19,7 +19,8 @@ const PAGE_NO = /^\s*[-–—]?\s*(?:page\s+)?\d{1,4}(?:\s+of\s+\d{1,4})?\s*[-�
 const BROKEN = /(\p{L}+)([-\u00AD\u2010])\s*$/u;
 const CONTINUES = /^\s*(\p{Ll}+)/u;
 /** First words that make hyphenated compounds (self-defense, long-term, well-known), not words broken in two. */
-const COMPOUND = /^(self|well|ex|all|half|quasi|long|short|high|low|full|cross|ill)$/i;
+// (not ex-, high-, short-: ex-ample, high-light and short-age are words broken in two as often as not)
+const COMPOUND = /^(self|well|quasi|long|cross|ill)$/i;
 /** A line that can't be touched (the command's headings and cites). */
 export const LOCKED = '\u0000';
 
@@ -33,27 +34,33 @@ const headerish = (s: string) => {
   const t = s.trim();
   return t.length >= 3 && t.length <= 90 && /\p{L}/u.test(t) && !t.includes(LOCKED) && !/[.!?,;]["”’)]?$/.test(t);
 };
-const endsSentence = (s: string) => /[.!?:]["”’)\]]?\s*$/.test(s);
 
 /** Work out the repair for `lines` (one PDF line each, ligatures already fixed). */
 export function planRepair(lines: string[], isWord: IsWord): Plan {
   const n = lines.length;
   const drop = new Array<boolean>(n).fill(false);
-  // a running header: the same short line (page numbers aside) again on a later page, so at least a few lines on
+  const near = (i: number, dir: 1 | -1) => { let j = i + dir; while (j >= 0 && j < n && blank(lines[j])) j += dir; return j; };
+  const isNumber = (i: number) => i >= 0 && i < n && PAGE_NO.test(lines[i]) && !lines[i].includes(LOCKED);
+  // a running header: the same short line (page numbers aside) again on a later page, a few lines on, and each time
+  // tied to a page: a bare page number beside it, or one of its own at its start or end ("SMITH 213").
+  // A speaker's name in a transcript, or Figure 1 and Figure 2, repeat too, but with no page number
+  const paged = (i: number) => isNumber(near(i, -1)) || isNumber(near(i, 1)) || /^\d{2,4}\b|\b\d{2,4}$/.test(lines[i].trim());
   const seen = new Map<string, number[]>();
   lines.forEach((l, i) => { if (headerish(l) && !PAGE_NO.test(l)) { const k = key(l); seen.set(k, [...(seen.get(k) ?? []), i]); } });
   for (const at of seen.values()) {
-    if (at.length < 2 || at.some((i, j) => j && i - at[j - 1] < 4)) continue;
+    if (at.length < 2 || at.some((i, j) => j && i - at[j - 1] < 4) || !at.every(paged)) continue;
     for (const i of at) drop[i] = true;
   }
-  // a bare page number: when there are several, when one sits beside a header, or when it cuts a sentence in two
-  const numbers = lines.map((l, i) => (PAGE_NO.test(l) && !l.includes(LOCKED) ? i : -1)).filter((i) => i >= 0);
-  const near = (i: number, dir: 1 | -1) => { let j = i + dir; while (j >= 0 && j < n && blank(lines[j])) j += dir; return j; };
+  // a bare page number: beside a header, in a run of pages (each one more, a few lines apart), or between the two
+  // halves of a hyphenated word. A number alone on a line is otherwise a list item, a table cell or a figure
+  const numbers = lines.map((_, i) => i).filter(isNumber);
+  const value = (i: number) => Number(lines[i].match(/\d+/)![0]);
+  const pages = numbers.length >= 2 && numbers.every((i, j) => !j || (value(i) - value(numbers[j - 1]) === 1 && i - numbers[j - 1] >= 4));
   for (const i of numbers) {
     const before = near(i, -1), after = near(i, 1);
     const besideHeader = (before >= 0 && drop[before]) || (after < n && drop[after]);
-    const cutsSentence = before >= 0 && after < n && !endsSentence(lines[before]) && (BROKEN.test(lines[before]) || CONTINUES.test(lines[after]));
-    if (numbers.length >= 2 || besideHeader || cutsSentence) drop[i] = true;
+    const splitsWord = before >= 0 && after < n && BROKEN.test(lines[before]) && CONTINUES.test(lines[after]);
+    if (pages || besideHeader || splitsWord) drop[i] = true;
   }
   // the line after each kept line: past dropped lines, and past blank ones only where something was dropped (a page break)
   const next = new Array<number>(n).fill(-1);

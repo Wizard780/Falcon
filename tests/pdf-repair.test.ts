@@ -26,6 +26,7 @@ describe('repairPdfText', () => {
     const mac = (w: string) => ['selfdefense', 'longterm', 'defense', 'term', 'higher', 'high'].includes(w);
     expect(repairPdfText('a self-\ndefense claim and long-\nterm risk', mac)).toBe('a self-defense claim and long-term risk');
     expect(repairPdfText('prices go high-\ner', mac)).toBe('prices go higher');
+    expect(repairPdfText('an ex-\nample', (w) => ['example', 'ample'].includes(w))).toBe('an example');
   });
   it('without a dictionary never cuts a hyphen', () => {
     expect(repairPdfText('slower eco-\nnomic growth', null)).toBe('slower eco-nomic growth');
@@ -81,8 +82,26 @@ describe('repairPdfText', () => {
       'the pattern repeats in each economic dispute as well.',
     ]);
   });
-  it('strips a lone page number that splits a sentence', () => {
-    expect(repairPdfText('the costs of\n12\nwar are high', dict)).toBe('the costs of\nwar are high');
+  it('strips a lone page number that splits a hyphenated word, and a run of page numbers', () => {
+    expect(repairPdfText('the costs of eco-\n12\nnomic war', dict)).toBe('the costs of economic war');
+    const pages = ['a', 'b', 'c', 'd.', '12', 'e', 'f', 'g', 'h.', '13', 'i'].join('\n');
+    expect(repairPdfText(pages, dict)).toBe('a\nb\nc\nd.\ne\nf\ng\nh.\ni');
+  });
+  it('keeps numbers that are not pages: list items, table cells, a figure mid-sentence', () => {
+    const list = 'Reasons why.\n1\nThe first reason.\n2\nThe second reason.';
+    expect(repairPdfText(list, dict)).toBe(list);
+    expect(repairPdfText('US\n25\nChina\n18', dict)).toBe('US\n25\nChina\n18');
+    expect(repairPdfText('reached\n300\nmissiles', dict)).toBe('reached\n300\nmissiles');
+  });
+  it('keeps repeated lines with no page number: speakers in a transcript, section and figure labels', () => {
+    const talk = 'EZRA KLEIN\n\nSo what is it?\n\nJANE DOE\n\nWell, it is a thing.\n\nEZRA KLEIN\n\nRight.\n\nJANE DOE\n\nIndeed.';
+    expect(repairPdfText(talk, dict)).toBe(talk);
+    const sections = 'Section 1\nAlpha beta.\nGamma delta.\nEpsilon zeta.\nSection 2\nEta theta.';
+    expect(repairPdfText(sections, dict)).toBe(sections);
+  });
+  it('strips a running header that carries its own page number', () => {
+    const t = ['SMITH 213', 'one', 'two', 'three', 'four.', 'SMITH 214', 'five'].join('\n');
+    expect(repairPdfText(t, dict)).toBe('one\ntwo\nthree\nfour.\nfive');
   });
   it('keeps a lone number that does not split a sentence, and short lines that repeat close together', () => {
     expect(repairPdfText('Reasons why.\n1\nThe first reason.', dict)).toBe('Reasons why.\n1\nThe first reason.');
@@ -146,6 +165,16 @@ describe('Repair PDF text (the Card menu command)', () => {
     expect(map(run(select(s, 'deter', 'flows'.replace('fl', 'ﬂ')), repairPdf))).toBe('normal: deterrence flows');
     expect(CARD_TOOLS.flatMap((x) => x.items).some((i) => i.id === 'repairPdf')).toBe(true);
   });
+  it('never touches a cite, in any card of the range', () => {
+    const s = make([
+      ['block', 'Block'],
+      ['tag', 'A'], ['normal', 'Smith 21'], ['normal', 'body one.'], ['normal', 'and more.'], ['normal', 'and more still.'],
+      ['tag', 'B'], ['normal', 'Smith 22'], ['normal', 'body two.'], ['normal', 'more.'], ['normal', 'still more.'],
+      ['tag', 'C'], ['normal', 'Smith 23'], ['normal', 'body three.'],
+    ]);
+    const s2 = run(caret(s, 'Block'), repairPdf);
+    expect(map(s2)).toBe(map(s));
+  });
   it('does nothing when there is nothing to repair', () => {
     const s = caret(make([['tag', 'T'], ['normal', 'plain words']]), 'plain');
     expect(repairPdf(s)).toBe(false);
@@ -161,7 +190,7 @@ describe('repair on paste', () => {
     views.push(v);
     return v;
   };
-  const PDF = 'slower eco-\nnomic growth and ﬁrms\n12\nthat fail';
+  const PDF = 'slower eco-\n12\nnomic growth and ﬁrms\nthat fail';
   it('a plain text paste comes in repaired, one paragraph per line', () => {
     g.ClipboardEvent ??= class extends Event { clipboardData = null; };
     withDictionary();

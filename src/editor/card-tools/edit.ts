@@ -171,12 +171,12 @@ export const repairPdf: Command = (state, dispatch) => {
     if (c) [first, end] = [c.start, c.end];
     else { first = 0; end = 0; while (end < doc.childCount && !isHeading(doc.child(end))) end++; }
   }
-  const cite = cardAt(doc, posOf(doc, Math.max(first, 0)))?.cite ?? null;
   const raw: string[] = [], pos: number[] = [];
   for (let i = first; i < end; i++) {
     const n = doc.child(i);
     pos.push(posOf(doc, i));
-    raw.push(n.isTextblock && !isHeading(n) && i !== cite ? n.textBetween(0, n.content.size, undefined, '\uFFFC') : NO_TOUCH);
+    // every card's cite stays as it is (the range can span cards)
+    raw.push(n.isTextblock && !isHeading(n) && cardAt(doc, pos[pos.length - 1] + 1)?.cite !== i ? n.textBetween(0, n.content.size, undefined, '\uFFFC') : NO_TOUCH);
   }
   const { drop, join, next } = planRepair(raw.map(fixLigatures), dictionary());
   const tr = state.tr;
