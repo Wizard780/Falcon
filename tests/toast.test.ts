@@ -16,6 +16,12 @@ describe('fromMessage', () => {
   it('leaves one sentence whole, its full stop dropped', () => {
     expect(fromMessage('Leave read mode to join files.')).toEqual({ title: 'Leave read mode to join files', description: undefined, status: 'information' });
   });
+  it("doesn't split at initials, abbreviations or inside a quoted tag", () => {
+    expect(fromMessage('Opened NU v. Texas Aff.docx').title).toBe('Opened NU v. Texas Aff.docx');
+    expect(fromMessage('Sent “U.S. Hegemony Good. Really” to Speech').title).toBe('Sent “U.S. Hegemony Good. Really” to Speech');
+    expect(fromMessage('Saved Dr. Smith Aff.docx').title).toBe('Saved Dr. Smith Aff.docx');
+    expect(fromMessage('Opened U.S. Neg.docx. It has no Verbatim styles')).toMatchObject({ title: 'Opened U.S. Neg.docx', description: 'It has no Verbatim styles' });
+  });
   it('only splits at a colon for failures', () => {
     expect(fromMessage('Card from Pat: “Warming causes war”').title).toBe('Card from Pat: “Warming causes war”');
   });
@@ -94,6 +100,33 @@ describe('the Toaster', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(cards()).toHaveLength(0);
     expect(closed).toBe(1);
+  });
+
+  it('two sends with the same words keep their own Undo', async () => {
+    const one = vi.fn(), two = vi.fn();
+    await act(async () => { flashToast('Sent “Alpha” to Speech', { label: 'Undo', run: one }); flashToast('Sent “Alpha” to Speech', { label: 'Undo', run: two }); });
+    expect(cards()).toHaveLength(2);
+    await act(async () => { cards()[0].querySelector<HTMLButtonElement>('.tst-acts button')!.click(); });
+    expect(one).toHaveBeenCalledTimes(1);
+    expect(two).not.toHaveBeenCalled();
+  });
+
+  it('a toast that waits (Restart) outlasts quick notes past the limit', async () => {
+    await act(async () => { toast('Falcon 9.9.9 is ready', { duration: Infinity, actions: [{ label: 'Restart', run() {} }] }); for (const n of [1, 2, 3]) toast(`Note ${n}`); });
+    expect(cards().map((c) => c.querySelector('.tst-t')!.textContent)).toEqual(['Falcon 9.9.9 is ready', 'Note 2', 'Note 3']);
+  });
+
+  it("a result given the pressed toast's id shows, instead of fading out with it", async () => {
+    await act(async () => { toast('Settings restored to defaults', { id: 'r', actions: [{ label: 'Undo', run: () => { toast('Settings put back', { id: 'r' }); } }] }); });
+    await act(async () => { cards()[0].querySelector<HTMLButtonElement>('.tst-acts button')!.click(); });
+    expect(cards().map((c) => c.querySelector('.tst-t')!.textContent)).toEqual(['Settings put back']);
+  });
+
+  it('toast.update says the new words in data-msg', async () => {
+    let id: string | number = 0;
+    await act(async () => { id = flashToast('Sending to Pat…'); });
+    await act(async () => { toast.update(id, { title: 'Sent to Pat' }); });
+    expect(cards()[0].dataset.msg).toBe('Sent to Pat');
   });
 
   it('a failure is announced as an alert', async () => {
