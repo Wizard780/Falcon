@@ -194,9 +194,12 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     if (!list || !act) return;
     const el = list.querySelector<HTMLElement>('.cc-row[data-on]');
     if (!el) { act.style.opacity = '0'; return; }
+    // appearing (open, or results after none): land on the row, don't glide in from the top
+    if (act.style.opacity !== '1') act.style.transition = 'none';
     act.style.height = `${el.offsetHeight}px`;
     act.style.transform = `translateY(${el.offsetTop}px)`;
     act.style.opacity = '1';
+    if (act.style.transition) { void act.offsetHeight; act.style.transition = ''; }
     el.scrollIntoView({ block: 'nearest' });
   });
   // arrowing onto a heading shows it on the page behind

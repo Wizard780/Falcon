@@ -5,13 +5,14 @@
   background: var(--u-pop); color: var(--u-tx); user-select: none; animation: pk-lift 200ms cubic-bezier(.22, 1, .36, 1);
   box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 24px 60px -12px rgba(0, 0, 0, calc(.6 * var(--u-sh))); }
 .reduce-motion .pk-back, .reduce-motion .pk { animation: none; }
+@media (prefers-reduced-motion: reduce) { .pk { animation-name: pk-fade; } }
 @keyframes pk-fade { from { opacity: 0; } }
 @keyframes pk-lift { from { opacity: 0; translate: 0 10px; scale: .98; filter: blur(4px); } }
 .pk svg { width: 16px; height: 16px; flex: none; }
 .pk-search { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; border-bottom: 1px solid var(--u-line); color: var(--u-mut); cursor: text; }
 .pk-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 15px var(--ui-font); }
 .pk-search input::placeholder { color: var(--u-mut); }
-.pk-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 6px 6px; scrollbar-width: thin; }
+.pk-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; }
 .pk-head { padding: 10px 10px 4px; font: 12px/16px var(--ui-font); color: var(--u-mut); }
 .pk-row { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 10px; color: var(--u-tx2); font-size: 14px; cursor: pointer; }
 .pk-row svg { color: var(--u-mut); }
@@ -31,7 +32,7 @@
 .pk-sub { display: flex; gap: 12px; min-width: 0; font-size: 13px; color: var(--u-mut); }
 .pk-cite { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-tx2); }
 .pk-sub .pk-in { flex: 1; max-width: none; text-align: right; }
-.pk-keys { flex: none; margin: 0; padding: 10px 20px 12px; font-size: 12px; color: var(--u-mut); }
+.pk-keys { flex: none; margin: 0; padding: 10px 16px 12px; font-size: 12px; color: var(--u-mut); }
 
 /* File search browses the search folders: a breadcrumb over the rows, folder rows with counts, a status line */
 .pk-files .pk-list { min-height: 272px; }
