@@ -42,6 +42,11 @@ describe('decodeIn', () => {
     decodeIn(scroll); window.dispatchEvent(new Event('pointerdown')); expect(layer()).toBeNull();
     decodeIn(scroll); window.dispatchEvent(new Event('wheel')); expect(layer()).toBeNull();
   });
+  it('a resize ends it only when the page actually changed size', () => {
+    decodeIn(scroll); window.dispatchEvent(new Event('resize')); expect(layer()).not.toBeNull();
+    scroll.getBoundingClientRect = () => ({ left: 336, top: 88, width: 900, height: 784, right: 1236, bottom: 872, x: 336, y: 88, toJSON() {} });
+    window.dispatchEvent(new Event('resize')); expect(layer()).toBeNull();
+  });
   it('a second open replaces the first', () => {
     decodeIn(scroll); decodeIn(scroll);
     expect(document.querySelectorAll('canvas.decode-in')).toHaveLength(1);

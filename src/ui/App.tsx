@@ -307,6 +307,14 @@ export function App() {
   // scrollRef are whichever one has focus: the toolbar, outline, find and keys act on it
   const mainView = useRef<EditorView | null>(null);
   const mainScroll = useRef<HTMLDivElement>(null);
+  // Decode on open (Labs): set by an open, played once React has put the file on the page and before it paints,
+  // so the box is measured after Home, splits and slots have settled and the file never shows undecoded first
+  const decodeNext = useRef(false);
+  useLayoutEffect(() => {
+    if (!decodeNext.current) return;
+    decodeNext.current = false;
+    if (mainScroll.current) decodeIn(mainScroll.current);
+  });
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const panes = useRef(new Map<number, Pane>());
@@ -1206,7 +1214,7 @@ export function App() {
       if (source !== 'restore') track('doc_opened', { source }); // reopening last session's files isn't a user action
       if (pref(P.openDepth)) setDepth(pref(P.openDepth));
       const fits = addDoc(r.doc, r.meta);
-      if (source !== 'restore' && source !== 'template' && mainScroll.current) decodeIn(mainScroll.current); // a file you opened, not last session's or a template's set
+      if (source !== 'restore' && source !== 'template') decodeNext.current = true; // a file you opened, not last session's or a template's set
       // a file with its tags and cites only in bold (a Google Docs download): offer to style it
       if (fits && source !== 'restore' && wantsVerbatim(r.doc)) {
         // the button styles this file, even if another one is in front by the time it's clicked

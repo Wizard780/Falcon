@@ -27,10 +27,11 @@ export function stateAt(c: Cell, fr: number): [number, number] {
 
 const hash = (a: number, b: number) => { let x = (a * 374761393 + b * 668265263) | 0; x = Math.imul(x ^ (x >>> 13), 1274126177); return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
 const pick = (s: string, a: number, b: number) => s[(hash(a, b) * s.length) | 0];
-const rgb = (c: string) => (c.match(/[\d.]+/g) ?? ['0', '0', '0']).slice(0, 3).map(Number);
+/** Channels of a computed `rgb()`/`rgba()`; anything else (a `color()` or `oklch()` page) is null, for the caller's fallback. */
+const rgb = (c: string) => (/^rgba?\(/.test(c) ? c.match(/[\d.]+/g)!.slice(0, 3).map(Number) : null);
 const mix = (a: number[], b: number[], k: number) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(',')})`;
 function paperOf(el: HTMLElement | null): number[] {
-  for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor; if (c && !/rgba\(.*,\s*0\)$|transparent/.test(c)) return rgb(c); }
+  for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor; if (c && !/rgba\(.*,\s*0\)$|transparent/.test(c)) return rgb(c) ?? [255, 255, 255]; }
   return [255, 255, 255];
 }
 
@@ -44,7 +45,7 @@ export function decodeIn(scroll: HTMLElement): () => void {
   stopLast?.();
   const box = scroll.getBoundingClientRect();
   if (!pref(P.decodeOpen) || reducedMotion() || document.hidden || box.width < 40 || box.height < 40) return () => {};
-  const bg = paperOf(scroll), ink = rgb(getComputedStyle(scroll.querySelector('.page') ?? scroll).color);
+  const bg = paperOf(scroll), ink = rgb(getComputedStyle(scroll.querySelector('.page') ?? scroll).color) ?? [34, 34, 34];
   const T = {
     bg: mix(bg, ink, 0), dot: mix(bg, ink, 0.19), glitch: mix(bg, ink, 0.75), inv: [mix(bg, ink, 1), mix(bg, ink, 0)],
     grays: [0.12, 0.12, 0.19, 0.19, 0.26, 0.32].map((k) => mix(bg, ink, k)),
@@ -84,11 +85,13 @@ export function decodeIn(scroll: HTMLElement): () => void {
   };
 
   let raf = 0;
+  // only a real change of the page's size ends it: a window still settling its size at launch doesn't
+  const resized = () => { const b = scroll.getBoundingClientRect(); if (Math.abs(b.width - w) > 4 || Math.abs(b.height - h) > 4) stop(); };
   const stop = () => {
     cancelAnimationFrame(raf);
     cv.remove();
     for (const ev of ['keydown', 'pointerdown', 'wheel'] as const) removeEventListener(ev, stop, true);
-    removeEventListener('resize', stop);
+    removeEventListener('resize', resized);
     if (stopLast === stop) stopLast = null;
   };
   draw(START); // drawn before the first paint, so the file never flashes in undecoded
@@ -97,12 +100,12 @@ export function decodeIn(scroll: HTMLElement): () => void {
   const step = () => {
     const fr = START + Math.floor(((performance.now() - t0) / 1000) * 60);
     if (fr >= END) { stop(); return; }
-    draw(fr);
+    try { draw(fr); } catch { stop(); return; } // never leave the page covered
     raf = requestAnimationFrame(step);
   };
   raf = requestAnimationFrame(step);
   for (const ev of ['keydown', 'pointerdown', 'wheel'] as const) addEventListener(ev, stop, true);
-  addEventListener('resize', stop);
+  addEventListener('resize', resized);
   stopLast = stop;
   return stop;
 }
