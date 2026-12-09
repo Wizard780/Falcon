@@ -84,6 +84,7 @@ export const P = {
   shrinkProtect: def('shrinkProtect', true),
   smartShrink: def('smartShrink', false),
   smartPaste: def('smartPaste', true),
+  pdfRepair: def('pdfRepair', true), // plain text pastes undo a PDF's line hyphens, ligatures, headers and page numbers (pdf-repair.ts)
   smartQuotes: def('smartQuotes', true), // typed ' and " curl (quotes.ts)
   qcPrefix: def('qc.prefix', '!'), // what starts a quick card's shortcut and shows its ghost (quick-cards/match.ts qcPrefix)
   qcSpace: def('qc.space', true), // a whole shortcut then space drops the card in, ghost or not

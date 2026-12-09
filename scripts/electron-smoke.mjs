@@ -105,6 +105,15 @@ await win.waitForSelector('.pk-card[data-on]:has-text("Growth is slowing")', { t
 await win.keyboard.press(`${mod}+Enter`);
 await win.waitForTimeout(800);
 const cardInserted = await win.evaluate(() => window.__falconView.state.doc.textContent);
+// Repair PDF text on paste: the real clipboard and paste, so the preload's dictionary decides the hyphen join.
+// economic is a word, self-defense isn't one word; a Mac always has its dictionary, elsewhere one may not have
+// loaded (then the hyphen stays, never a wrong join)
+const dict = await win.evaluate(() => [window.falcon.isWordMisspelled('economic'), window.falcon.isWordMisspelled('qzxvjkwq')]);
+await win.evaluate(() => { const v = window.__falconView; v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.atEnd(v.state.doc))); v.focus(); });
+await win.keyboard.press('Enter');
+await app.evaluate(({ clipboard, BrowserWindow }) => { clipboard.writeText('slower eco-\n214\nnomic growth and a self-\ndefense ﬁx'); BrowserWindow.getAllWindows()[0].webContents.paste(); });
+await win.waitForTimeout(400);
+const pdfPasted = await win.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
 // Spelling: the page is checked, a misspelled word's right-click menu has the guesses and Add to Dictionary
 // (a hidden window never runs the checker, so the menu is built from the params a misspelled word sends),
 // an added word lists in Settings and can be removed there, and the setting turns the checking off
@@ -185,7 +194,9 @@ console.log(map, '\nplatform:', platform, '| bridge:', bridge, '| visible:', vis
 const want = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exitCode = 1; } };
 // emphasis replaced the underline on "app"; highlight stays on "app"
 want(map === 'tag: Electron tag\nnormal: Body text in the [desktop ]{emphasis}[app]{emphasis+highlight:yellow}', `marks: ${JSON.stringify(map)}`);
-want(bridge === 'addIndexFolder,aiAsk,allowLinkedApp,attention,checkUpdate,cycleWindow,dictionaryWords,fileStat,forceClose,importIndexFolders,indexFolders,indexedFiles,installUpdate,leaveWindow,linkedApps,onBridge,onBridgeExpired,onConfirmClose,onMenu,onOpenPaths,onUpdate,onWindows,openFile,openPath,openWindow,pickTemplateFiles,platform,readClipboardText,recovery,relaySetup,removeDictionaryWord,removeIndexFolder,reportWindow,revealFile,saveCopyBeside,saveFile,searchCards,secretList,secretPrompt,secretRemove,setMenuKeys,setTheme,speechAsk,speechdrop,track,trimMemory,unsavedElsewhere,windowStart', `preload bridge: ${bridge}`);
+want(bridge === 'addIndexFolder,aiAsk,allowLinkedApp,attention,checkUpdate,cycleWindow,dictionaryWords,fileStat,forceClose,importIndexFolders,indexFolders,indexedFiles,installUpdate,isWordMisspelled,leaveWindow,linkedApps,onBridge,onBridgeExpired,onConfirmClose,onMenu,onOpenPaths,onUpdate,onWindows,openFile,openPath,openWindow,pickTemplateFiles,platform,readClipboardText,recovery,relaySetup,removeDictionaryWord,removeIndexFolder,reportWindow,revealFile,saveCopyBeside,saveFile,searchCards,secretList,secretPrompt,secretRemove,setMenuKeys,setTheme,speechAsk,speechdrop,track,trimMemory,unsavedElsewhere,windowStart', `preload bridge: ${bridge}`);
+want(process.platform !== 'darwin' || (dict[0] === false && dict[1] === true), `the preload's dictionary knows a word from gibberish: ${dict}`);
+want(pdfPasted === (process.platform === 'darwin' || dict[1] ? 'slower economic growth and a self-defense fix' : 'slower eco-nomic growth and a self-defense fix'), `a PDF paste is repaired with the dictionary: ${JSON.stringify(pdfPasted)}`);
 want(spellOn === 'true' && spellOff === 'false', `the page is spellchecked, and Check spelling turns it off: ${spellOn} ${spellOff}`);
 want(cutWorks && readSpell === 'false' && readCutKept, `read mode: no spellcheck, and the menu's Cut leaves the doc alone (control cut worked: ${cutWorks}): ${readSpell} ${readCutKept}`);
 want(spellMenu === 'Nystrom,Nyström,-,Add to Dictionary,-,cut,copy,paste', `a misspelled word's right-click menu: ${spellMenu}`);

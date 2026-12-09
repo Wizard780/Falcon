@@ -10,7 +10,7 @@ import { keymap } from 'prosemirror-keymap';
 import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
-import { pastedText, toggleColorMark } from './commands';
+import { pastedText, repairedText, toggleColorMark } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
 import { falconKeymap } from './keymap';
 import { IS_MAC } from './keybinds';
@@ -173,6 +173,7 @@ const pastePlugin = new Plugin({
   props: {
     clipboardSerializer,
     transformPastedHTML: (html) => cleanPastedHTML(html),
+    transformPastedText: (text) => repairedText(text), // plain text (a PDF's): its line hyphens, ligatures, headers and page numbers
     // one line pasted into a line with words goes right in it, like typing (a few words of a tag too: they
     // take the line's style). A whole copied line pasted at a line's start still goes in as its own line
     // above, and on an empty line a pasted tag or heading keeps its style

@@ -1,5 +1,6 @@
 import { HIGHLIGHTS, type ParaStyle } from './schema';
 import { P, pref } from './prefs';
+import { fixLigatures } from './pdf-repair';
 
 /**
  * Turn clipboard HTML into HTML Falcon's schema understands.
@@ -140,10 +141,11 @@ function blocks(body: HTMLElement, smart: boolean, word: boolean, inCell = false
     return cur;
   };
   const memo = new Map<HTMLElement, Run>();
+  const ligatures = pref(P.pdfRepair);
   const walk = (node: Node, inherit: ParaStyle) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
-        const text = child.textContent ?? '';
+        const text = ligatures ? fixLigatures(child.textContent ?? '') : child.textContent ?? ''; // a PDF's ﬁ and ﬂ (Repair PDF text)
         if (!cur && !/\S/.test(text)) continue; // whitespace between paragraphs
         const b = cur ?? open(inherit), look = resolve(child.parentElement!, smart, word, memo);
         // preformatted text keeps its line breaks

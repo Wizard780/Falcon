@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('falcon', {
   // let go of what the page no longer uses (a full GC, Blink's caches): the page asks once it's quiet after a file opens, closes or swaps in
   trimMemory: () => webFrame.clearCache(),
   readClipboardText: () => ipcRenderer.invoke('falcon:read-clipboard-text'),
+  // the spelling dictionary, synchronously, for a paste being cleaned up (false for everything when none is loaded)
+  isWordMisspelled: (w) => webFrame.isWordMisspelled(String(w)),
   openFile: () => ipcRenderer.invoke('falcon:open-file'),
   openPath: (p) => ipcRenderer.invoke('falcon:open-path', p),
   saveFile: (opts) => ipcRenderer.invoke('falcon:save-file', opts),

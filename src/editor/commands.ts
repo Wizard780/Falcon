@@ -2,6 +2,8 @@ import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
+import type { FalconBridge } from './host';
+import { repairPdfText, type IsWord } from './pdf-repair';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -587,8 +589,24 @@ export function condenseText(text: string, mode: CondenseMode): string {
   return lines.filter(Boolean).join(mode === 'pilcrows' ? ' ¶ ' : ' ');
 }
 
-/** Text from F2 (or a plain paste), condensed first when "Condense after Paste Text" is on. */
-export const pastedText = (text: string) => (pref(P.pasteCondense) ? condenseText(text, pref(P.condense)) : text);
+/** The spelling dictionary, or null without one (the web build, or a checker that calls gibberish a word). */
+export function dictionary(): IsWord {
+  const check = (globalThis as { falcon?: FalconBridge }).falcon?.isWordMisspelled; // not host's bridge: host imports this file
+  if (!check) return null;
+  try {
+    if (!check('qzxvjkwq')) return null;
+  } catch { return null; }
+  return (w) => !check(w);
+}
+
+/** A plain paste, repaired when it came out of a PDF ("Repair PDF text on paste"). */
+export const repairedText = (text: string) => (pref(P.pdfRepair) ? repairPdfText(text, dictionary()) : text);
+
+/** Text from F2 (or a plain paste), repaired, then condensed when "Condense after Paste Text" is on (condensing loses the line ends the repair reads). */
+export const pastedText = (raw: string) => {
+  const text = repairedText(raw);
+  return pref(P.pasteCondense) ? condenseText(text, pref(P.condense)) : text;
+};
 
 /** Insert plain text (F2 paste), keeping paragraph breaks and dropping all source styling. */
 export function insertPlainText(text: string): Command {
