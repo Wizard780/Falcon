@@ -71,6 +71,18 @@ export function Palette(props: {
   const flight = useRef<Flight | null>(null);
   const focus = useRef<string | null>(null); // going up: the folder we came out of, to put the cursor on
   const timers = useRef<number[]>([]);
+  const lifted = useRef<HTMLElement | null>(null); // the row name hidden while its copy glides up
+  // stop any move between folders: its timers, its gliding copy, and show the name it lifted
+  const settle = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+    // cancel, not just remove: a glide's cancel shows the crumb or row name it was standing in for
+    document.querySelectorAll('.pk-fly').forEach((e) => { e.getAnimations?.().forEach((a) => a.cancel()); e.remove(); });
+    lifted.current?.style.removeProperty('visibility');
+    lifted.current = null;
+    focus.current = null;
+    flight.current = null;
+  };
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -81,6 +93,7 @@ export function Palette(props: {
     setShown(null);
     setPhase('');
     setMenu(false);
+    settle();
     setStarred(loadStarred());
     setPinned(loadPinned());
     setHidden(loadHidden());
@@ -90,7 +103,7 @@ export function Palette(props: {
     void bridge.indexedFiles?.().then((f) => live && setFiles(f), () => {});
     return () => { live = false; };
   }, [open]);
-  useEffect(() => () => { timers.current.forEach(clearTimeout); document.querySelectorAll('.pk-fly').forEach((e) => e.remove()); }, [open]);
+  useEffect(() => settle, [open]);
 
   // hooks run before the `if (!open)` below, and App renders on every transaction: closed, rank nothing
   // stars only count in a search: with the box empty they'd hide a recent copy without showing themselves
@@ -98,6 +111,9 @@ export function Palette(props: {
   const all = useMemo(() => (open ? collectHits(props.docs, props.recents, files, typing ? starred : [], pinned, hidden) : []), [open, props.docs, props.recents, files, typing, starred, pinned, hidden]);
   const index = useMemo(() => (open ? folderIndex(files, roots, hidden) : new Map<string, FileHit>()), [open, files, roots, hidden]);
   const mtime = useMemo(() => new Map(files.map((f) => [f.path, f.mtime])), [files]);
+  // App re-renders on every editor transaction and rebuilds `docs`, so keep what scans every file off `all`
+  const kids = useMemo(() => folderChildren(index, files, shown), [index, files, shown]);
+  const byPath = useMemo(() => new Map(all.map((h) => [h.path, h])), [all]);
   const hits = useMemo(() => {
     if (!open) return [];
     // a search inside a folder looks only under it, and finds its folders too
@@ -106,12 +122,10 @@ export function Palette(props: {
       return rankHits([...all.filter(inside), ...[...index.values()].filter(inside)], query);
     }
     // the top, with no query: pinned files, then what's open, then recent files, then the search folders
-    if (shown === null) return [...rankHits(all.filter((h) => h.kind !== 'file' || h.pinned), ''), ...folderChildren(index, files, null).folders];
-    const kids = folderChildren(index, files, shown);
-    const byPath = new Map(all.map((h) => [h.path, h]));
+    if (shown === null) return [...rankHits(all.filter((h) => h.kind !== 'file' || h.pinned), ''), ...kids.folders];
     const inside = kids.files.flatMap((f) => byPath.get(f.path) ?? []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     return [...kids.folders, ...inside];
-  }, [open, all, index, files, typing, query, shown]);
+  }, [open, all, index, kids, byPath, typing, query, shown]);
   const trail = useMemo(() => folderTrail(index, dir), [index, dir]);
   const cur = Math.min(at, hits.length - 1);
   useEffect(() => { listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [cur, hits]);
@@ -129,8 +143,14 @@ export function Palette(props: {
     const i = hits.findIndex((h) => h.path === back);
     if (i < 0) return;
     setAt(i);
-    const f = flight.current, to = listRef.current?.querySelector<HTMLElement>(`#pk-${i} .pk-nm`);
-    if (f && f.to === back && to) { flight.current = null; glide(f, to); }
+    const f = flight.current, row = listRef.current?.querySelector<HTMLElement>(`#pk-${i}`), to = row?.querySelector<HTMLElement>('.pk-nm');
+    if (f && f.to === back && row && to) {
+      flight.current = null;
+      // aim at where the name will rest, not where the row's blur-in starts it (5px low)
+      row.style.animation = 'none';
+      glide(f, to);
+      row.style.removeProperty('animation');
+    }
   }, [shown]); // only when the rows move to another folder
   if (!open) return null;
 
@@ -144,22 +164,20 @@ export function Palette(props: {
     setMenu(false);
     setChoice(null);
     inputRef.current?.focus(); // typing searches the new folder, and Backspace goes up
-    timers.current.forEach(clearTimeout);
-    timers.current = [];
-    document.querySelectorAll('.pk-fly').forEach((e) => e.remove());
+    settle();
     focus.current = back;
-    flight.current = null;
     if (!motion()) { setDir(to); setShown(to); setPhase(''); return; }
     const label = fromRow?.querySelector<HTMLElement>('.pk-nm');
     const crumb = back !== null ? [...(trailRef.current?.querySelectorAll<HTMLElement>('.pk-crumb') ?? [])].find((c) => c.dataset.path === back) : undefined;
     const from = label ?? crumb;
     if (from) {
       flight.current = { text: from.lastChild?.textContent ?? '', rect: textRect(from), size: parseFloat(getComputedStyle(from).fontSize), to: label ? 'crumb' : back! };
-      if (label) label.style.visibility = 'hidden';
+      if (label) { label.style.visibility = 'hidden'; lifted.current = label; }
     }
     setDir(to);
     setPhase('leave');
     timers.current.push(window.setTimeout(() => {
+      lifted.current = null; // its row is gone now
       setShown(to);
       setPhase('enter');
       timers.current.push(window.setTimeout(() => setPhase(''), 600));
@@ -169,8 +187,10 @@ export function Palette(props: {
   const rowEl = (i: number) => listRef.current?.querySelector(`#pk-${i}`);
 
   const open1 = (h: FileHit | undefined) => { if (h) { props.onClose(); props.onPick(h); } };
+  // while the old rows fade out (the breadcrumb is already on the new folder) they're not there to pick
+  const moving = dir !== shown;
   const pick = (h: FileHit | undefined, mod = false, row?: Element | null) => {
-    if (!h) return;
+    if (!h || moving) return;
     if (h.kind === 'folder') { go(h.path!, row); return; }
     if (!mod && props.onBlocks && props.canBlocks?.(h)) { setChoice({ hit: h, at: 0 }); return; }
     open1(h);

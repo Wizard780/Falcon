@@ -18,7 +18,8 @@ await p.context().addInitScript(() => {
   window.falcon = { indexFolders: async () => [{ path: '/Users/a/Dropbox', count: 2, missing: false }, { path: '/Users/a/Team Dropbox', count: 2, missing: false }], indexedFiles: async () => F };
 });
 await p.reload(); await p.waitForSelector('.ProseMirror', { state: 'attached' }); await p.keyboard.press('Escape'); await p.waitForTimeout(300);
-const rows = () => p.$$eval('.pk-row', (rs) => rs.map((r) => { const m = r.querySelector('.pk-star')?.getAttribute('aria-label'); return `${r.querySelector('.pk-nm').textContent} | ${r.querySelector('.pk-in').textContent}${m === 'Starred' ? ' | ★' : m === 'Pinned' ? ' | pin' : ''}`; }));
+// folder rows (the search folders, at the top) have no location column
+const rows = () => p.$$eval('.pk-row', (rs) => rs.map((r) => { const m = r.querySelector('.pk-star')?.getAttribute('aria-label'); return `${r.querySelector('.pk-nm').textContent} | ${r.querySelector('.pk-in')?.textContent ?? ''}${m === 'Starred' ? ' | ★' : m === 'Pinned' ? ' | pin' : ''}`; }));
 const openK = async () => { await p.keyboard.press(`${MOD}+k`); await p.waitForSelector('.pk input'); await p.waitForTimeout(300); };
 const openStars = async () => {
   await p.click('.fstrip [aria-label="Settings"]');
