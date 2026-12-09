@@ -52,7 +52,9 @@ import type { ShareTab } from './Sharing';
 import * as collab from '../collab/service';
 import { copySlice } from '../editor/nav/clipboard';
 import { COMPARE_EVENT, selectionText } from '../editor/doc-tools/compare';
-import { NewDoc, NewSpeech, SaveAs } from './SaveAs';
+import { NewSpeech, SaveAs } from './SaveAs';
+import { CreateMenu, type CreateItem } from './CreateMenu';
+import { FileText, Mic } from 'lucide-react';
 import { copyName, docForMode, type SaveMode } from '../editor/save-modes';
 import { Tips, parseTip } from './Tips';
 import { OutlinePane, type OutlineSectionData } from './Outline';
@@ -445,7 +447,7 @@ export function App() {
   const [qcAdd, setQcAdd] = useState<AddRequest | null>(null); // Add quick card is open, with what it captured
   const [qcManage, setQcManage] = useState(false); // the quick cards manager is open
   const [speechAsk, setSpeechAsk] = useState(false); // the New speech doc dialog is up
-  const [newAsk, setNewAsk] = useState(false); // the + button's New Document dialog is up
+  const [newAsk, setNewAsk] = useState(false); // the + button's New Document menu is open
   const [saveAsName, setSaveAsName] = useState<string | null>(null); // the Save As dialog is up, offering this name
   const askRef = useRef(ask);
   askRef.current = ask;
@@ -1245,7 +1247,6 @@ export function App() {
     setSpeechAsk(true);
   }, [flash]);
   const closeNewSpeech = useCallback(() => setSpeechAsk(false), []);
-  const closeNewDoc = useCallback(() => setNewAsk(false), []);
   const makeSpeech = useCallback((speech: string) => {
     setSpeechAsk(false);
     track('doc_new', { speech: true });
@@ -2105,7 +2106,7 @@ export function App() {
   }, [openSd]);
 
   const sharing = collab.waiting(useCollab());
-  const modal = settingsOpen || !!paletteOpen || ccOpen || !!ask || saveAsName !== null || speechAsk || newAsk;
+  const modal = settingsOpen || !!paletteOpen || ccOpen || !!ask || saveAsName !== null || speechAsk; // not the + menu: it lives in the tools row this inerts
   return (
     <div ref={appRef} className={`app${showOutline ? '' : ' no-outline'}`} style={{ '--ink': ink } as React.CSSProperties}>
       <div className="covered" inert={modal}>
@@ -2134,7 +2135,7 @@ export function App() {
           drag area (which runs under these buttons) would swallow their clicks if they came first. */}
       <div className="covered" inert={sdOn || modal}>
       <Tools outline={showOutline} reading={reading} prefTick={prefTick}
-        onNew={(speech) => (speech ? fileNewSpeech() : setNewAsk(true))} onOpen={() => void fileOpen()} onSave={(as) => void fileSave(as)}
+        newOpen={newAsk} onNewOpen={setNewAsk} onNewBlank={fileNew} onNewSpeech={fileNewSpeech} onOpen={() => void fileOpen()} onSave={(as) => void fileSave(as)}
         onFind={openFind} onOutline={() => { showEditor(); setShowOutline((s) => !s); }}
         onRead={() => { showEditor(); run(toggleRead); }}
         speech={speechId === activeId} onSpeech={toggleSpeech} />
@@ -2219,7 +2220,6 @@ export function App() {
         slots={slots.map((x) => ({ top: x.length ? tidy(docs.find((d) => d.id === x[0])?.meta.name || 'Untitled') : null, under: Math.max(0, x.length - 1) }))} />}
       <SaveAs name={saveAsName} onSave={saveCopy} onClose={closeSaveAs} />
       <ComparePanel open={compareWith} onClose={closeCompare} readSelection={readSelection} />
-      <NewDoc open={newAsk} onBlank={() => { setNewAsk(false); fileNew(); }} onSpeech={() => { setNewAsk(false); fileNewSpeech(); }} onClose={closeNewDoc} />
       <NewSpeech open={speechAsk} onMake={makeSpeech} onClose={closeNewSpeech} />
       <div className={`toast${toast ? ' show' : ''}${toast?.action ? ' has-action' : ''}`} role="status">
         {toast?.msg}
@@ -2578,13 +2578,18 @@ function UpdateButton({ u, onInstall }: { u: UpdateInfo; onInstall: () => void }
 
 // ---------- the tools: file and view buttons in a row above the outline ----------
 
-const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; speech: boolean; prefTick: number; onNew: (speech: boolean) => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void }) {
+const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; speech: boolean; prefTick: number; newOpen: boolean; onNewOpen: (open: boolean) => void; onNewBlank: () => void; onNewSpeech: () => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void }) {
   const b = (icon: string, title: string, onClick: (e: React.MouseEvent) => void, on = false) => (
     <button className="fs-b" title={title} aria-label={parseTip(title).label} data-on={on || undefined} aria-pressed={on || undefined} onClick={onClick}><SvgIcon name={icon} /></button>
   );
+  const newItems = useMemo<CreateItem[]>(() => [
+    { icon: FileText, label: 'Blank Doc', onPick: props.onNewBlank },
+    { icon: Mic, label: 'Speech Doc', onPick: props.onNewSpeech },
+  ], [props.onNewBlank, props.onNewSpeech]);
   return (
     <div className="tools" role="toolbar" aria-label="File and view">
-      {b('plus', titled('New document', 'new', 'choose a blank file or a speech doc. Shift-click goes straight to a speech doc'), (e) => props.onNew(e.shiftKey))}
+      <CreateMenu className="tl-new" ariaLabel="New document" items={newItems} open={props.newOpen} onOpenChange={props.onNewOpen} shut={{ w: 28, h: 32, r: 8 }}
+        title={titled('New document', 'new', 'choose a blank file or a speech doc. Shift-click goes straight to a speech doc')} onShiftPress={props.onNewSpeech} />
       {b('open', titled('Open…', 'open', 'open a .docx or PDF'), props.onOpen)}
       {b('save', titled('Save', 'save', 'save this file. Shift-click for Save As'), (e) => props.onSave(e.shiftKey))}
       {b('saveAs', titled('Save As…', 'saveAs', 'save a copy, as-is or as a send, read or marked doc'), () => props.onSave(true))}
