@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { LazyMotion, domAnimation, m, useReducedMotion } from "framer-motion";
-import { Plus } from "lucide-react";
+import Plus from "lucide-react/icons/plus";
 
 /* Bencho's "Create menu" (MIT, bencho.dev/licence), from the Liquid
    studies. Falcon's changes, so the rest reads as it came:
