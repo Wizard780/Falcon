@@ -11,7 +11,7 @@ const caretAtEnd = () => page.evaluate(() => { const v = window.__falconView; co
 page.on('pageerror', (e) => errors.push(e.message));
 await f.open(SEED);
 await page.click('.tools [aria-label="New document"]');
-await page.click('.cf .sa-mode:has-text("Blank Doc")');
+await page.click('.crt-item button:has-text("Blank Doc")');
 await page.waitForTimeout(200);
 await page.locator('.fs-docs .doc-row .doc-nm[aria-label="seed"]').click();
 await page.locator('.fs-docs .doc-row .doc-nm[aria-label="Untitled"]').click({ modifiers: ['Shift'] });

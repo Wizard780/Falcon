@@ -13,7 +13,7 @@ const paste = (html) => page.evaluate((html) => {
   const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', 'x');
   window.__falconView.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
 }, html);
-const newDoc = async () => { await page.click('.tools [aria-label="New document"]'); await page.click('.cf .sa-mode:has-text("Blank Doc")'); await page.waitForTimeout(200); };
+const newDoc = async () => { await page.click('.tools [aria-label="New document"]'); await page.click('.crt-item button:has-text("Blank Doc")'); await page.waitForTimeout(200); };
 await page.click('.ProseMirror');
 await paste(big('One'));
 await newDoc(); await page.click('.ProseMirror'); await paste(big('Two'));

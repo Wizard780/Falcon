@@ -5,7 +5,7 @@ import { openFalcon } from '../lib/falcon.mjs';
 const f = await openFalcon('rail-drag');
 const p = f.page;
 await p.setViewportSize({ width: 1470, height: 900 });
-for (let i = 0; i < 4; i++) { await p.click('.tools [aria-label="New document"]'); await p.click('.cf .sa-mode:has-text("Blank Doc")'); await p.keyboard.type('Doc ' + i); }
+for (let i = 0; i < 4; i++) { await p.click('.tools [aria-label="New document"]'); await p.click('.crt-item button:has-text("Blank Doc")'); await p.keyboard.type('Doc ' + i); }
 const tabs = p.locator('.fs-docs .doc-row .doc-nm');
 await tabs.nth(0).click(); await tabs.nth(1).click({ modifiers: ['Shift'] }); await tabs.nth(2).click({ modifiers: ['Shift'] });
 await tabs.nth(3).click(); await p.mouse.move(900, 600); await p.waitForTimeout(400);
