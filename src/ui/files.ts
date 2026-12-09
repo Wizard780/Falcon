@@ -44,9 +44,7 @@ export function fileError(e: unknown, writing = false): Error {
 
 /** A .docx dropped on the page, read from its bytes (the web build: no path, so Save asks where). */
 export async function openBytes(name: string, data: Uint8Array): Promise<{ doc: PMNode; meta: DocMeta }> {
-  const doc = await (await import('../docx/import')).docxToDoc(data);
-  trimSoon();
-  return { doc, meta: { name: name.replace(/\.docx$/i, '') } };
+  return readDocument({ name, data });
 }
 
 /** Reopen a recent file by path (desktop only; the main process only allows files picked before). */

@@ -1,6 +1,6 @@
 # Open a PDF, Auto-Format to Verbatim
 
-Open… (and Open With / double-click on the desktop) takes a PDF. Falcon reads it into a new, unsaved document in Verbatim styles: headings from the PDF's tags (Google Docs downloads carry H1-H4), else from size; cites, tags and analytics found from how the text looks; underlines, highlights, emphasis boxes, links and shrunk text kept on their words. Save asks where its .docx goes. A PDF never becomes a recent.
+Open…, dropping a file on the window, and Open With / double-click on the desktop take a PDF. Falcon reads it into a new, unsaved document in Verbatim styles: headings from the PDF's tags (Google Docs downloads carry H1-H4), else from size; cites, tags and analytics found from how the text looks; underlines, highlights, emphasis boxes, links and shrunk text kept on their words. Save asks where its .docx goes. A PDF never becomes a recent.
 
 Doc menu > Cleanup > Auto-Format to Verbatim (also in the command center) does the same finding for an open file: the selection, or the whole document, in one undoable step. Opening a .docx with no tags that Auto-Format would give some (a Google Docs download) shows a toast with an Auto-Format button.
 
@@ -19,4 +19,4 @@ Doc menu > Cleanup > Auto-Format to Verbatim (also in the command center) does t
 ## Not covered
 
 - Pictures in a PDF are left out. A scan (no text layer) says so; there's no OCR.
-- Drag and drop of a PDF onto the window rides on the drop-to-open feature, which reads files through `readDocument` in `src/ui/files.ts`.
+- Dropping a PDF is driven by `journeys/drop-open.mjs` (web). On the desktop a dropped PDF takes the same bytes path (`openBytes` → `readDocument`), since `falcon:open-dropped` only hands back .docx paths; that isn't driven separately.
