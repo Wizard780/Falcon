@@ -15,8 +15,9 @@ function createSecrets({ safeStorage, dir }) {
   return {
     /** Main process only. Never send this over IPC. */
     get,
-    /** The names that have a value saved: all the page may know. */
-    list: () => Object.keys(NAMES).filter((id) => !!get(id)),
+    /** The names that have a value saved: all the page may know. Only checks the files: decrypting would ask the
+     * keychain, and macOS shows a password prompt for that just because Settings opened. */
+    list: () => Object.keys(NAMES).filter((id) => fs.existsSync(file(id))),
     /** False when this machine can't encrypt it: we don't keep secrets in the clear. */
     set(id, value) {
       const v = typeof value === 'string' ? value.trim() : '';
