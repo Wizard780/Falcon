@@ -44,27 +44,35 @@ await page.evaluate(([x, y]) => window.__drag.start('docx', x, y), [W / 2, 40]);
 await page.waitForTimeout(700);
 want((await look()).includes('open') && !(await look()).includes('inside') && await shown(), `dragging a .docx shows the drop zone (${await look()})`);
 want(await covers(), 'the zone covers the whole editor');
-want(await page.textContent('.dz-mid b') === 'Drop to open', 'it says Drop to open');
+want(await page.textContent('.dz-mid b') === 'Drop a .docx to open', 'it says Drop a .docx to open');
 await f.shot('zone-open');
 
 await page.evaluate(([x, y]) => window.__drag.move(x, y), [W / 2 + 120, 420]);
 await page.waitForTimeout(700);
 want((await look()).includes('inside'), `over the editor the zone is armed (${await look()})`);
-want(await page.textContent('.dz-mid b') === 'Release to open', 'and says Release to open');
-want(await page.evaluate(() => document.querySelector('.dropzone').style.getPropertyValue('--x') !== ''), 'the dot bloom follows the pointer');
+want(await page.textContent('.dz-mid b') === 'Drop to open', 'and says Drop to open');
+// the dithered spotlight: lit cells under the pointer, none far from it
+const litNear = (cx, cy) => page.evaluate(([cx, cy]) => {
+  const c = document.querySelector('.dropzone canvas'), r = c.getBoundingClientRect(), k = c.width / r.width;
+  const d = c.getContext('2d').getImageData((cx - r.left - 40) * k, (cy - r.top - 40) * k, 80 * k, 80 * k).data;
+  let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 3] > 200) n++;
+  return n;
+}, [cx, cy]);
+const near = await litNear(W / 2 + 120, 420), far = await litNear(W / 2 - 300, 780);
+want(near > 500 && far < 50, `the dithered spotlight sits under the pointer (lit px near ${near}, far ${far})`);
 await f.shot('zone-inside');
 
 const tabsBefore = await page.locator('.doc-row .doc-nm').count();
 const taken = await page.evaluate(() => !window.__drag.drop()); // dispatchEvent is false when the drop was taken (preventDefault)
 want(taken, 'the zone takes the drop');
-await page.waitForTimeout(120);
-want((await look()).includes('taking'), 'the drop plays the take-in');
+await page.waitForTimeout(300);
+want((await look()).includes('taking'), 'the drop plays the reveal');
 await f.shot('taking');
 await page.locator('.doc-row .doc-nm[aria-label="Dropped Speech"]').waitFor({ timeout: 5000 }).catch(() => {});
 want(await page.locator('.doc-row .doc-nm[aria-label="Dropped Speech"]').count() === 1, 'the dropped file opens as a tab named after it');
 want(await page.locator('.doc-row .doc-nm').count() <= tabsBefore + 1, 'at most one tab added (a blank Untitled gives way, as with Open)');
 want((await page.evaluate(() => window.__falconView.state.doc.textContent)).includes('needle'), 'the tab shows the dropped file\'s text');
-await page.waitForTimeout(900);
+await page.waitForTimeout(1100);
 want((await look()).includes('off') && !(await shown()), 'the zone is gone after the drop');
 await f.shot('opened');
 
@@ -75,7 +83,7 @@ want(await page.textContent('.dz-mid small') === '2 documents', 'two files say 2
 await page.evaluate(() => window.__drag.drop());
 await page.locator('.doc-row .doc-nm[aria-label="Two"]').waitFor({ timeout: 5000 }).catch(() => {});
 want(await page.locator('.doc-row .doc-nm[aria-label="One"]').count() === 1 && await page.locator('.doc-row .doc-nm[aria-label="Two"]').count() === 1, 'both dropped files open');
-await page.waitForTimeout(900);
+await page.waitForTimeout(1100);
 
 // a PDF: the zone says no and the drop opens nothing
 const n = await page.locator('.doc-row .doc-nm').count();
