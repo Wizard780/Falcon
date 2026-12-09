@@ -46,6 +46,13 @@ describe('secrets', () => {
     s.remove('anthropic');
     expect(s.list()).toEqual([]);
   });
+  it('are listed without decrypting, so opening Settings does not ask the keychain', () => {
+    const decryptString = vi.fn(safeStorage.decryptString);
+    const s = createSecrets({ safeStorage: { ...safeStorage, decryptString }, dir: dir() });
+    s.set('anthropic', 'abc');
+    expect(s.list()).toEqual(['anthropic']);
+    expect(decryptString).not.toHaveBeenCalled();
+  });
   it('are never stored in the clear', () => {
     const d = dir();
     expect(createSecrets({ safeStorage: { ...safeStorage, isEncryptionAvailable: () => false }, dir: d }).set('anthropic', 'abc')).toBe(false);
