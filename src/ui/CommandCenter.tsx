@@ -42,7 +42,7 @@ const HELP: Entry[] = [
 ];
 
 /**
- * Mod-Shift-Space, CardMirror's Search Everything: a bar over the bottom of the page with results above it.
+ * Mod-Shift-Space, CardMirror's Search Everything: a launcher high over the page, the search box over its results.
  * Runs any command, toggles or cycles any setting, and jumps to any heading or card in the file.
  */
 export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: Ctx; flash: (m: string) => void; saveScroll: () => () => void; start?: FileHit | null }) {
@@ -194,9 +194,12 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     if (!list || !act) return;
     const el = list.querySelector<HTMLElement>('.cc-row[data-on]');
     if (!el) { act.style.opacity = '0'; return; }
+    // appearing (open, or results after none): land on the row, don't glide in from the top
+    if (act.style.opacity !== '1') act.style.transition = 'none';
     act.style.height = `${el.offsetHeight}px`;
     act.style.transform = `translateY(${el.offsetTop}px)`;
     act.style.opacity = '1';
+    if (act.style.transition) { void act.offsetHeight; act.style.transition = ''; }
     el.scrollIntoView({ block: 'nearest' });
   });
   // arrowing onto a heading shows it on the page behind
@@ -336,7 +339,15 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
 
   return (
     <div className="cc-back" onMouseDown={(e) => { if (e.target === e.currentTarget) close(false); }}>
-      <div className="cc" role="dialog" aria-label="Command center" style={place ? { left: place.left, width: place.width } : undefined}>
+      <div className="cc" role="dialog" aria-label="Command center" style={place ? { left: place.left, width: Math.min(place.width, 600) } : undefined}>
+        <label className="cc-bar">
+          <SvgIcon name="search" />
+          {nested && <button className="cc-chip" onMouseDown={(e) => { e.preventDefault(); back(); }} title="Back (Esc)">{sub ? sub.entry.label.replace(/^Cycle /, '') : (choose ?? inside)!.hit.name}</button>}
+          {!nested && source && <span className="cc-chip src">{SOURCE_NAME[source]}</span>}
+          <input ref={inputRef} className="cc-input" placeholder={inside ? `Search in ${inside.hit.name}…` : sub || choose ? 'Pick one…' : 'Search…'} aria-label="Command center" spellCheck={false} value={query}
+            role="combobox" aria-expanded="true" aria-controls="cc-list" aria-activedescendant={row ? `cc-${cur}` : undefined}
+            onChange={(e) => { setQuery(e.target.value); setAt(0); setLimit(PAGE); }} onKeyDown={onKey} />
+        </label>
         <div ref={listRef} id="cc-list" className="cc-list" role="listbox" aria-label="Results" onMouseDown={(e) => e.preventDefault()}>
           <span ref={actRef} className="cc-act" />
           {!typed && !nested && !source && (
@@ -384,14 +395,6 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
           )}
           {!rows.length && empty && <p className="cc-none">{empty}</p>}
         </div>
-        <label className="cc-bar">
-          <SvgIcon name="search" />
-          {nested && <button className="cc-chip" onMouseDown={(e) => { e.preventDefault(); back(); }} title="Back (Esc)">{sub ? sub.entry.label.replace(/^Cycle /, '') : (choose ?? inside)!.hit.name}</button>}
-          {!nested && source && <span className="cc-chip src">{SOURCE_NAME[source]}</span>}
-          <input ref={inputRef} className="cc-input" placeholder={inside ? `Search in ${inside.hit.name}…` : sub || choose ? 'Pick one…' : 'Search…'} aria-label="Command center" spellCheck={false} value={query}
-            role="combobox" aria-expanded="true" aria-controls="cc-list" aria-activedescendant={row ? `cc-${cur}` : undefined}
-            onChange={(e) => { setQuery(e.target.value); setAt(0); setLimit(PAGE); }} onKeyDown={onKey} />
-        </label>
         <div className="cc-hints">
           <span className="cc-why">{row?.hint && row.source !== 'doc' && row.source !== 'blk' ? row.hint : ''}</span>
           {hints.map(([k, what]) => <span key={what} className="cc-hint"><kbd>{k}</kbd>{what}</span>)}

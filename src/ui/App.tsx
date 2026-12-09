@@ -256,7 +256,8 @@ const whenIdle = (f: () => void) => ('requestIdleCallback' in window ? requestId
 let stopScroll = () => {};
 /** Where a scrollToPos is headed while it runs: the outline marks that heading the whole way, not each one passed. */
 let scrollGoal: { view: EditorView; pos: number } | null = null;
-function scrollToPos(view: EditorView, pos: number) {
+/** `below`: an element the target must land under (the command center's box, when peeking), else 16px from the top. */
+function scrollToPos(view: EditorView, pos: number, below?: Element | null) {
   const sc = view.dom.closest('.f-scroll') as HTMLElement | null;
   // looked up each frame: a far paragraph's placeholder is replaced by the real one as the page nears it (window.ts).
   // Null once that paragraph is gone (another file shown, the paragraph edited, the pane closed), which ends the scroll
@@ -264,7 +265,8 @@ function scrollToPos(view: EditorView, pos: number) {
   const node = () => (!view.isDestroyed && view.state.doc.nodeAt(pos) === want ? view.nodeDOM(pos) as HTMLElement | null : null);
   if (!sc || !node()) return;
   stopScroll();
-  const target = () => Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, (node()?.getBoundingClientRect().top ?? 0) - sc.getBoundingClientRect().top + sc.scrollTop - 16));
+  const gap = () => Math.max(16, below?.isConnected ? below.getBoundingClientRect().bottom - sc.getBoundingClientRect().top + 16 : 16);
+  const target = () => Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, (node()?.getBoundingClientRect().top ?? 0) - sc.getBoundingClientRect().top + sc.scrollTop - gap()));
   if (reducedMotion()) { for (let i = 0; i < 4; i++) { sc.scrollTop = target(); drawNear(view); } return; }
   const from = sc.scrollTop, t0 = performance.now();
   const dur = Math.min(700, 300 + Math.abs(target() - from) / 20);
@@ -2075,7 +2077,7 @@ export function App() {
     highlight: activeColors.highlight, setHighlight: (c) => { setActiveColor('highlight', c); setTick((t) => t + 1); },
     isSpeech: speechId === activeId, toggleSpeech,
     jump: (i) => { const v = viewRef.current; const it = v && buildOutline(v.state.doc)[i]; if (it) { showEditor(); jump(it, i); } },
-    peek: (i) => { const v = viewRef.current, it = outlineRef.current[i]; if (v && it && it.pos < v.state.doc.content.size) scrollToPos(v, it.pos); },
+    peek: (i) => { const v = viewRef.current, it = outlineRef.current[i]; if (v && it && it.pos < v.state.doc.content.size) scrollToPos(v, it.pos, document.querySelector('.cc')); },
     find: (text, replace) => {
       const v = viewRef.current;
       if (!v) return;
