@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { EditorView } from 'prosemirror-view';
 import type { Command, Transaction } from 'prosemirror-state';
@@ -15,6 +15,7 @@ import { SvgIcon } from './icons';
 import { tidyHeading } from './recents';
 import { safeSet } from './storage';
 import { reducedMotion } from './motion';
+import { spine, type Spine } from './outline-spine';
 import { outlinePreview, scrollerOf } from './outline-preview';
 import { OL_DEFAULT, OL_MAX, OL_MIN, loadOutlineWidth, outlineMax, outlineWidth, saveOutlineWidth } from './outline-width';
 import { IS_MAC } from '../editor/keybinds';
@@ -239,7 +240,9 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   const [drop, setDrop] = useState<{ top: number } | null>(null);
   const anchor = useRef(-1);
   const listRef = useRef<HTMLDivElement>(null);
-  const actRef = useRef<HTMLSpanElement>(null);
+  // the spine down the list's left edge; made when the list mounts (it isn't there while the outline is empty)
+  const spineRef = useRef<Spine | null>(null);
+  const spineEl = useCallback((el: SVGSVGElement | null) => { spineRef.current?.destroy(); spineRef.current = el ? spine(el) : null; }, []);
   const menuRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   // folds follow the heading's key (its text under its parents), so typing above it doesn't move them
@@ -358,18 +361,17 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     return () => { cancelAnimationFrame(raf); s.removeEventListener('scroll', soon); ro?.disconnect(); };
   }, [rows.length > 0, visible]);
 
-  // one lit pill slides to the active row; the list scrolls to keep it in view
+  // the spine bends out beside the active row (and glides there); the list scrolls to keep it in view
   useLayoutEffect(() => {
-    const list = listRef.current, act = actRef.current;
-    if (!list || !act) return;
+    const list = listRef.current, sp = spineRef.current;
+    if (!list || !sp) return;
     const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`), was = list.querySelector('.sb-row.ol[data-on]');
     if (was !== row) { was?.removeAttribute('data-on'); row?.setAttribute('data-on', ''); } // not rendered: see `list`
-    if (litRow < 0) { act.style.opacity = '0'; return; }
+    sp.height(list.offsetHeight);
+    if (litRow < 0) { sp.lit(null, ready); return; }
     const rowTop = row ? row.offsetTop : litRow * ROW_H;
     const rowH = row ? row.offsetHeight : ROW_H;
-    act.style.height = `${rowH}px`;
-    act.style.transform = `translateY(${rowTop}px)`;
-    act.style.opacity = '1';
+    sp.lit(rowTop + rowH / 2, ready);
     if (!visible || !follow || dragRef.current?.on) return;
     const s = scrollerOf(list);
     if (!s) return;
@@ -385,7 +387,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     }
     if (rtTop < st.top + head + 8 || rtBottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rtTop - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
   });
-  // the pill only animates after the first placement
+  // the spine only glides after the first placement
   useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true))); return () => cancelAnimationFrame(r); }, []);
   // a tag's card beside the pane (the list isn't there while the outline is empty; hiding the pane takes the preview with it)
   const some = rows.length > 0;
@@ -622,8 +624,10 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
 
   if (!rows.length) return <div className="ol-none">{hits ? 'Nothing in this file matches.' : 'Pockets, hats, blocks and tags show up here.'}</div>;
   return (
-    <div ref={listRef} className="sb-list" data-ready={ready || undefined}>
-      <span ref={actRef} className="sb-act" />
+    <div ref={listRef} className="sb-list" data-ready={ready || undefined}
+      onPointerOver={(e) => { const r = (e.target as Element).closest<HTMLElement>('.sb-row.ol'); spineRef.current?.hover(r ? r.offsetTop + r.offsetHeight / 2 : null); }}
+      onPointerLeave={() => spineRef.current?.hover(null)}>
+      <svg ref={spineEl} className="ol-spine" width="12" aria-hidden="true" />
       {drop && <span className="ol-drop" style={{ transform: `translateY(${drop.top - 1}px)` }} />}
       {virt && sliceStart > 0 && <div style={{ height: sliceStart * ROW_H }} aria-hidden="true" />}
       {list}
