@@ -70,11 +70,16 @@ await settle();
 want((await names()) === 'seed | marked', `picking seed puts it on top of slot 1: ${await names()}`);
 want(!(await page.locator('.stk-menu').count()), 'the menu closes after the pick');
 
-// a rail click on a file under another brings it up as well
+// a rail click on a file under another brings it up as well, and its row stays put and lights
+// (the rail had re-sorted by stack order, so the clicked row jumped to the top and another took its place)
+const railRows = () => page.$$eval('.fs-docs .doc-row .doc-nm', (bs) => bs.map((b) => b.getAttribute('aria-label') + (b.hasAttribute('data-on') ? '*' : '')).join(' | '));
+const railBefore = (await railRows()).replace('*', '');
 await page.locator('.fs-docs .doc-nm[aria-label="media"]').click();
 await away();
 await settle();
 want((await names()) === 'media | marked', `a rail click on media brings it to the top of slot 1: ${await names()}`);
+const railAfter = await railRows();
+want(railAfter.replace('*', '') === railBefore && railAfter.includes('media*'), `the rail keeps its order and lights media: ${railBefore} -> ${railAfter}`);
 
 // Esc on the question opens nothing
 await page.click('.tools [aria-label="New document"]');
