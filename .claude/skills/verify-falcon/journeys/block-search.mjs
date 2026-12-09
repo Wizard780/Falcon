@@ -65,6 +65,9 @@ await p.keyboard.type('seed');
 await p.keyboard.press('Enter');
 await p.waitForTimeout(100);
 await f.shot('cmdk-choice');
+// the two-row choice hugs its rows: no empty band left over from the file browser's height
+const gap = await p.evaluate(() => { const box = document.querySelector('.pk').getBoundingClientRect(), last = [...document.querySelectorAll('.pk-row')].at(-1).getBoundingClientRect(); return Math.round(box.bottom - last.bottom); });
+f.want(gap <= 16, `Cmd-K choice leaves ${gap}px under its last row`);
 await p.keyboard.press('Enter');
 await p.waitForTimeout(300);
 f.want(!(await p.$('.pk')) && await p.getAttribute('.cc input', 'placeholder') === 'Search in seed…' && (await rows())[0] === 'Seed Pocket', 'Cmd-K Search blocks opens the file\'s blocks');
