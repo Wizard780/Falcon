@@ -25,7 +25,8 @@ import { insertIntoSpeech, sendContent } from '../editor/speech';
 import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
-import { newFileName, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
+import { newFileName, openBytes, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
+import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
 import type { Ctx } from './cc-sources';
 import type { FileHit } from './file-search';
@@ -57,6 +58,7 @@ import { OutlinePane, type OutlineSectionData } from './Outline';
 import { FindBar } from './FindBar';
 import { outlineNumbers } from '../editor/nav/numbering';
 import { DOC_TOOLS } from '../editor/doc-tools';
+import { autoFormatVerbatim, wantsVerbatim } from '../editor/doc-tools/verbatim';
 import { CARD_TOOLS } from '../editor/card-tools';
 import type { ToolSection } from '../editor/tools';
 import { RECENTS_KEY, loadRecents, noteRecent, peekHtml, saveRecents, tidy, type Recent } from './recents';
@@ -1202,7 +1204,14 @@ export function App() {
     const go = () => {
       if (source !== 'restore') track('doc_opened', { source }); // reopening last session's files isn't a user action
       if (pref(P.openDepth)) setDepth(pref(P.openDepth));
-      flash(addDoc(r.doc, r.meta) ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
+      const fits = addDoc(r.doc, r.meta);
+      // a file with its tags and cites only in bold (a Google Docs download): offer to style it
+      if (fits && source !== 'restore' && wantsVerbatim(r.doc)) {
+        // the button styles this file, even if another one is in front by the time it's clicked
+        const id = activeRef.current;
+        const format = () => { const v = viewRef.current; if (v && activeRef.current === id) autoFormatVerbatim(v.state, v.dispatch); };
+        flash(`Opened ${r.meta.name}. It has no Verbatim styles`, { label: 'Auto-Format', run: () => { if (activeRef.current === id) format(); else { switchTo(id); setTimeout(format); } } });
+      } else flash(fits ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
     };
     // a restore or a template's set of files stacks up without a question each
     if (source === 'restore' || source === 'template') { go(); return Promise.resolve(true); }
@@ -1893,11 +1902,11 @@ export function App() {
   // Opens by path run one at a time: two at once both read the tab list before either adds its tab,
   // and one is lost (or the same file opens twice). Last session's files and OS opens share the queue.
   const pathQueue = useRef(Promise.resolve());
-  const queueOpens = useCallback((paths: string[], quiet: boolean) => {
+  const queueOpens = useCallback((paths: string[], quiet: boolean, source: DocSource = 'os') => {
     pathQueue.current = pathQueue.current.then(async () => {
       for (const p of paths) {
         if (quiet && openedPath(p)) continue;
-        try { if (!elsewhere(p)) opened(await openPath(p), quiet ? 'restore' : 'os'); }
+        try { if (!elsewhere(p)) opened(await openPath(p), quiet ? 'restore' : source); }
         catch (e) { if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
       }
     });
@@ -1918,6 +1927,20 @@ export function App() {
       flash(failed.length ? `${templateName(t)}: couldn't open ${failed.join(', ')}` : `Opened ${templateName(t)}`);
     });
   }, [opened, switchTo, flash]);
+  // .docx files dropped on the window: by path on the desktop (so Save goes back to them), from their bytes on the web
+  const dropOpen = useCallback((files: File[]) => {
+    const bytes = (fs: File[]) => { pathQueue.current = pathQueue.current.then(async () => {
+      for (const f of fs) {
+        try { await opened(await openBytes(f.name, new Uint8Array(await f.arrayBuffer())), 'drop'); }
+        catch (e) { flash(`Couldn't open ${f.name}: ${(e as Error).message}`); }
+      }
+    }); };
+    if (!bridge.openDropped) { bytes(files); return; }
+    void bridge.openDropped(files).then((paths) => {
+      queueOpens(paths.filter((p): p is string => !!p), false, 'drop');
+      bytes(files.filter((_, i) => !paths[i])); // no path on disk (some apps' attachments): its bytes, and Save asks where
+    }, (e: unknown) => flash(`Couldn't open: ${(e as Error).message}`));
+  }, [queueOpens, opened, flash]);
   const queueRef = useRef(queueOpens);
   queueRef.current = queueOpens;
   // reopen last files: the files open at the last quit, read before the list below is rewritten
@@ -2184,6 +2207,7 @@ export function App() {
         {toast?.msg}
         {toast?.action && <button onMouseDown={(e) => e.preventDefault()} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}
       </div>
+      <DropZone onFiles={dropOpen} />
       <Tips />
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>
@@ -2543,7 +2567,7 @@ const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; s
   return (
     <div className="tools" role="toolbar" aria-label="File and view">
       {b('plus', titled('New document', 'new', 'choose a blank file or a speech doc. Shift-click goes straight to a speech doc'), (e) => props.onNew(e.shiftKey))}
-      {b('open', titled('Open…', 'open', 'open a .docx file'), props.onOpen)}
+      {b('open', titled('Open…', 'open', 'open a .docx or PDF'), props.onOpen)}
       {b('save', titled('Save', 'save', 'save this file. Shift-click for Save As'), (e) => props.onSave(e.shiftKey))}
       {b('saveAs', titled('Save As…', 'saveAs', 'save a copy, as-is or as a send, read or marked doc'), () => props.onSave(true))}
       <span className="sep" />

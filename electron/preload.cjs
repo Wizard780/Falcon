@@ -1,5 +1,5 @@
 // The only bridge between the page and the OS. The page gets these functions and nothing else.
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
 const utf8 = new TextEncoder(); // the crash-recovery copy goes to the main process as bytes (see falcon:recovery-write)
 
@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('falcon', {
     ipcRenderer.send('falcon:open-paths-ready');
     return () => { ipcRenderer.removeListener('falcon:open-paths', on); ipcRenderer.send('falcon:open-paths-gone'); };
   },
+  // .docx files dragged onto the window. The paths come from the dropped File objects themselves, so the page can't
+  // name a file it wasn't handed; the main process takes the drop as the say-so, as with Open, and returns each file's path, or null for one with no path on disk
+  openDropped: (files) => ipcRenderer.invoke('falcon:open-dropped', Array.from(files, (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } })),
   setMenuKeys: (keys) => ipcRenderer.send('falcon:menu-keys', keys),
   // other debate apps (Nimbus...) asking for the open docs, inserting a card, jumping back, or asking to connect.
   // f(kind, payload) answers with a promise; subscribing tells the main process the page can answer

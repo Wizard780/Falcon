@@ -27,8 +27,9 @@ export type WindowStart = { slot: string; alone?: boolean; path?: string; card?:
 export type SpeechAnswer = { ok: boolean; error?: string; docTitle?: string; undo?: string; note?: string };
 export type FalconBridge = {
   readClipboardText?: () => Promise<string>;
-  openFile?: () => Promise<{ name: string; path: string; data: Uint8Array } | null>;
-  openPath?: (path: string) => Promise<{ name: string; path: string; data: Uint8Array }>;
+  /** A picked file; a PDF comes without a path (it becomes a new document, saved as a .docx). */
+  openFile?: () => Promise<{ name: string; path?: string; data: Uint8Array } | null>;
+  openPath?: (path: string) => Promise<{ name: string; path?: string; data: Uint8Array }>;
   /** Pick .docx files in the native dialog for a template, which lets openPath read them from then on. Returns their paths. */
   pickTemplateFiles?: () => Promise<string[]>;
   saveFile?: (opts: { path?: string; name: string; data: Uint8Array }) => Promise<{ path: string; name: string } | null>;
@@ -57,6 +58,8 @@ export type FalconBridge = {
   onMenu?: (f: (cmd: string) => void) => () => void;
   /** Files the OS asked Falcon to open (double-click, Open With). Subscribing says the page is ready. Returns an unsubscribe. */
   onOpenPaths?: (f: (paths: string[]) => void) => () => void;
+  /** .docx files dropped on the window: lets openPath read them. One path per file, null for one with no path on disk (desktop only). */
+  openDropped?: (files: File[]) => Promise<(string | null)[]>;
   /** The keys the Mac menu shows beside its items, by command ('save': 'Mod-s'; '' shows none). */
   setMenuKeys?: (keys: Record<string, string>) => void;
   /** Closing the window (quit = quitting the app) with unsaved docs: the page asks. Returns an unsubscribe. */

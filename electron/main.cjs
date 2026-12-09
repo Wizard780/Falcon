@@ -169,6 +169,11 @@ function contextMenu(wc, p) {
 globalThis.falconContextMenu = contextMenu; // the smoke test checks the menu a misspelled word gets
 
 const DOCX = [{ name: 'Word documents', extensions: ['docx'] }];
+// Open also takes PDFs: the page reads one into a new document in Verbatim styles, saved as a .docx
+const OPENABLE = [{ name: 'Word documents and PDFs', extensions: ['docx', 'pdf'] }];
+const isPdfPath = (p) => p.toLowerCase().endsWith('.pdf');
+// PDFs the OS asked Falcon to open this session. Not recents: a PDF is read once into a new document, never saved back to
+const pdfOpens = new Set();
 // A backfile's bytes wait here for a GC after they're sent, and this process's heap is too small to start one on its
 // own for a long while: 40 MB more after three backfiles open. So ask for one when the opens stop. Not after each
 // crash-recovery write (every typing pause in a big file, and a full GC grows with the card index): V8 collects
@@ -217,7 +222,9 @@ const pendingOpens = [];
 async function requestOpen(paths) {
   const docx = paths.filter((p) => typeof p === 'string' && p.toLowerCase().endsWith('.docx')).map((p) => path.resolve(p));
   for (const p of docx) await rememberPath(p);
-  pendingOpens.push(...docx);
+  const pdfs = paths.filter((p) => typeof p === 'string' && isPdfPath(p)).map((p) => path.resolve(p));
+  for (const p of pdfs) pdfOpens.add(p);
+  pendingOpens.push(...docx, ...pdfs);
   flushOpens();
 }
 function flushOpens() {
@@ -316,15 +323,30 @@ ipcMain.on('falcon:theme', (e, bg, dark, system) => {
 ipcMain.handle('falcon:read-clipboard-text', () => clipboard.readText());
 ipcMain.handle('falcon:open-file', async (e) => {
   const win = BrowserWindow.fromWebContents(e.sender);
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: DOCX });
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: OPENABLE });
   if (r.canceled || !r.filePaths[0]) return null;
   const p = path.resolve(r.filePaths[0]);
+  if (isPdfPath(p)) return { name: path.basename(p), data: await readBytes(p) };
   await rememberPath(p);
   return { name: path.basename(p), path: p, data: await readBytes(p) };
+});
+// .docx files dropped on a window become recents, like a pick in Open. The paths are only ever ones preload.cjs read
+// off File objects the user handed over (webUtils.getPathForFile): that is the whole guard, so never pass page strings here.
+// One answer per file, null for one with no path on disk (the page opens that one from its bytes).
+ipcMain.handle('falcon:open-dropped', async (_e, paths) => {
+  if (!Array.isArray(paths)) return [];
+  const out = [];
+  for (const p of paths) {
+    const abs = typeof p === 'string' && p && p.toLowerCase().endsWith('.docx') ? path.resolve(p) : null;
+    if (abs) await rememberPath(abs);
+    out.push(abs);
+  }
+  return out;
 });
 ipcMain.handle('falcon:open-path', async (_e, p) => {
   if (typeof p !== 'string') throw new Error('bad open request');
   const abs = path.resolve(p);
+  if (pdfOpens.has(abs)) { pdfOpens.delete(abs); return { name: path.basename(abs), data: await readBytes(abs) }; }
   if (!abs.toLowerCase().endsWith('.docx')) throw new Error('Falcon only opens .docx files');
   if (!(await loadRecent()).includes(abs) && !(await templatePaths()).has(abs) && !(await index().allows(abs))) throw new Error('Open this file with Open first');
   const data = await readBytes(abs);

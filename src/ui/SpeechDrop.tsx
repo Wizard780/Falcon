@@ -231,7 +231,7 @@ export function SpeechDrop(props: {
   } : {};
 
   return (
-    <section className={`sd${props.open ? ' open' : ''}`} aria-label="SpeechDrop" aria-hidden={!props.open} inert={!props.open} onKeyDown={onKey} {...dragHandlers}>
+    <section className={`sd${props.open ? ' open' : ''}`} aria-label="SpeechDrop" aria-hidden={!props.open} inert={!props.open} onKeyDown={onKey} data-own-drops={room ? '' : undefined} {...dragHandlers}>
       <div className="sd-in">
         {!api ? (
           <header className="sd-head">
