@@ -814,8 +814,14 @@ export function App() {
   const applySlots = useCallback((st: number[][], focus: number) => {
     slotsRef.current = st;
     setSlotsState(st);
-    const order = st.flat();
-    setDocs((ds) => (ds.length === order.length && ds.every((d) => order.includes(d.id)) ? order.map((id) => ds.find((d) => d.id === id)!) : ds));
+    // grouped by slot, but in the rail's own order within a slot: bringing a file to the top of its stack
+    // mustn't move its row out from under the pointer that clicked it
+    const slot = new Map(st.flatMap((x, i) => x.map((id) => [id, i] as const)));
+    setDocs((ds) => {
+      if (ds.length !== slot.size || !ds.every((d) => slot.has(d.id))) return ds;
+      const n = [...ds].sort((a, b) => slot.get(a.id)! - slot.get(b.id)!);
+      return n.every((d, i) => d === ds[i]) ? ds : n;
+    });
     const tops = st.filter((x) => x.length).map((x) => x[0]);
     if (!tops.length) return;
     setGroup(tops);
