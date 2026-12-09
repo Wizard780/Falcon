@@ -25,7 +25,8 @@ import { insertIntoSpeech, sendContent } from '../editor/speech';
 import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
-import { newFileName, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
+import { newFileName, openBytes, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
+import { DropShelf } from './DropShelf';
 import { trimSoon } from './quiet';
 import type { Ctx } from './cc-sources';
 import type { FileHit } from './file-search';
@@ -1918,6 +1919,19 @@ export function App() {
       flash(failed.length ? `${templateName(t)}: couldn't open ${failed.join(', ')}` : `Opened ${templateName(t)}`);
     });
   }, [opened, switchTo, flash]);
+  // .docx files dropped on the window: by path on the desktop (so Save goes back to them), from their bytes on the web
+  const dropOpen = useCallback((files: File[]) => {
+    if (bridge.openDropped) {
+      void bridge.openDropped(files).then((paths) => queueOpens(paths, false), (e: unknown) => flash(`Couldn't open: ${(e as Error).message}`));
+      return;
+    }
+    pathQueue.current = pathQueue.current.then(async () => {
+      for (const f of files) {
+        try { await opened(await openBytes(f.name, new Uint8Array(await f.arrayBuffer())), 'drop'); }
+        catch (e) { flash(`Couldn't open ${f.name}: ${(e as Error).message}`); }
+      }
+    });
+  }, [queueOpens, opened, flash]);
   const queueRef = useRef(queueOpens);
   queueRef.current = queueOpens;
   // reopen last files: the files open at the last quit, read before the list below is rewritten
@@ -2184,6 +2198,7 @@ export function App() {
         {toast?.msg}
         {toast?.action && <button onMouseDown={(e) => e.preventDefault()} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}
       </div>
+      <DropShelf onFiles={dropOpen} />
       <Tips />
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>

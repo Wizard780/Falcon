@@ -322,6 +322,13 @@ ipcMain.handle('falcon:open-file', async (e) => {
   await rememberPath(p);
   return { name: path.basename(p), path: p, data: await readBytes(p) };
 });
+// .docx files dropped on a window (preload.cjs reads their paths off the dropped files): recents, like a pick in Open
+ipcMain.handle('falcon:open-dropped', async (_e, paths) => {
+  if (!Array.isArray(paths)) return [];
+  const docx = paths.filter((p) => typeof p === 'string' && p.toLowerCase().endsWith('.docx')).map((p) => path.resolve(p));
+  for (const p of docx) await rememberPath(p);
+  return docx;
+});
 ipcMain.handle('falcon:open-path', async (_e, p) => {
   if (typeof p !== 'string') throw new Error('bad open request');
   const abs = path.resolve(p);
