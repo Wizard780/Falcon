@@ -36,8 +36,8 @@ contextBridge.exposeInMainWorld('falcon', {
     return () => { ipcRenderer.removeListener('falcon:open-paths', on); ipcRenderer.send('falcon:open-paths-gone'); };
   },
   // .docx files dragged onto the window. The paths come from the dropped File objects themselves, so the page can't
-  // name a file it wasn't handed; the main process takes the drop as the say-so, as with Open, and returns the .docx paths
-  openDropped: (files) => ipcRenderer.invoke('falcon:open-dropped', Array.from(files, (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } }).filter(Boolean)),
+  // name a file it wasn't handed; the main process takes the drop as the say-so, as with Open, and returns each file's path, or null for one with no path on disk
+  openDropped: (files) => ipcRenderer.invoke('falcon:open-dropped', Array.from(files, (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } })),
   setMenuKeys: (keys) => ipcRenderer.send('falcon:menu-keys', keys),
   // other debate apps (Nimbus...) asking for the open docs, inserting a card, jumping back, or asking to connect.
   // f(kind, payload) answers with a promise; subscribing tells the main process the page can answer

@@ -11,7 +11,8 @@ function carried(dt: DataTransfer | null): { docx: number; other: number; images
   let docx = 0, other = 0, images = 0;
   for (const it of Array.from(dt.items)) {
     if (it.kind !== 'file') continue;
-    if (it.type === DOCX) docx++; else if (it.type.startsWith('image/')) images++; else other++;
+    // no type: the OS knew no MIME for it, so it may be a .docx (the drop checks names)
+    if (it.type === DOCX || !it.type) docx++; else if (it.type.startsWith('image/')) images++; else other++;
   }
   return { docx, other, images };
 }
@@ -42,11 +43,12 @@ export function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
   const zone = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let quiet = 0; // dragover fires every ~50ms while a drag is over the window, even standing still: its silence is the leave
+    let quiet = 0; // dragover fires every 50-350ms while a drag is over the window, even standing still: its silence is the leave
     let rect: DOMRect | null = null; // measured once per drag
     const hide = () => { clearTimeout(quiet); rect = null; if (lookRef.current !== 'taking') setLook('off'); setInside(false); };
-    const ours = (e: DragEvent) => !(e.target instanceof Element && e.target.closest('.sd.open'));
-    const wanted = (e: DragEvent) => { const c = carried(e.dataTransfer); return c && ours(e) && (c.docx || !c.images || c.other) ? c : null; };
+    const ours = (e: DragEvent) => !(e.target instanceof Element && e.target.closest('.sd.open[data-own-drops]'));
+    // .docx (or maybe), or other files to say no to; pictures with no .docx go to the editor, which inserts them
+    const wanted = (e: DragEvent) => { const c = carried(e.dataTransfer); return c && ours(e) && (c.docx || !c.images) ? c : null; };
     const over = (e: DragEvent) => {
       const c = wanted(e);
       if (!c) return; // not files, SpeechDrop's, or pictures for the page
@@ -54,7 +56,7 @@ export function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
       e.stopPropagation();
       e.dataTransfer!.dropEffect = c.docx ? 'copy' : 'none';
       clearTimeout(quiet);
-      quiet = window.setTimeout(hide, 250);
+      quiet = window.setTimeout(hide, 450);
       if (lookRef.current === 'taking') return;
       const el = zone.current;
       if (!rect && el) {

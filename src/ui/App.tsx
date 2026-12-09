@@ -1894,11 +1894,11 @@ export function App() {
   // Opens by path run one at a time: two at once both read the tab list before either adds its tab,
   // and one is lost (or the same file opens twice). Last session's files and OS opens share the queue.
   const pathQueue = useRef(Promise.resolve());
-  const queueOpens = useCallback((paths: string[], quiet: boolean) => {
+  const queueOpens = useCallback((paths: string[], quiet: boolean, source: DocSource = 'os') => {
     pathQueue.current = pathQueue.current.then(async () => {
       for (const p of paths) {
         if (quiet && openedPath(p)) continue;
-        try { if (!elsewhere(p)) opened(await openPath(p), quiet ? 'restore' : 'os'); }
+        try { if (!elsewhere(p)) opened(await openPath(p), quiet ? 'restore' : source); }
         catch (e) { if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
       }
     });
@@ -1921,16 +1921,17 @@ export function App() {
   }, [opened, switchTo, flash]);
   // .docx files dropped on the window: by path on the desktop (so Save goes back to them), from their bytes on the web
   const dropOpen = useCallback((files: File[]) => {
-    if (bridge.openDropped) {
-      void bridge.openDropped(files).then((paths) => queueOpens(paths, false), (e: unknown) => flash(`Couldn't open: ${(e as Error).message}`));
-      return;
-    }
-    pathQueue.current = pathQueue.current.then(async () => {
-      for (const f of files) {
+    const bytes = (fs: File[]) => { pathQueue.current = pathQueue.current.then(async () => {
+      for (const f of fs) {
         try { await opened(await openBytes(f.name, new Uint8Array(await f.arrayBuffer())), 'drop'); }
         catch (e) { flash(`Couldn't open ${f.name}: ${(e as Error).message}`); }
       }
-    });
+    }); };
+    if (!bridge.openDropped) { bytes(files); return; }
+    void bridge.openDropped(files).then((paths) => {
+      queueOpens(paths.filter((p): p is string => !!p), false, 'drop');
+      bytes(files.filter((_, i) => !paths[i])); // no path on disk (some apps' attachments): its bytes, and Save asks where
+    }, (e: unknown) => flash(`Couldn't open: ${(e as Error).message}`));
   }, [queueOpens, opened, flash]);
   const queueRef = useRef(queueOpens);
   queueRef.current = queueOpens;

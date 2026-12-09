@@ -35,14 +35,24 @@ const before = fs.statSync(file).mtimeMs;
 await win.evaluate(() => { const v = window.__falconView; v.dispatch(v.state.tr.insertText('dropped ', 1)); });
 await win.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
 const saved = await (async () => { for (let i = 0; i < 40; i++) { if (fs.statSync(file).mtimeMs > before) return true; await win.waitForTimeout(100); } return false; })();
-// a File the page builds itself has no path: nothing opens and the main process isn't asked
+// a File the page builds itself has no path, so main allows nothing for it
 const fake = await win.evaluate(() => window.falcon.openDropped([new File(['x'], '/etc/hosts.docx')]));
+// a dropped .docx with no path on disk (some apps' attachments) still opens, from its bytes
+const seedBytes = [...fs.readFileSync('.claude/skills/verify-falcon/fixtures/seed.docx')];
+await win.evaluate((b) => {
+  const dt = new DataTransfer();
+  dt.items.add(new File([new Uint8Array(b)], 'No Path.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+  const at = { clientX: innerWidth / 2, clientY: 400, bubbles: true, cancelable: true, dataTransfer: dt };
+  document.elementFromPoint(at.clientX, at.clientY).dispatchEvent(new DragEvent('drop', at));
+}, seedBytes);
+const pathless = await win.waitForFunction(() => [...document.querySelectorAll('.doc-nm')].some((b) => b.getAttribute('aria-label') === 'No Path'), null, { timeout: 8000 }).then(() => true, () => false);
 await app.close();
 
 const want = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exitCode = 1; } };
 want(taken, 'the window takes a dropped .docx');
 want(opened, 'the dropped file opens as a tab');
 want(saved, 'Save writes back to the dropped file on disk');
-want(Array.isArray(fake) && fake.length === 0, `a made-up File yields no path (${JSON.stringify(fake)})`);
+want(JSON.stringify(fake) === '[null]', `a made-up File yields no path (${JSON.stringify(fake)})`);
+want(pathless, 'a dropped .docx with no path on disk opens from its bytes');
 want(!errors.length, `page errors: ${errors.join('; ')}`);
 if (!process.exitCode) console.log('drop: all checks pass');

@@ -16,7 +16,9 @@ await page.evaluate(({ seed, DOCX }) => {
     if (kind === 'docx') dt.items.add(new File([new Uint8Array(seed)], 'Dropped Speech.docx', { type: DOCX }));
     if (kind === 'two') { for (const n of ['One.docx', 'Two.docx']) dt.items.add(new File([new Uint8Array(seed)], n, { type: DOCX })); }
     if (kind === 'pdf') dt.items.add(new File(['%PDF'], 'notes.pdf', { type: 'application/pdf' }));
-    if (kind === 'png') dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'pic.png', { type: 'image/png' }));
+    if (kind === 'png' || kind === 'png+pdf') dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'pic.png', { type: 'image/png' }));
+    if (kind === 'png+pdf') dt.items.add(new File(['%PDF'], 'notes.pdf', { type: 'application/pdf' }));
+    if (kind === 'untyped') dt.items.add(new File([new Uint8Array(seed)], 'No Type.docx'));
     return dt;
   };
   let drag = null;
@@ -95,7 +97,20 @@ want((await look()).includes('off'), 'dragging out of the window closes the zone
 // a picture is the editor's (it goes into the doc): no drop zone
 await page.evaluate(([x, y]) => window.__drag.start('png', x, y), [W / 2, 400]);
 await page.waitForTimeout(300);
-want((await look()).includes('off'), 'an image drag shows no drop zone');
+want((await look()).includes('off'), `an image drag shows no drop zone (${await look()})`);
 await page.evaluate(() => window.__drag.release());
+await page.evaluate(([x, y]) => window.__drag.start('png+pdf', x, y), [W / 2, 400]);
+await page.waitForTimeout(300);
+want((await look()).includes('off'), 'a picture with a PDF is left to the editor too (it inserts the picture)');
+await page.evaluate(() => window.__drag.release());
+await page.waitForTimeout(500);
+
+// a .docx the OS gave no MIME type (a Windows registry quirk): offered, and the drop goes by its name
+await page.evaluate(([x, y]) => window.__drag.start('untyped', x, y), [W / 2, 400]);
+await page.waitForTimeout(300);
+want((await look()).includes('open'), `an untyped file is offered the zone (${await look()})`);
+await page.evaluate(() => window.__drag.drop());
+await page.locator('.doc-row .doc-nm[aria-label="No Type"]').waitFor({ timeout: 5000 }).catch(() => {});
+want(await page.locator('.doc-row .doc-nm[aria-label="No Type"]').count() === 1, 'and its drop opens it');
 
 await f.done();
