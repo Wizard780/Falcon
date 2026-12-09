@@ -2,7 +2,7 @@ import { condense, condenseBySettings, uncondense } from './commands';
 import type { SettingSpec, ToolSection } from './tools';
 import { editing } from './card-tools/scope';
 import {
-  backgroundToHighlight, condenseWithWarning, extractCard, extractUndertag, highlightToBackground, lockHighlighting, undertagQuotes,
+  backgroundToHighlight, condenseWithWarning, extractCard, extractUndertag, highlightToBackground, lockHighlighting, repairPdf, undertagQuotes,
 } from './card-tools/edit';
 import { createReference, refHeading, refHighlights, refShrink } from './card-tools/reference';
 import { addQuickCard, manageQuickCards } from './quick-cards/commands';
@@ -16,6 +16,7 @@ export const CARD_TOOLS: ToolSection[] = [
     { id: 'condenseWarning', label: 'Condense With Warning', run: condenseWithWarning(false), hint: 'Merge the selected paragraphs between [PARAGRAPH INTEGRITY PAUSES] and RESUMES lines' },
     { id: 'condenseWarningShrink', label: 'Condense With Warning and Shrink', run: condenseWithWarning(true), hint: 'Condense With Warning, then shrink the unread text' },
     { id: 'uncondense', label: 'Uncondense', run: editing(uncondense), key: 'Mod-Alt-Shift-F3', hint: 'Split the paragraphs back apart at the ¶ marks' },
+    { id: 'repairPdf', label: 'Repair PDF text', run: editing(repairPdf), hint: 'Join words a PDF broke across lines, fix ﬁ and ﬂ, and take out page headers and page numbers' },
   ] },
   { title: 'Excerpt', items: [
     { id: 'createReference', label: 'Create Reference', run: createReference, hint: 'Copy the selected text as a <<CITE FOR REFERENCE>> excerpt' },

@@ -98,6 +98,7 @@ const SYN: Record<string, string> = {
   cardUp: 'reorder', cardDown: 'reorder', sendToSpeech: 'speech doc copy tilde backtick',
   searchCards: 'library evidence find card tag cite author backfile index files',
   compareText: 'diff difference check source match changes side by side',
+  repairPdf: 'pdf hyphen hyphenation ligature fi fl header footer page number journal ssrn fix clean',
 };
 const TOOL_HINTS = new Map([
   ...[...DOC_TOOLS, ...CARD_TOOLS].flatMap((s) => s.items.map((it) => [it.id, it.hint] as const)),
@@ -273,6 +274,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.smartQuotes, 'Smart quotes', 'editor'),
     tog(P.repeatRedo, 'Redo repeats the last action', 'editor', 'Redo with nothing to redo does your last edit again, like Word.'),
     tog(P.smartPaste, 'Smart paste', 'editor', 'Word and Verbatim formatting pastes as cites, underlining and highlights.'),
+    tog(P.pdfRepair, 'Repair PDF text on paste', 'editor', 'Rejoins hyphenated line breaks, fixes ligatures, drops page headers and numbers.'),
     tog(P.citeNearest, 'Copy previous cite: first line only', 'editor'),
     tog(P.hlUnderlined, 'Highlight underlined text only', 'editor'),
     tog(P.styleOffClears, 'Clear formatting when underline comes off', 'editor'),

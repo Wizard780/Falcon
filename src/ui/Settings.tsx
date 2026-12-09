@@ -604,6 +604,7 @@ export function Settings(props: Props) {
       ['Pasting', [
         tog(P.smartQuotes, 'Smart quotes', 'Typed \' and " curl the right way. Backspace right after one puts the straight quote back, and a space curls it again.'),
         tog(P.smartPaste, 'Smart paste', 'Word and Verbatim formatting pastes as cites, underlining and highlights. F2 always pastes plain.'),
+        tog(P.pdfRepair, 'Repair PDF text on paste', 'Plain text from a PDF pastes with words broken across lines joined back up, ﬁ and ﬂ ligatures as normal letters, and repeated page headers and page numbers taken out.'),
         tog(P.citeNearest, 'Copy previous cite: first line only', 'Off, Alt-F8 also copies the cite lines right after it.'),
         tog(P.hlUnderlined, 'Highlight underlined text only', 'Highlighting skips text that isn\'t underlined, emphasized or cited.'),
         tog(P.repeatRedo, 'Redo repeats the last action', `Like Word's Repeat: ${keyText('Mod-y')} with nothing left to redo does your last edit again where the cursor is, whether that's typing, a paste, Backspace, Enter or a formatting key.`),

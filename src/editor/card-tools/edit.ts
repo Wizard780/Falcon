@@ -1,6 +1,7 @@
 import { Fragment, type Mark, type MarkType, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, TextSelection, type Command, type Transaction } from 'prosemirror-state';
-import { cardAt, condense, shrink } from '../commands';
+import { cardAround, cardAt, condense, dictionary, isHeading, shrink } from '../commands';
+import { fixLigatures, LOCKED as NO_TOUCH, planRepair } from '../pdf-repair';
 import { HIGHLIGHTS, schema } from '../schema';
 import { P, pref } from '../prefs';
 import { readSetting, type SettingSpec } from '../tools';
@@ -153,3 +154,49 @@ export const backgroundToHighlight: Command = editing((state, dispatch) => {
   dispatch?.(tr);
   return true;
 });
+
+/**
+ * Repair PDF text: in the selection's paragraphs (or the card's, or the lines before the first heading), join the
+ * words a PDF hyphenated across lines, take out its running headers and page numbers, and turn ﬁ and ﬂ into letters.
+ * Each paragraph is a PDF line (a plain paste makes one per line). Edits go in place, so formatting stays on the words.
+ */
+export const repairPdf: Command = (state, dispatch) => {
+  const doc = state.doc, sel = state.selection;
+  let first: number, end: number;
+  if (!sel.empty) {
+    first = doc.resolve(sel.from).index(0);
+    end = Math.min(doc.resolve(sel.to).index(0) + 1, doc.childCount);
+  } else {
+    const c = cardAround(doc, sel.from);
+    if (c) [first, end] = [c.start, c.end];
+    else { first = 0; end = 0; while (end < doc.childCount && !isHeading(doc.child(end))) end++; }
+  }
+  const raw: string[] = [], pos: number[] = [];
+  for (let i = first; i < end; i++) {
+    const n = doc.child(i);
+    pos.push(posOf(doc, i));
+    // every card's cite stays as it is (the range can span cards)
+    raw.push(n.isTextblock && !isHeading(n) && cardAt(doc, pos[pos.length - 1] + 1)?.cite !== i ? n.textBetween(0, n.content.size, undefined, '\uFFFC') : NO_TOUCH);
+  }
+  const { drop, join, next } = planRepair(raw.map(fixLigatures), dictionary());
+  const tr = state.tr;
+  // last to first: an index's own position is still the original one; later ones go through the mapping
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const node = doc.child(first + i);
+    if (drop[i]) { tr.delete(pos[i], pos[i] + node.nodeSize); continue; }
+    if (!join[i]) continue;
+    const j = next[i], lead = raw[j].length - raw[j].trimStart().length;
+    const from = pos[i] + 1 + raw[i].trimEnd().length - (join[i] === 'cut' ? 1 : 0);
+    tr.delete(from, tr.mapping.map(pos[j]) + 1 + lead);
+  }
+  // ligatures and stray soft hyphens, in what's left of the range
+  const to = tr.mapping.map(pos[pos.length - 1] + doc.child(end - 1).nodeSize), at = tr.mapping.map(pos[0]);
+  const fixes: [number, string][] = [];
+  tr.doc.nodesBetween(at, to, (n, p) => {
+    if (n.isText) for (const m of n.text!.matchAll(/[\uFB00-\uFB06\u00AD]/g)) fixes.push([p + m.index!, fixLigatures(m[0]).replace('\u00AD', '')]);
+  });
+  for (const [p, rep] of fixes.reverse()) rep ? tr.insertText(rep, p, p + 1) : tr.delete(p, p + 1);
+  if (!tr.docChanged) return false;
+  if (dispatch) dispatch(tr.scrollIntoView());
+  return true;
+};

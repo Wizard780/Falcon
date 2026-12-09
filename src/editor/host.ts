@@ -25,7 +25,7 @@ export type WindowOpen = { path?: string; card?: CardSpot; alone?: boolean; back
 /** restore: this launch follows an update's restart, so last session's files come back whatever Restore open files says. */
 export type WindowStart = { slot: string; alone?: boolean; path?: string; card?: CardSpot; backup?: string; caretEnd?: boolean; restore?: boolean };
 export type SpeechAnswer = { ok: boolean; error?: string; docTitle?: string; undo?: string; note?: string };
-type FalconBridge = {
+export type FalconBridge = {
   readClipboardText?: () => Promise<string>;
   /** A picked file; a PDF comes without a path (it becomes a new document, saved as a .docx). */
   openFile?: () => Promise<{ name: string; path?: string; data: Uint8Array } | null>;
@@ -113,6 +113,8 @@ type FalconBridge = {
   relaySetup?: (look: Record<string, string>, onStep: (step: string) => void) => Promise<RelaySetupResult>;
   /** One model request. `stop` means retrying won't help (a bad key, no credit). */
   aiAsk?: (req: { provider: string; system: string; text: string; model: string; maxTokens: number }) => Promise<{ text?: string; error?: string; stop?: boolean }>;
+  /** The spelling dictionary (the system's on a Mac, plus Add to Dictionary words). With no dictionary loaded it says false for everything. */
+  isWordMisspelled?: (word: string) => boolean;
   platform?: string;
 };
 /** The relay is up at `url` (`created`: on a workers.dev subdomain made just now), or why not: an error code, and what Cloudflare said. */
