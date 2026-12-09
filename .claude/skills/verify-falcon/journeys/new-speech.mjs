@@ -77,6 +77,12 @@ want(!(await menuUp()) && (await docs()) === before, 'a click off the menu makes
 await page.click(plus);
 await page.waitForSelector('.tl-new[data-open]');
 await page.waitForTimeout(100);
+await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); // past Speech Doc, out of the menu
+await page.waitForTimeout(300);
+want(!(await menuUp()) && (await docs()) === before, 'Tab out of the menu puts it away');
+await page.click(plus);
+await page.waitForSelector('.tl-new[data-open]');
+await page.waitForTimeout(100);
 await page.keyboard.press('Enter');
 await page.waitForTimeout(200);
 want(!(await menuUp()) && (await docs()) === before + 1 && !!(await page.$('.doc-nm[aria-label="Untitled"]')), 'Enter makes a blank doc');

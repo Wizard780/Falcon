@@ -267,8 +267,18 @@ export function CreateMenu({
         e.preventDefault();
       }
     };
+    /* Tab out of it puts it away too: open, it holds the app's shortcuts, so
+       focus somewhere else with the menu still up would leave them dead */
+    const stage = panel.current;
+    const left = (e: FocusEvent) => {
+      if (!stage?.contains(e.relatedTarget as Node | null)) onOpenChange(false);
+    };
     window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
+    stage?.addEventListener("focusout", left);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      stage?.removeEventListener("focusout", left);
+    };
   }, [open, onOpenChange]);
 
   const press = (e: React.MouseEvent) => {
@@ -341,7 +351,7 @@ export function CreateMenu({
         />
       </div>
 
-      <button className="crt-pill" onClick={press} aria-expanded={open} aria-haspopup="menu"
+      <button className="crt-pill" tabIndex={open ? -1 : undefined} onClick={press} aria-expanded={open} aria-haspopup="menu"
         title={title} aria-label={label ? undefined : ariaLabel ?? title}>
         <span className="crt-glyph" aria-hidden="true">
           <Plus size={16} strokeWidth={1.5} />
