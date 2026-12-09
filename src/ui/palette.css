@@ -28,3 +28,45 @@
 .pk-cite { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-tx2); }
 .pk-sub .pk-in { flex: 1; max-width: none; text-align: right; }
 .pk-keys { flex: none; margin: 0; padding: 10px 20px 12px; font-size: 12px; color: var(--u-mut); }
+
+/* File search browses the search folders: a breadcrumb over the rows, folder rows with counts, a status line */
+.pk-files .pk-list { min-height: 272px; }
+.pk-files .pk-row { height: 44px; }
+.pk-tile { flex: none; width: 28px; height: 28px; margin-left: -4px; display: grid; place-items: center; border-radius: 7px; background: var(--u-ctl); box-shadow: var(--u-top); }
+.pk .pk-tile svg { width: 15px; height: 15px; }
+.pk-meta { flex: none; font-size: 13px; color: var(--u-mut); font-variant-numeric: tabular-nums; }
+.pk-chev { flex: none; display: grid; margin: 0 -4px 0 -6px; transition: transform .18s cubic-bezier(.2, .8, .2, 1); }
+.pk .pk-chev svg { width: 14px; height: 14px; }
+.pk-row[data-on] .pk-chev { transform: translateX(2px); }
+
+.pk-trail { position: relative; flex: none; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 20px 0 14px; font-size: 13px; white-space: nowrap; }
+.pk-crumb { display: flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 6px; border-radius: 6px; color: var(--u-mut); cursor: pointer;
+  transition: color .25s, background-color .15s; }
+.pk-crumb:hover { color: var(--u-tx); background: var(--u-hover); }
+.pk-crumb[data-cur] { color: var(--u-tx); pointer-events: none; }
+.pk-logo { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; background: var(--u-ctl2); box-shadow: var(--u-top); }
+.pk .pk-logo svg { width: 11px; height: 11px; }
+.pk-sep { display: grid; color: var(--u-mut); }
+.pk .pk-sep svg { width: 12px; height: 12px; }
+.pk-more { width: 26px; justify-content: center; padding: 0; font-weight: 700; letter-spacing: 1px; }
+.pk-more[aria-expanded="true"] { background: var(--u-ctl); color: var(--u-tx); }
+.pk-scope { margin-left: auto; padding-left: 12px; font-size: 12px; color: var(--u-mut); }
+.pk-menu { position: absolute; top: 34px; z-index: 2; min-width: 190px; padding: 4px; border-radius: 10px; background: var(--u-pop);
+  box-shadow: inset 0 0 0 1px var(--u-line), 0 12px 32px rgba(0, 0, 0, calc(.5 * var(--u-sh))); transform-origin: 14px 0; animation: pk-pop .16s cubic-bezier(.2, .8, .2, 1); }
+.pk-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: 6px; color: var(--u-tx2); font-size: 13px; cursor: pointer; }
+.pk-menu button:hover { background: var(--u-ctl); color: var(--u-tx); }
+.pk .pk-menu svg { width: 14px; height: 14px; color: var(--u-mut); }
+
+/* moving between folders: the old rows blur out, the new ones blur in one after another, and the name glides (.pk-fly) */
+.pk-list[data-phase="leave"] .pk-row, .pk-list[data-phase="leave"] .pk-head { animation: pk-out .14s ease-in both; }
+.pk-list[data-phase="enter"] .pk-row, .pk-list[data-phase="enter"] .pk-head { animation: pk-in .32s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 22ms); }
+.pk-fly { position: fixed; z-index: 3100; margin: 0; pointer-events: none; transform-origin: 0 0; white-space: nowrap; line-height: normal; font-family: var(--ui-font); color: var(--u-tx); }
+@keyframes pk-in { from { opacity: 0; filter: blur(4px); transform: translateY(5px); } }
+@keyframes pk-out { to { opacity: 0; filter: blur(4px); } }
+@keyframes pk-pop { from { opacity: 0; transform: scale(.96) translateY(-2px); } }
+
+.pk-stat { flex: none; display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 20px; background: var(--u-card); font-size: 12.5px; color: var(--u-mut); font-variant-numeric: tabular-nums; }
+.pk-roll { display: inline-flex; overflow: hidden; white-space: pre; }
+.pk-roll span[data-d] { display: inline-block; animation: pk-roll .3s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes pk-roll { from { transform: translateY(70%); opacity: 0; filter: blur(2px); } }
+@media (prefers-reduced-motion: reduce) { .pk-list[data-phase] .pk-row, .pk-list[data-phase] .pk-head, .pk-roll span[data-d], .pk-menu { animation: none; } }
