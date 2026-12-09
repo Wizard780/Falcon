@@ -25,6 +25,7 @@ import { insertIntoSpeech, sendContent } from '../editor/speech';
 import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
+import { decodeIn } from './decode';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -1205,6 +1206,7 @@ export function App() {
       if (source !== 'restore') track('doc_opened', { source }); // reopening last session's files isn't a user action
       if (pref(P.openDepth)) setDepth(pref(P.openDepth));
       const fits = addDoc(r.doc, r.meta);
+      if (source !== 'restore' && source !== 'template' && mainScroll.current) decodeIn(mainScroll.current); // a file you opened, not last session's or a template's set
       // a file with its tags and cites only in bold (a Google Docs download): offer to style it
       if (fits && source !== 'restore' && wantsVerbatim(r.doc)) {
         // the button styles this file, even if another one is in front by the time it's clicked

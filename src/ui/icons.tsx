@@ -44,6 +44,7 @@ const P16: Record<string, string> = {
   list: '<path d="M2.5 4h11M5 8h8.5M7.5 12h6"/>',
   contrast: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor" stroke="none"/>',
   keyboard: '<rect x="1.8" y="4" width="12.4" height="8" rx="1.5"/><path d="M4.5 6.8h.01M6.8 6.8h.01M9.2 6.8h.01M11.5 6.8h.01M5.5 9.4h5"/>',
+  flask: '<path d="M6.5 2.5h3M7 2.5v4l-3.8 5.8a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9 6.5v-4"/><path d="M4.8 10h6.4"/>',
   timer: '<circle cx="8" cy="9" r="5"/><path d="M8 9V6.5M6.5 2h3"/>',
   undo: '<path d="M3.5 3.5v3h3"/><path d="M3.8 6.5A5 5 0 1 1 3 9"/>',
   sliders: '<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>',

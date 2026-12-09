@@ -645,6 +645,10 @@ export function Settings(props: Props) {
       ]],
     ] },
     { id: 'keys', title: 'Keybindings', icon: 'keyboard', sections: [...new Set(BINDINGS.map((b) => b.group))].map((g) => [g, keyRows(g)]) },
+    // experiments that may change or go away; each one can be turned off here
+    { id: 'labs', title: 'Labs', icon: 'flask', sections: [['Experiments', [
+      tog(P.decodeOpen, 'Decode on open', 'A file you open decodes in from a wall of characters. Any key or click finishes it.'),
+    ]]] },
     { id: 'speech', title: 'Speech and timers', icon: 'timer', group: 'Debate', sections: [
       ['Format', [
         { label: 'Round', hint: 'The speeches the timer window steps through. Choosing one sets Prep time to its usual length: Policy 8, LD 4, PF 3.', control:
