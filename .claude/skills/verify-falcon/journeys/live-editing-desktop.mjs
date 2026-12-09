@@ -101,8 +101,8 @@ want(beforeStart === 0 && chunk.length === 1 && chunk[0].startsWith('file://'), 
 await win.click('.co-live section[aria-label="Invite"] .co-ct:has-text("Blake") button');
 await win.waitForTimeout(500);
 await win.keyboard.press('Escape');
-want(await B.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.includes('invited you to live-edit'), null, { timeout: 15000 }).then(() => true, () => false), 'web: the invite from the desktop arrives');
-await B.page.click('.toast button:has-text("Join")');
+want(await B.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.includes('invited you to live-edit'), null, { timeout: 15000 }).then(() => true, () => false), 'web: the invite from the desktop arrives');
+await B.page.click('.toast:not(.gone) .tst-acts button:has-text("Join") >> nth=-1');
 want(await B.page.waitForFunction(() => document.querySelector('.who')?.getAttribute('aria-label') === 'Live editing with Dana', null, { timeout: 20000 }).then(() => true, () => false), `web: joined, with Dana (${await bit(B.page)})`);
 want((await map(B.page)) === (await map(win)), `web: the doc is the desktop's:\n${await map(win)}`);
 await B.page.evaluate(() => { const v = window.__falconView; let at = -1; v.state.doc.descendants((n, p) => { if (at < 0 && n.isTextblock && n.textContent.startsWith('Body')) at = p + 1; return at < 0; }); const S = v.state.selection.constructor; v.dispatch(v.state.tr.setSelection(S.near(v.state.doc.resolve(at)))); v.focus(); });

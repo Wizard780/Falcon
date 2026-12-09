@@ -60,9 +60,9 @@ async function identity(f, name) {
 const until = (f, fn, arg, ms = 15000) => f.page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
 /** The toast's text, and whether it is what you'd see at its spot (drawn over any backdrop). */
 const toastOnTop = (f) => f.page.evaluate(() => {
-  const t = document.querySelector('.toast.show'); if (!t) return { text: '', onTop: false };
+  const t = [...document.querySelectorAll('.toast:not(.gone)')].pop(); if (!t) return { text: '', onTop: false };
   const r = t.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-  return { text: t.textContent, onTop: !!top && t.contains(top) };
+  return { text: t.dataset.msg, onTop: !!top && t.contains(top) };
 });
 /** The Sharing dialog doesn't scroll sideways: nothing in it is wider than it is. */
 const flat = async (f) => { const [sw, cw] = await f.page.$eval('.cf.co', (d) => [d.scrollWidth, d.clientWidth]); return { ok: sw <= cw, why: `scrollWidth ${sw}, clientWidth ${cw}` }; };
@@ -100,15 +100,15 @@ try {
   // ---------- an invite from a stranger, while Card sharing is open ----------
   await command(B, 'card sharing');
   await A.page.click('.co-live section[aria-label="Invite"] .co-ct:has-text("Blake") button');
-  want(await until(B, () => document.querySelector('.toast.show')?.textContent?.includes('invited you')), 'B: the invite arrives as a toast');
+  want(await until(B, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.includes('invited you')), 'B: the invite arrives as a toast');
   const t = await toastOnTop(B);
   want(t.text.startsWith("A code not in your recipients, who says they're Avery, invited you to live-edit “seed”"), `B: it says who, as the panel does (${t.text})`);
   want(t.onTop, 'B: the toast draws over the Card sharing dialog, not under its backdrop');
   await A.page.keyboard.press('Escape'); // A's Live editing panel
   await B.shot('invite-toast-over-card-sharing');
   // Join on the toast with Card sharing still open: what's open comes first, and it says where the invite waits
-  await B.page.click('.toast button:has-text("Join")');
-  want(await until(B, () => document.querySelector('.toast.show')?.textContent?.startsWith("Close what's open first")), `B: Join over an open dialog says to close it first (${(await toastOnTop(B)).text})`);
+  await B.page.click('.toast:not(.gone) .tst-acts button:has-text("Join") >> nth=-1');
+  want(await until(B, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith("Close what's open first")), `B: Join over an open dialog says to close it first (${(await toastOnTop(B)).text})`);
   want(await B.page.isVisible('.cf.co') && !(await B.page.$('.who')), 'B: Card sharing is still up, and nothing was joined under it');
   // Live is one click away in the same dialog: the switch under the title
   want((await tabOn(B)) === 'Cards', `B: the dialog is on Cards (${await tabOn(B)})`);
@@ -123,8 +123,9 @@ try {
   await wait(B, 300);
   want((await tabOn(B)) === 'Cards' && await B.page.isVisible('.co-code'), `B: Left arrow on the switch goes back to Cards (${await tabOn(B)})`);
   await B.page.keyboard.press('Escape');
-  await wait(B, 7000); // the toast is gone; the count stays
-  want(!(await B.page.$('.toast.show')), `B: the toast has gone by now (${await B.page.textContent('.toast').catch(() => '')})`);
+  await B.page.mouse.move(5, 5); // a pointer resting on the stack holds its countdown
+  await wait(B, 9000); // the toast is gone; the count stays
+  want(!(await B.page.$('.toast:not(.gone)')), `B: the toast has gone by now (${await B.page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')})`);
   want((await B.page.textContent('.fstrip [aria-label="Sharing, 1 invite waiting"] .share-n').catch(() => '')) === '1', "B: the rail's Sharing button still counts the invite");
   await railShot(B, '02-rail-invite-waiting-dark');
   await B.shot('invite-waiting');
@@ -145,9 +146,9 @@ try {
   const before = await storedInvites();
   await A.page.click('.who'); await A.page.click('.lv-pop button:has-text("Invite…")');
   await A.page.click('.co-live section[aria-label="Invite"] .co-ct:has-text("Blake") button');
-  await A.page.waitForFunction(() => document.querySelector('.toast')?.textContent?.startsWith('Invited Blake'), null, { timeout: 15000 });
+  await A.page.waitForFunction(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Invited Blake'), null, { timeout: 15000 });
   await A.page.keyboard.press('Escape');
-  const again = await until(B, () => document.querySelector('.toast.show')?.textContent?.includes('invited you') || !!document.querySelector(".fstrip .share-n"), null, 8000);
+  const again = await until(B, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.includes('invited you') || !!document.querySelector(".fstrip .share-n"), null, 8000);
   const after = await storedInvites();
   want(!again && after.length === 1 && after[0] !== before[0] && after[0].endsWith(':true'), `B: invited again to the room B is in: it arrived (${before} -> ${after}), marked joined, no toast, no count`);
 

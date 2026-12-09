@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import { flashToast, Toaster, type ToastAction, type ToastOptions } from './toast';
 import type { EditorView } from 'prosemirror-view';
 import type { Command } from 'prosemirror-state';
 import { TextSelection, type EditorState } from 'prosemirror-state';
@@ -291,10 +292,13 @@ function scrollToPos(view: EditorView, pos: number, below?: Element | null) {
   raf = requestAnimationFrame(step);
 }
 
-/** A toast message, with an optional button (Undo after a send). */
-type Toast = { msg: string; action?: { label: string; run: () => void } };
 
 /** One open document. The active one lives in the editor view; the others keep their state (undo history included) here. */
+/** Reformat Cites' running line: one toast that counts up, no close button, until the result replaces it. */
+const CITES_RUNNING: ToastOptions = { id: 'cites', duration: Infinity, dismissible: false };
+/** Send to speech: the next send replaces the last one's toast instead of stacking during a round. */
+const SENT: ToastOptions = { id: 'sent' };
+
 type OpenDoc = { id: number; meta: DocMeta; dirty: boolean; state: EditorState | null; scroll: number };
 let nextDocId = 2;
 /** A joined file's editor, side by side with the others (Join in the rail). */
@@ -375,7 +379,6 @@ export function App() {
   const otherSpeech = useRef<string | null>(null); // the speech doc's name, when another window holds it
   const sentAway = useRef(new Map<string, () => string | undefined>()); // Undo for sends from other windows
   const nextSent = useRef(1);
-  const [toast, setToast] = useState<Toast | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(() => pref(P.openHome) && !start.slot);
   // the SpeechDrop tabs, one per room (or the lobby), each a row in the rail after the docs; `sdLit` is the one
@@ -483,11 +486,8 @@ export function App() {
     flashRef.current?.(`This file is too big for crash recovery. Save often (${keyLabel('save')}).`);
   };
   const flashRef = useRef<((m: string) => void) | null>(null);
-  const flash = useCallback((msg: string, action?: Toast['action']) => {
-    const t: Toast = { msg, action };
-    setToast(t);
-    window.setTimeout(() => setToast((cur) => (cur === t ? null : cur)), action || msg.includes('crash recovery') ? 6000 : 2200);
-  }, []);
+  /** A toast (src/ui/toast.tsx), from one line: its status and second line are worked out from the words. */
+  const flash = useCallback((msg: string, action?: ToastAction, o?: ToastOptions) => { flashToast(msg, action, o); }, []);
   flashRef.current = flash;
 
   /** Back up the active doc and every unsaved one (state is read from refs, so call it after renders). */
@@ -612,6 +612,8 @@ export function App() {
   const updateRef = useRef(update);
   useEffect(() => bridge.onUpdate?.((u) => {
     if (!u && updateRef.current?.state === 'downloading') flash("The update didn't finish downloading. Try again when you're online.");
+    if (u?.state === 'ready' && updateRef.current?.state !== 'ready') flash(`Falcon ${u.version} is ready`, { label: u.manual ? 'Open' : 'Restart', run: () => void installRef.current() }, { id: 'update', duration: Infinity });
+    if (u?.state === 'error' && updateRef.current?.state !== 'error') flash(`The update didn't install: ${u.error || 'something went wrong'}`, undefined, { id: 'update' });
     updateRef.current = u;
     setUpdate(u);
   }), [flash]);
@@ -628,6 +630,8 @@ export function App() {
     }
     void bridge.installUpdate?.(update.version);
   }, [confirmAsk, update]);
+  const installRef = useRef(installUpdate);
+  installRef.current = installUpdate;
   // no update waiting: the same spot in the rail checks now
   const [checking, setChecking] = useState(false);
   const checkUpdate = useCallback(async () => {
@@ -1415,7 +1419,7 @@ export function App() {
   const saveAsDoc = useRef(0);
   const fileSave = useCallback(async (as = false) => {
     const d = docsRef.current.find((x) => x.id === activeRef.current)!;
-    if (d.id === tourDoc.current) return; // the tutorial's sample is never written anywhere
+    if (d.id === tourDoc.current) { flash("The tutorial's sample isn't saved anywhere"); return; } // never written anywhere
     if (as) { saveAsDoc.current = d.id; setSaveAsName(!d.meta.path && (d.meta.name || 'Untitled') === 'Untitled' ? newFileName() : d.meta.name); return; }
     await writeDoc(d.meta, 'asis', false);
   }, [writeDoc]);
@@ -1464,9 +1468,9 @@ export function App() {
       bridge.openWindow!({ alone: true, inactive: true, backup: packList(b, b), speech: 'Speech' });
       otherSpeech.current = 'Speech';
     }
-    const a = await bridge.speechAsk!('speech-send', { content: sent.content.toJSON() });
+    const a = await bridge.speechAsk!('speech-send', { content: sent.content.toJSON() }).catch(() => ({ ok: false as const, error: 'unreachable', docTitle: '' }));
     if (!a.ok) { flash(a.error === 'doc-readonly' ? `${a.docTitle} is in read mode. Leave it to send.` : "Couldn't reach the speech doc."); return; }
-    flash(`Sent “${sent.label}” to ${a.docTitle}`, { label: 'Undo', run: () => { void bridge.speechAsk!('speech-undo', { undo: a.undo }).then((u) => { if (u.note) flash(u.note); }); } });
+    flash(`Sent “${sent.label}” to ${a.docTitle}`, { label: 'Undo', run: () => { void bridge.speechAsk!('speech-undo', { undo: a.undo }).then((u) => { if (u.note) flash(u.note); }, () => flash("Couldn't reach the speech doc to undo it.")); } }, SENT);
   }, [flash]);
   /** Send to speech: copy the selection (or the card or section at the caret) into the speech doc without leaving this file. */
   const sendToSpeech = useCallback(() => {
@@ -1498,7 +1502,7 @@ export function App() {
     if (shown) { shown.dispatch(tr.scrollIntoView()); next = shown.state; } // joined: you see the card land
     else { next = base.apply(tr); patch(id, { state: next, dirty: true }); }
     const mark = markOf(next);
-    flash(`Sent “${sent.label}” to ${speechName}`, { label: 'Undo', run: () => { const note = takeBack(id, mark, speechName); if (note) flash(note); } });
+    flash(`Sent “${sent.label}” to ${speechName}`, { label: 'Undo', run: () => { const note = takeBack(id, mark, speechName); if (note) flash(note); } }, SENT);
   }, [flash, sendAway, takeBack, patch]);
   /** Send Card to…: what Send to speech would send (the card at the caret, or the selection), to a contact. */
   const openSendCard = useCallback(() => {
@@ -1520,15 +1524,15 @@ export function App() {
     const sent = sendContent(v.state);
     if (!sent) { flash('Nothing to send. Put the caret in a card or select some text.'); return; }
     starSending.current = true;
-    flash(`Sending to ${to.name}…`);
-    try { flash((await collab.send(to, sent.content)).message); } finally { starSending.current = false; }
+    const id = flashToast(`Sending to ${to.name}…`);
+    try { flash((await collab.send(to, sent.content)).message, undefined, { id }); } finally { starSending.current = false; }
   }, [flash]);
   const sendCardTo = useCallback(async (c: collab.Contact) => {
     const content = sendingRef.current;
     closeSendCard();
     if (!content) return;
-    flash(`Sending to ${c.name}…`);
-    flash((await collab.send(c, content)).message);
+    const id = flashToast(`Sending to ${c.name}…`);
+    flash((await collab.send(c, content)).message, undefined, { id });
   }, [flash, closeSendCard]);
   const closeSharing = useCallback(() => { setShareTab(null); viewRef.current?.focus(); }, []);
   const live = useLiveSessions({
@@ -1665,10 +1669,11 @@ export function App() {
     const pass = { stop: false };
     citePass.current = pass;
     let r;
-    try { r = await reformatCites(view, { stopped: () => pass.stop, progress: (i, total) => flash(`Reformatting cite ${i + 1} of ${total}. Esc stops.`) }); }
+    try { r = await reformatCites(view, { stopped: () => pass.stop, progress: (i, total) => flash(`Reformatting cite ${i + 1} of ${total}. Esc stops.`, undefined, CITES_RUNNING) }); }
+    catch (e) { flash(`Couldn't reformat cites: ${(e as Error).message}`, undefined, { id: 'cites' }); return; } // the running line never hangs
     finally { citePass.current = null; }
     const tail = [r.failed && `${r.failed} failed`, r.unmarked && `${r.unmarked} left unmarked`].filter(Boolean).join(', ');
-    flash(`${r.stopped ? 'Stopped. ' : ''}${r.done} ${r.done === 1 ? 'cite' : 'cites'} reformatted${tail ? `, ${tail}` : ''}.${r.failed && r.error ? ` ${r.error}` : ''}`);
+    flash(`${r.stopped ? 'Stopped. ' : ''}${r.done} ${r.done === 1 ? 'cite' : 'cites'} reformatted${tail ? `, ${tail}` : ''}.${r.failed && r.error ? ` ${r.error}` : ''}`, undefined, { id: 'cites', status: r.failed ? 'error' : 'success' });
   };
 
   /** The app's own commands, by binding id: its keys and the command center both run them here. */
@@ -1773,7 +1778,7 @@ export function App() {
       // a dialog inside Settings (the relay guide) closes itself on Esc, leaving Settings open
       if (e.key === 'Escape' && settingsRef.current && (e.target as Element | null)?.closest?.('[data-own-esc]')) return;
       if (e.key === 'Escape' && settingsRef.current) { e.preventDefault(); e.stopPropagation(); setSettingsOpen(false); return; }
-      if (e.key === 'Escape' && citePass.current && !citePass.current.stop) { e.preventDefault(); e.stopPropagation(); citePass.current.stop = true; flash('Stopping after this cite…'); return; }
+      if (e.key === 'Escape' && citePass.current && !citePass.current.stop) { e.preventDefault(); e.stopPropagation(); citePass.current.stop = true; flash('Stopping after this cite…', undefined, CITES_RUNNING); return; }
       if (e.key === 'Escape' && homeRef.current) { e.preventDefault(); e.stopPropagation(); setHomeOpen(false); return; }
       if (!id) return;
       e.preventDefault();
@@ -2223,10 +2228,7 @@ export function App() {
       <ComparePanel open={compareWith} onClose={closeCompare} readSelection={readSelection} />
       <NewDoc open={newAsk} onBlank={() => { setNewAsk(false); fileNew(); }} onSpeech={() => { setNewAsk(false); fileNewSpeech(); }} onClose={closeNewDoc} />
       <NewSpeech open={speechAsk} onMake={makeSpeech} onClose={closeNewSpeech} />
-      <div className={`toast${toast ? ' show' : ''}${toast?.action ? ' has-action' : ''}`} role="status">
-        {toast?.msg}
-        {toast?.action && <button onMouseDown={(e) => e.preventDefault()} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}
-      </div>
+      <Toaster />
       <DropZone onFiles={dropOpen} />
       <Tips />
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />

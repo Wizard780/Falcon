@@ -1,4 +1,6 @@
 import type { EditorView } from 'prosemirror-view';
+/** The toast on screen that came last (the stack's bottom card), leaving ones aside. */
+export const newestToast = (el: ParentNode) => [...el.querySelectorAll<HTMLElement>('.toast:not(.gone)')].pop() ?? null;
 
 export const tick = (ms = 50) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -51,6 +53,7 @@ export async function mountApp(bridge: Bridge = {}) {
   const { act } = await import('preact/test-utils');
   const { createRoot } = await import('react-dom/client');
   const { App, prefetch } = await import('../src/ui/App');
+  (await import('../src/ui/toast')).toast.dismiss(); // the store outlives a test's app: start with none showing
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const el = document.createElement('div');
   document.body.appendChild(el);
@@ -81,7 +84,10 @@ export async function mountApp(bridge: Bridge = {}) {
     tabs: () => [...el.querySelectorAll('.fs-docs .doc-nm')].map((b) => b.getAttribute('aria-label')),
     /** The rail's button for the tab with this name. */
     tab: (name: string) => [...el.querySelectorAll('.fs-docs .doc-nm')].find((b) => b.getAttribute('aria-label') === name) ?? null,
-    toast: () => el.querySelector('.toast')?.textContent ?? '',
+    /** The newest toast's message, whole (its one line before it was split into title and description). */
+    toast: () => newestToast(el)?.dataset.msg ?? '',
+    /** The newest toast's first button (Undo, Show, Join...). */
+    toastButton: () => newestToast(el)?.querySelector<HTMLButtonElement>('.tst-acts button') ?? null,
     /** A key pressed on the page (Ctrl is the shortcut modifier here: jsdom is not a Mac). */
     press: async (key: string, init: KeyboardEventInit = {}, wait = 50) => {
       await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })); await tick(wait); });

@@ -15,7 +15,7 @@ const css = (['src'] as const).flatMap(function walk(d: string): string[] {
 const layers = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
   .filter(([, , body]) => /position:\s*fixed/.test(body) && /inset:\s*0[;\s]/.test(body))
   .map(([, sel, body]) => ({ sel: sel.trim(), z: Number(/z-index:\s*(\d+)/.exec(body)?.[1] ?? 0) }));
-const toastZ = Number(/\.toast\s*\{[^}]*z-index:\s*(\d+)/.exec(css)?.[1]);
+const toastZ = Number(/\.toasts\s*\{[^}]*z-index:\s*(\d+)/.exec(css)?.[1]);
 
 describe('the toast layer', () => {
   it('finds the full-window layers', () => {

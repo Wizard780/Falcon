@@ -363,13 +363,32 @@ button.b:active { transform: scale(.97); }
 .findbar button { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--u-mut); }
 .findbar button:hover { background: var(--u-hover); color: var(--u-tx); }
 
-.toast { position: fixed; left: 50%; bottom: 72px; z-index: 3300; /* over every full-window layer (dialogs 3100, the switcher 3200): an arriving card or invite is never hidden under a backdrop */ display: flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 10px; background: var(--u-raised); color: var(--u-tx); font-size: 13px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); transform: translate(-50%, 8px); opacity: 0; pointer-events: none; transition: transform 200ms var(--u-ease), opacity 150ms ease-out; }
-.toast.show { transform: translate(-50%, 0); opacity: 1; }
-.toast:empty { visibility: hidden; transition: none; } /* the message and the class go together: its fade-out would play hidden, a quarter second of frames for nothing */
-.toast.has-action { gap: 12px; padding-right: 8px; pointer-events: auto; }
-.toast button { height: 24px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease), transform 160ms var(--u-ease); }
-.toast button:hover { background: var(--u-hover); }
+/* toasts (src/ui/toast.tsx): a stack at the bottom right, over the status bar's disk pill */
+.toasts { position: fixed; right: 20px; bottom: calc(var(--status-h) + 16px); z-index: 3300; /* over every full-window layer (dialogs 3100, the switcher 3200): an arriving card or invite is never hidden under a backdrop */
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
+.toast { --ok: #5fc98a; --bad: #f2716b; position: relative; width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 12px 40px 12px 12px; overflow: hidden; border-radius: 12px;
+  background: var(--u-raised); color: var(--u-tx); font-size: 13px; line-height: 18px; box-shadow: var(--u-top), 0 10px 28px rgba(0, 0, 0, calc(.36 * var(--u-sh))); pointer-events: auto; }
+:root[data-chrome="light"] .toast { --ok: #23955a; --bad: #d1403a; }
+.toast.solo { align-items: center; }
+.toast.gone { pointer-events: none; }
+.tst-ic { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--u-ctl2); color: var(--u-tx2); }
+.tst-ic svg { width: 16px; height: 16px; }
+.toast[data-s="information"] .tst-ic { color: var(--u-tx); }
+.toast[data-s="success"] .tst-ic { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.toast[data-s="error"] .tst-ic { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.tst-tx { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; padding-top: 5px; }
+.toast.solo .tst-tx { padding-top: 0; }
+.tst-t { font-weight: 500; overflow-wrap: anywhere; }
+.tst-d { color: var(--u-tx2); overflow-wrap: anywhere; }
+.tst-acts { display: flex; gap: 6px; margin-top: 8px; }
+.tst-acts button { height: 26px; padding: 0 10px; border-radius: 7px; font: 500 13px var(--ui-font); color: var(--u-tx); background: var(--u-ctl2); box-shadow: var(--u-top); cursor: pointer; transition: background 150ms var(--u-ease), transform 160ms var(--u-ease); }
+.tst-acts button:hover { background: color-mix(in srgb, var(--u-tx) 12%, var(--u-ctl2)); }
+.tst-x { position: absolute; top: 10px; right: 10px; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--u-mut); cursor: pointer; transition: background 150ms var(--u-ease), color 150ms var(--u-ease); }
+.toast.solo .tst-x { top: calc(50% - 11px); }
+.tst-x:hover { background: var(--u-hover); color: var(--u-tx); }
+.tst-x svg { width: 12px; height: 12px; }
+.tst-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--ink-ui); opacity: .7; transform-origin: 0 50%; pointer-events: none; }
+.toast button:focus-visible { outline: 2px solid var(--ink-ui); outline-offset: 1px; }
 
 /* home: the start screen and ⌘T. Plain graphite, nothing behind it: the file you point at, drawn as a page in
    Verbatim's styles, is the one lit thing. (A dot-field canvas, glows and a blur here cost ~100 MB of GPU memory.) */
@@ -485,18 +504,11 @@ button.b:active { transform: scale(.97); }
 .cap-go:hover { background: color-mix(in srgb, var(--u-tx) 86%, var(--ink-ui)); }
 .cap-go:active { transform: scale(.97); }
 .home .cap-go kbd { background: color-mix(in srgb, var(--u-deep) 14%, transparent); color: inherit; }
-.hm-undo { position: absolute; z-index: 6; left: 50%; bottom: 72px; display: flex; align-items: center; gap: 16px; height: 40px; padding: 0 8px 0 16px; border-radius: 10px; background: var(--u-raised);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); overflow: hidden; font-size: 13px; color: var(--u-tx); opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
-  transition: opacity 160ms var(--u-ease), transform 220ms var(--u-ease); }
-.hm-undo.open { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-.hm-undo button { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease), transform 160ms var(--u-ease); }
-.hm-undo button:hover { background: var(--u-hover); }
-.hm-undo i { position: absolute; left: 0; bottom: 0; height: 100%; width: 100%; background: color-mix(in srgb, var(--u-tx) 4%, transparent); transform-origin: 0 50%; pointer-events: none; }
 @container (max-width: 960px) { .hm-main { grid-template-columns: minmax(0, 1fr); } .hm-desk { display: none; } }
 @container (max-width: 640px) { .hm-perch { width: 50px; height: 52px; } .hm-head { grid-template-columns: 1fr; } .hm-clock { display: none; } .hm-in { padding: 48px 24px; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .olp, .lv-hl, .sb-row.ol .nm, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo { transition: none !important; }
+  .olp, .lv-hl, .sb-row.ol .nm, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go { transition: none !important; }
   .hm-page { animation: none !important; }
   .files, .upd-card { transition: none !important; }
   /* fewer and gentler, not none: dialogs and tips still fade, they just don't move */
@@ -743,7 +755,7 @@ button.b:active { transform: scale(.97); }
 .cf.cmp button:hover:not(:disabled) { background: var(--u-ctl-on); }
 .cf.cmp button:disabled { opacity: .4; cursor: default; }
 /* dialog buttons press in a little, like the toolbar's (.b) */
-@media (prefers-reduced-motion: no-preference) { :root:not(.reduce-motion) :is(.cf-btns button, .cf.cmp button, .cf.co button, .slot-b, .lv-btn, .tour-foot button, .toast button, .hm-undo button):active:not(:disabled) { transform: scale(.97); } }
+@media (prefers-reduced-motion: no-preference) { :root:not(.reduce-motion) :is(.cf-btns button, .cf.cmp button, .cf.co button, .slot-b, .lv-btn, .tour-foot button, .tst-acts button):active:not(:disabled) { transform: scale(.97); } }
 .cf.cmp button:focus-visible, .cmp-out:focus-visible, .cmp-text:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
 .cf.cmp .st-seg { background: var(--u-ctl); box-shadow: none; }
 .cf.cmp .st-seg button { height: 24px; background: transparent; box-shadow: none; color: var(--u-mut); }

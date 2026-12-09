@@ -86,7 +86,7 @@ describe('SpeechDrop tab', () => {
     expect(app.toast()).toContain('New in SpeechDrop: Neg 1NC.docx');
     expect(sdTab()?.getAttribute('aria-label')).toBe('SpeechDrop: Round 3 (1 new)');
     expect(document.querySelector('.fs-docs .sd-tab .dot.new')).not.toBeNull();
-    await app.click(document.querySelector('.toast button'));
+    await app.click(app.toastButton());
     expect(panel()?.classList.contains('open')).toBe(true);
     expect(document.querySelector('.sd-row[data-fresh] .nm')?.textContent).toBe('Neg 1NC.docx');
   });
@@ -201,7 +201,7 @@ describe('SpeechDrop tab', () => {
     expect(app.tab('SpeechDrop: Round 3 (1 new)')).not.toBeNull();
     await app.click(app.tab('Untitled'));
     await app.act(() => sd.push([{ index: 2, name: 'Neg 2NR.docx', ctime: Date.now() }, { index: 1, name: 'Neg 1NC.docx', ctime: 2 }, { index: 0, name: 'Aff 1AC.docx', ctime: 1 }]));
-    await app.click(document.querySelector('.toast button'));
+    await app.click(app.toastButton());
     expect(document.querySelector('section.sd.open .sd-hi')?.textContent).toBe('Round 3');
     // next doc walks every tab; Mod-W closes only the one showing
     await app.press(']', { ctrlKey: true, shiftKey: true, code: 'BracketRight' });

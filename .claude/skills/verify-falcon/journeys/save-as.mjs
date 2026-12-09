@@ -70,7 +70,7 @@ let downloaded = false;
 page.once('download', () => { downloaded = true; });
 await page.click('.sa-mode[data-mode="marked"]');
 await page.waitForTimeout(500);
-f.want(!downloaded && /No marked cards/.test(await page.locator('.toast').innerText().catch(() => '')), 'Marked Doc: a stamp-only doc saves nothing and says so');
+f.want(!downloaded && /No marked cards/.test(await page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '').catch(() => '')), 'Marked Doc: a stamp-only doc saves nothing and says so');
 await f.shot('marked-none');
 
 f.want((await f.markMap()) === before, 'the open doc is still unchanged after all copies');

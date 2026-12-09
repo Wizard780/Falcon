@@ -42,7 +42,7 @@ const B = await openFalcon('live-editing/b');
 const C = await openFalcon('live-editing/c');
 const want = A.want;
 const wait = (f, ms) => f.page.waitForTimeout(ms);
-const toast = async (f) => ((await f.page.textContent('.toast').catch(() => '')) ?? '').trim();
+const toast = async (f) => ((await f.page.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '').catch(() => '')) ?? '').trim();
 const command = async (f, text) => {
   await f.page.keyboard.press(`${MOD}+Shift+Space`);
   await f.page.waitForSelector('.cc input');
@@ -144,7 +144,7 @@ await A.shot('a-panel-started');
 
 // ---------- A invites B; B joins from the toast ----------
 await A.page.click('.co-live section[aria-label="Invite"] .co-ct:has-text("Blake") button');
-want(await until(A, () => document.querySelector('.toast')?.textContent?.startsWith('Invited Blake')), `A: the toast says the invite went (${await toast(A)})`);
+want(await until(A, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.startsWith('Invited Blake')), `A: the toast says the invite went (${await toast(A)})`);
 want(invitePosts.length === 1 && invitePosts[0].startsWith(`${RELAY2}/`), `A: the invite went to B's relay, relay 2 (${invitePosts.join()})`);
 await A.page.keyboard.press('Escape');
 await wait(A, 200);
@@ -152,11 +152,11 @@ await A.page.keyboard.press('Escape'); // Settings
 await wait(A, 200);
 want((await A.page.textContent('.who').catch(() => '')) === 'Just you' && (await A.page.getAttribute('.who', 'aria-label').catch(() => '')) === 'Live editing with just you', `A: the toolbar's Who's here says Just you (${await A.page.textContent('.who').catch(() => '')})`);
 
-want(await until(B, () => document.querySelector('.toast')?.textContent?.includes('invited you to live-edit')), `B: a toast says Avery invited B (${await toast(B)})`);
+want(await until(B, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.includes('invited you to live-edit')), `B: a toast says Avery invited B (${await toast(B)})`);
 want((await toast(B)).startsWith('Avery invited you to live-edit “seed”'), 'B: it names who and which doc');
 want(!!(await B.page.$('.fstrip [aria-label="Sharing, 1 invite waiting"] .share-n')), "B: the rail's Sharing button counts the invite waiting");
 await B.shot('b-invite-toast');
-await B.page.click('.toast button:has-text("Join")');
+await B.page.click('.toast:not(.gone) .tst-acts button:has-text("Join") >> nth=-1');
 want(await until(B, () => document.querySelector('.doc-row .doc-nm[aria-label="seed"]') && !!document.querySelector('.who')), 'B: joining opens "seed" in a tab, live');
 want((await map(B)) === seedMap, 'B: the doc that came in is A\'s, every style and mark');
 want(bRoomSockets.length >= 1 && bRoomSockets.every((u) => u.startsWith(RELAY.replace('http', 'ws'))), `B: the room is on A's relay, which the invite named, not B's own (${bRoomSockets.join()})`);
@@ -234,7 +234,7 @@ await command(A, 'live editing');
 await A.page.click('.co-live section[aria-label="Invite"] .co-ct:has-text("Casey") button');
 await wait(A, 500);
 await A.page.keyboard.press('Escape');
-want(await until(C, () => document.querySelector('.toast')?.textContent?.includes('invited you to live-edit')), 'C: the invite arrives');
+want(await until(C, () => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg?.includes('invited you to live-edit')), 'C: the invite arrives');
 await command(C, 'live editing');
 await C.shot('c-invites-in-panel');
 await C.page.click('.co-live section[aria-label="Invites"] button:has-text("Join")');
@@ -318,7 +318,7 @@ await B.page.click('.ProseMirror:not(.hm-doc)');
 await B.page.keyboard.press('F7');
 await B.page.keyboard.type('Sent from Blake');
 await B.page.keyboard.press('`');
-want(await until(B, () => /^Sent “Sent from Blake”/.test(document.querySelector('.toast')?.textContent ?? '')), `B: Send to speech into the put-away live doc says sent (${await toast(B)})`);
+want(await until(B, () => /^Sent “Sent from Blake”/.test([...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '')), `B: Send to speech into the put-away live doc says sent (${await toast(B)})`);
 want(await until(A, () => window.__falconMarkMap().includes('tag: Sent from Blake')), 'A: the card B sent to speech arrives: it went into the live doc, not nowhere');
 await B.page.click('.doc-row .doc-nm[aria-label="seed (speech doc)"], .doc-row .doc-nm[aria-label="seed"]');
 await wait(B, 500);
@@ -336,7 +336,7 @@ await B.page.keyboard.type('Take me back');
 await B.page.keyboard.press('F7');
 await B.page.keyboard.press('`');
 want(await until(A, () => window.__falconMarkMap().includes('Take me back')), 'A: the second card B sent arrives');
-await B.page.click('.toast button:has-text("Undo")');
+await B.page.click('.toast:not(.gone) .tst-acts button:has-text("Undo") >> nth=-1');
 want(await until(A, () => !window.__falconMarkMap().includes('Take me back')), `B: the send toast's Undo takes the card back out of the live doc, for A too (B says: ${await toast(B)})`);
 await B.page.click('.doc-row .doc-nm[aria-label="seed (speech doc)"], .doc-row .doc-nm[aria-label="seed"]');
 await wait(B, 500);

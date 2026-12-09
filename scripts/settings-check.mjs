@@ -189,9 +189,9 @@ if (part('appearance')) {
   await open(p, 'Appearance'); await tog(p, 'Mark the current card');
   want((await css(p, '.f-cur-card', 'display', '::before')) === 'none', 'Mark the current card off hides the line');
   await tog(p, 'Reduce motion');
-  want((await css(p, '.toast', 'transitionDuration')) === '0s', 'Reduce motion turns off transitions');
+  want((await css(p, '.home', 'transitionDuration')) === '0s', 'Reduce motion turns off transitions');
   await tog(p, 'Reduce motion');
-  want((await css(p, '.toast', 'transitionDuration')) !== '0s', 'Reduce motion off: transitions are back');
+  want((await css(p, '.home', 'transitionDuration')) !== '0s', 'Reduce motion off: transitions are back');
 
   await open(p, 'Formatting');
   await sel(p, 'Font', 'verdana');

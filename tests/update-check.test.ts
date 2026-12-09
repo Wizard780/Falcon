@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { freshStorage, mountApp, unmountAll } from './app-harness';
+import { freshStorage, mountApp, newestToast, unmountAll } from './app-harness';
 import type { UpdateInfo } from '../src/editor/host';
 
 beforeEach(async () => { await freshStorage(); });
 afterEach(async () => { await unmountAll(); });
 
 const chk = (el: Element) => el.querySelector('.fs-b.chk') as HTMLButtonElement | null;
-const toast = (el: Element) => el.querySelector('.toast')?.textContent ?? '';
+const toast = (el: Element) => newestToast(el)?.dataset.msg ?? '';
 const ready: UpdateInfo = { version: '9.9.9', date: '', notes: '', url: '', state: 'ready', manual: false };
 
 describe('the update spot in the rail', () => {

@@ -126,10 +126,11 @@ describe('Home Clear and Undo', () => {
     const app = await mountApp();
     await app.click(document.querySelector('.hm-clear'));
     expect(stored()).toEqual([]);
-    await app.click(document.querySelector('.hm-undo button'));
+    expect(app.toast()).toBe('Recent cleared');
+    await app.click(app.toastButton());
     expect(stored()).toEqual(all);
     // the toast only fades out, so its button must not answer the keyboard once it has gone
-    expect((document.querySelector('.hm-undo button') as HTMLButtonElement).disabled).toBe(true);
+    expect(app.toastButton()).toBe(null); // the toast left with the press: no second Undo
   });
 });
 

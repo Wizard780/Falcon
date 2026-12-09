@@ -49,7 +49,7 @@ const ins = await call('POST', '/insert', { target: back, html, text: 'Warming c
 want(ins.ok && ins.inserted && ins.docTitle, `insert into the background doc: ${JSON.stringify(ins)}`);
 const onScreen = await win.evaluate(() => window.__falconView.state.doc.textContent);
 want(!onScreen.includes('Warming'), 'the doc on screen is untouched (no focus stolen)');
-const toast = await win.evaluate(() => document.querySelector('.toast.show')?.textContent ?? '');
+const toast = await win.evaluate(() => [...document.querySelectorAll('.toast:not(.gone)')].pop()?.dataset.msg ?? '');
 want(/Nimbus sent “Warming causes extinction”/.test(toast), `Falcon says what came in: "${toast}"`);
 await win.screenshot({ path: 'shots/bridge-sent.png' }).catch(() => {});
 want((await call('POST', '/insert', { target: 'falcon-999', html, text: 'x' })).error === 'target-not-found', 'a closed doc is target-not-found, never another doc');
