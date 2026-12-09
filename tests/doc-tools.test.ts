@@ -30,15 +30,35 @@ beforeEach(() => {
 
 describe('automatic gap bridging', () => {
   const body = () => make([['tag', 'Tag one'], ['normal', 'alpha beta gamma. delta']]);
-  it('bridges the space when underlining a word next to an underlined word', () => {
-    let s = run(select(body(), 'alpha'), K.F9);
+  it('bridges the space when highlighting a word next to a highlighted word', () => {
+    let s = run(select(body(), 'alpha'), K.F11);
+    s = run(select(s, 'beta'), K.F11);
+    expect(line(s, 1)).toBe('normal: [alpha beta]{highlight:yellow} gamma. delta');
+  });
+  // The reported bug: underlining "future conflicts" next to an underlined "in" underlined the space between.
+  it('never underlines the space when underlining a word next to an underlined word, either side, space selected or not', () => {
+    const doc = () => run(select(make([['normal', 'relevance in future conflicts.']]), 'in'), K.F9);
+    for (const pick of ['future conflicts', ' future conflicts']) {
+      expect(map(run(select(doc(), pick), K.F9))).toBe('normal: relevance [in]{underline} [future conflicts]{underline}.');
+    }
+    let s = run(select(make([['normal', 'relevance in future']]), 'in'), K.F9);
+    s = run(select(s, 'relevance '), K.F9);
+    expect(map(s)).toBe('normal: [relevance]{underline} [in]{underline} future');
+  });
+  it('un-underlining one of two underlined words leaves no underlined space behind', () => {
+    let s = run(select(body(), 'alpha beta'), K.F9);
     s = run(select(s, 'beta'), K.F9);
-    expect(line(s, 1)).toBe('normal: [alpha beta]{underline} gamma. delta');
+    expect(line(s, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
+  });
+  it('a space already underlined between two underlined words stays underlined', () => {
+    let s = run(select(body(), 'alpha beta'), K.F9);
+    s = run(select(s, 'gamma'), K.F9);
+    expect(line(s, 1)).toBe('normal: [alpha beta]{underline} [gamma]{underline}. delta');
   });
   it('is one undo step with the command', () => {
-    let s = run(select(body(), 'alpha'), K.F9);
+    let s = run(select(body(), 'alpha'), K.F11);
     const before = map(s);
-    s = run(select(s, 'beta'), K.F9);
+    s = run(select(s, 'beta'), K.F11);
     expect(map(run(s, undo))).toBe(before);
   });
   it('bridges spaces only by default, so punctuation between two words stays plain; punctuation too when set', () => {
@@ -58,9 +78,9 @@ describe('automatic gap bridging', () => {
   });
   it('can be turned off', () => {
     localStorage.setItem('falcon.autoBridge', 'off');
-    let s = run(select(body(), 'alpha'), K.F9);
-    s = run(select(s, 'beta'), K.F9);
-    expect(line(s, 1)).toBe('normal: [alpha]{underline} [beta]{underline} gamma. delta');
+    let s = run(select(body(), 'alpha'), K.F11);
+    s = run(select(s, 'beta'), K.F11);
+    expect(line(s, 1)).toBe('normal: [alpha]{highlight:yellow} [beta]{highlight:yellow} gamma. delta');
   });
   it('a period highlighted on its own survives highlighting the next word', () => {
     localStorage.setItem('falcon.bridgeGaps', 'both'); // punctuation bridging, which is what this is about
@@ -77,10 +97,10 @@ describe('automatic gap bridging', () => {
     s = run(select(s, 'gamma'), K.F11);
     expect(line(s, 1)).toBe('normal: alpha beta gamma. [delta]{highlight:yellow}');
   });
-  it('joins two emphasized words with underline', () => {
+  it('leaves the space between two emphasized words plain', () => {
     let s = run(select(body(), 'alpha'), K.F10);
     s = run(select(s, 'beta'), K.F10);
-    expect(line(s, 1)).toBe('normal: [alpha]{emphasis}[ ]{underline}[beta]{emphasis} gamma. delta');
+    expect(line(s, 1)).toBe('normal: [alpha]{emphasis} [beta]{emphasis} gamma. delta');
   });
   it('never bridges in tags', () => {
     let s = run(select(body(), 'Tag'), K.F11);
@@ -97,10 +117,10 @@ describe('automatic gap bridging', () => {
     expect(map(toolbar)).toBe(map(view.state));
   });
   it('leaves undo alone', () => {
-    let s = run(select(body(), 'alpha'), K.F9);
-    s = run(select(s, 'beta'), K.F9);
+    let s = run(select(body(), 'alpha'), K.F11);
+    s = run(select(s, 'beta'), K.F11);
     s = run(s, undo);
-    expect(line(s, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
+    expect(line(s, 1)).toBe('normal: [alpha]{highlight:yellow} beta gamma. delta');
   });
 });
 
