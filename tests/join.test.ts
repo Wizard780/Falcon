@@ -114,7 +114,7 @@ describe('Join', () => {
     expect(paneText(b)).toBe('BetaAlpha');
     expect(app.toast()).toContain('Sent');
     // its Undo takes it back out of the pane
-    await app.click(app.el.querySelector('.toast button'));
+    await app.click(app.toastButton());
     expect(paneText(b)).toBe('Beta');
   });
 

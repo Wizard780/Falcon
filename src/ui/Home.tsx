@@ -6,6 +6,7 @@ import { SvgIcon } from './icons';
 import { launchFalcon } from './falcon';
 import { reducedMotion } from './motion';
 import { P, pref } from '../editor/prefs';
+import { toast } from './toast';
 
 
 /** The start screen (and ⌘T): the files you opened recently, the first page of the one you point at beside them. */
@@ -29,7 +30,6 @@ export const Home = memo(function Home(props: {
   const scRef = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const [sel, setSel] = useState(0);
-  const [undo, setUndo] = useState(false);
   // Home fades in when it opens (⌘T, closing the last file), not on the launch render: see .home in styles.css
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; }, []);
@@ -52,25 +52,8 @@ export const Home = memo(function Home(props: {
     return clock(clockRef.current!);
   }, [open]);
 
-  // Clear can be undone for five seconds; hovering the toast pauses the clock
-  const undoBar = useRef<HTMLElement>(null);
-  const undoState = useRef({ left: 0, last: 0, paused: false, raf: 0 });
-  useEffect(() => {
-    if (!undo) return;
-    const s = undoState.current;
-    s.left = 5000; s.last = performance.now();
-    const tick = (now: number) => {
-      if (!s.paused) s.left -= now - s.last;
-      s.last = now;
-      if (undoBar.current) undoBar.current.style.transform = `scaleX(${Math.max(0, s.left / 5000)})`;
-      if (s.left <= 0) { setUndo(false); return; }
-      s.raf = requestAnimationFrame(tick);
-    };
-    s.raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(s.raf);
-  }, [undo]);
 
-  const shown = undo ? [] : recents;
+  const shown = recents;
   const at = Math.min(sel, Math.max(0, shown.length - 1));
   const pick = shown[at];
   const { onPeek } = props;
@@ -108,7 +91,11 @@ export const Home = memo(function Home(props: {
 
           <div className="hm-main">
             <div className="hm-col">
-              <div className="hm-lab"><span>Recent</span>{shown.length > 0 && <button className="hm-clear" onClick={() => { setUndo(true); props.onClear(false); }}>Clear</button>}</div>
+              <div className="hm-lab"><span>Recent</span>{shown.length > 0 && <button className="hm-clear" onClick={() => {
+                props.onClear(false);
+                // the list can come back for as long as the toast shows
+                toast('Recent cleared', { id: 'recents-cleared', actions: [{ label: 'Undo', run: () => props.onClear(true) }], duration: 5000 });
+              }}>Clear</button>}</div>
               <div className="hm-list">
                 {shown.length ? shown.map((r, i) => (
                   <button key={(r.path ?? '') + r.name} ref={(el) => { rows.current[i] = el; }} className="hm-row" data-on={i === at || undefined}
@@ -138,12 +125,6 @@ export const Home = memo(function Home(props: {
             </div>
           </div>
         </div>
-      </div>
-      <div className={`hm-undo${undo ? ' open' : ''}`} role="status"
-        onPointerEnter={() => (undoState.current.paused = true)} onPointerLeave={() => (undoState.current.paused = false)}>
-        <span>Recent cleared</span>
-        <button disabled={!undo} onClick={() => { props.onClear(true); setUndo(false); }}>Undo</button>
-        <i ref={undoBar} />
       </div>
     </section>
   );

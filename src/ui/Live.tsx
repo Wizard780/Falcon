@@ -11,6 +11,7 @@ import { bridge } from '../editor/host';
 import { useCollab } from './Collab';
 import type { Ask } from './Confirm';
 import './collab.css';
+import type { ToastOptions } from './toast';
 
 /**
  * Live editing: everyone in a session edits the same doc and sees each other's edits and carets as they type. A
@@ -61,7 +62,7 @@ export type LiveHost = {
   setStored: (id: number, s: EditorState) => void;
   /** open `doc` in a new tab (or the untouched blank one) and show it; its id */
   openDoc: (doc: PMNode, name: string) => number | null;
-  flash: (m: string, action?: { label: string; run: () => void }) => void;
+  flash: (m: string, action?: { label: string; run: () => void }, o?: ToastOptions) => void;
   confirm: (a: Omit<Ask, 'done'>) => Promise<boolean>;
   openPanel: () => void;
   /** a dialog, a question or read mode is up: a toast's Join waits for it (the invite still waits on the rail) */
@@ -179,7 +180,7 @@ export function useLiveSessions(h: LiveHost) {
     const r: Held = { s, docId: null, plugins: null };
     held.current = r;
     publish();
-    host.current.flash(`Joining “${inv.invite.doc}”…`);
+    host.current.flash(`Joining “${inv.invite.doc}”…`, undefined, LIVE);
     await s.ready;
     if (held.current !== r) return; // left before it came in
     const id = host.current.openDoc(ld.docOf(s.binding)!, inv.invite.doc); // Loro's doc now: more may have come in since ready
@@ -191,14 +192,14 @@ export function useLiveSessions(h: LiveHost) {
     follow(r, ld);
     view.updateState(ld.liveState(view.state, s.binding, s.me));
     publish();
-    host.current.flash(`You're in “${inv.invite.doc}” with ${whoLine(liveInfo()!)}`);
+    host.current.flash(`You're in “${inv.invite.doc}” with ${whoLine(liveInfo()!)}`, undefined, { id: 'live' });
   }, [publish, stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const invite = useCallback(async (c: collab.Contact) => {
     const r = held.current;
     if (!r) return;
-    host.current.flash(`Inviting ${c.name}…`);
-    host.current.flash((await collab.sendInvite(c, r.s.invite())).message);
+    host.current.flash(`Inviting ${c.name}…`, undefined, LIVE);
+    host.current.flash((await collab.sendInvite(c, r.s.invite())).message, undefined, { id: 'live' });
   }, []);
 
   useEffect(() => {
@@ -232,6 +233,9 @@ export function useLiveSessions(h: LiveHost) {
   const closed = useCallback((id: number) => { if (held.current?.docId === id) stop(); }, [stop]);
   return { start, stop, closed };
 }
+
+/** Joining or inviting: one toast that becomes the outcome. */
+const LIVE: ToastOptions = { id: 'live' };
 
 /** Said when a toast's button can't act yet. */
 export const WAITS = "Close what's open first. It waits on the rail's Sharing button.";

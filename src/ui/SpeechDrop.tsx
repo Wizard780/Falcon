@@ -5,6 +5,7 @@ import { SvgIcon } from './icons';
 import { readJson, safeSet } from './storage';
 import { SdDropBox } from './SdDropBox';
 import './speechdrop.css';
+import type { ToastOptions } from './toast';
 
 /**
  * The SpeechDrop tab: SpeechDrop's own site (join a room by its code or make one; the room's files, live,
@@ -70,7 +71,7 @@ export function SpeechDrop(props: {
   onOpenDocx: (path: string) => void;
   /** the tab's name and its count of files you haven't seen */
   onTab: (t: SdTab) => void;
-  flash: (msg: string, action?: { label: string; run: () => void }) => void;
+  flash: (msg: string, action?: { label: string; run: () => void }, o?: ToastOptions) => void;
   confirm: (a: Omit<Ask, 'done'>) => Promise<boolean>;
   /** shows this tab (the toast's Show button) */
   onShow: () => void;
@@ -163,7 +164,7 @@ export function SpeechDrop(props: {
     setSent(name);
     clearTimeout(sentTimer.current);
     sentTimer.current = window.setTimeout(() => setSent(null), 2200);
-    flash(`Uploaded ${name} to ${room.name}`);
+    flash(`Uploaded ${name} to ${room.name}`, undefined, { id: 'sd-upload' });
   }, [api, room, take, flash]);
 
   const uploadDoc = async () => {
@@ -208,6 +209,7 @@ export function SpeechDrop(props: {
     if (!r.ok) { flash(say(r.error)); return; }
     setMine(room.code, f.index, false);
     if (here.current === room.code) { setOwned(mine(room.code)); take(r.value, false); }
+    flash(`Deleted ${f.name} from ${room.name}`);
   };
   const downloadAll = async () => {
     if (!api || !room) return;
@@ -218,7 +220,7 @@ export function SpeechDrop(props: {
     setFresh(new Set());
     flash(`Saved ${r.value.count} ${r.value.count === 1 ? 'file' : 'files'} to Downloads › SpeechDrop${r.value.skipped ? ` (${r.value.skipped} couldn't download)` : ''}`);
   };
-  const copyCode = () => { if (room) void navigator.clipboard?.writeText(room.code).then(() => flash(`Copied ${room.code}`), () => {}); };
+  const copyCode = () => { if (room) void navigator.clipboard?.writeText(room.code).then(() => flash(`Copied ${room.code}`), () => flash("Couldn't copy. Select the code and copy it")); };
 
   // the arrow keys walk the list, Enter opens; Delete removes your own upload
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
