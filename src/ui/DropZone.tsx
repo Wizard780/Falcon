@@ -3,6 +3,7 @@ import { reducedMotion } from './motion';
 import './drop-zone.css';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF = 'application/pdf'; // opens too, read into a new document in Verbatim styles
 type Look = 'off' | 'open' | 'reject' | 'taking';
 
 /** What a drag carries, from its item types (names only show up on the drop). Images are the editor's (images.ts). */
@@ -12,7 +13,7 @@ function carried(dt: DataTransfer | null): { docx: number; other: number; images
   for (const it of Array.from(dt.items)) {
     if (it.kind !== 'file') continue;
     // no type: the OS knew no MIME for it, so it may be a .docx (the drop checks names)
-    if (it.type === DOCX || !it.type) docx++; else if (it.type.startsWith('image/')) images++; else other++;
+    if (it.type === DOCX || it.type === PDF || !it.type) docx++; else if (it.type.startsWith('image/')) images++; else other++;
   }
   return { docx, other, images };
 }
@@ -144,7 +145,7 @@ export function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
       e.preventDefault();
       e.stopPropagation();
       clearTimeout(quiet);
-      const files = Array.from(e.dataTransfer!.files).filter((f) => /\.docx$/i.test(f.name));
+      const files = Array.from(e.dataTransfer!.files).filter((f) => /\.(docx|pdf)$/i.test(f.name));
       s.ta = 0;
       if (files.length && rect && !reducedMotion()) {
         Object.assign(s, { rx: e.clientX - rect.left, ry: e.clientY - rect.top, a: 0, reveal: performance.now() });
@@ -171,8 +172,8 @@ export function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
     };
   }, []);
 
-  const label = look === 'reject' ? 'Falcon opens .docx files' : inside || look === 'taking' ? 'Drop to open' : 'Drop a .docx to open';
-  const sub = look === 'reject' ? 'Word documents only' : count > 1 ? `${count} documents` : 'Word document · .docx';
+  const label = look === 'reject' ? 'Falcon opens .docx and PDF files' : inside || look === 'taking' ? 'Drop to open' : 'Drop a .docx or PDF to open';
+  const sub = look === 'reject' ? 'Word documents and PDFs only' : count > 1 ? `${count} documents` : 'Word document or PDF';
   return (
     <div ref={zone} className={`dropzone ${look}${inside ? ' inside' : ''}${reducedMotion() ? ' still' : ''}`} aria-hidden={look === 'off'} role="status">
       <canvas ref={cv} aria-hidden />

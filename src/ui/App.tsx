@@ -58,6 +58,7 @@ import { OutlinePane, type OutlineSectionData } from './Outline';
 import { FindBar } from './FindBar';
 import { outlineNumbers } from '../editor/nav/numbering';
 import { DOC_TOOLS } from '../editor/doc-tools';
+import { autoFormatVerbatim, wantsVerbatim } from '../editor/doc-tools/verbatim';
 import { CARD_TOOLS } from '../editor/card-tools';
 import type { ToolSection } from '../editor/tools';
 import { RECENTS_KEY, loadRecents, noteRecent, peekHtml, saveRecents, tidy, type Recent } from './recents';
@@ -1203,7 +1204,14 @@ export function App() {
     const go = () => {
       if (source !== 'restore') track('doc_opened', { source }); // reopening last session's files isn't a user action
       if (pref(P.openDepth)) setDepth(pref(P.openDepth));
-      flash(addDoc(r.doc, r.meta) ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
+      const fits = addDoc(r.doc, r.meta);
+      // a file with its tags and cites only in bold (a Google Docs download): offer to style it
+      if (fits && source !== 'restore' && wantsVerbatim(r.doc)) {
+        // the button styles this file, even if another one is in front by the time it's clicked
+        const id = activeRef.current;
+        const format = () => { const v = viewRef.current; if (v && activeRef.current === id) autoFormatVerbatim(v.state, v.dispatch); };
+        flash(`Opened ${r.meta.name}. It has no Verbatim styles`, { label: 'Auto-Format', run: () => { if (activeRef.current === id) format(); else { switchTo(id); setTimeout(format); } } });
+      } else flash(fits ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
     };
     // a restore or a template's set of files stacks up without a question each
     if (source === 'restore' || source === 'template') { go(); return Promise.resolve(true); }
@@ -2559,7 +2567,7 @@ const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; s
   return (
     <div className="tools" role="toolbar" aria-label="File and view">
       {b('plus', titled('New document', 'new', 'choose a blank file or a speech doc. Shift-click goes straight to a speech doc'), (e) => props.onNew(e.shiftKey))}
-      {b('open', titled('Open…', 'open', 'open a .docx file'), props.onOpen)}
+      {b('open', titled('Open…', 'open', 'open a .docx or PDF'), props.onOpen)}
       {b('save', titled('Save', 'save', 'save this file. Shift-click for Save As'), (e) => props.onSave(e.shiftKey))}
       {b('saveAs', titled('Save As…', 'saveAs', 'save a copy, as-is or as a send, read or marked doc'), () => props.onSave(true))}
       <span className="sep" />
