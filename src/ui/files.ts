@@ -5,13 +5,27 @@ import { trimSoon } from './quiet';
 
 export type DocMeta = { name: string; path?: string };
 
-/** Open a .docx: the native dialog in Electron, a file input on the web. */
+/** Open a .docx or PDF: the native dialog in Electron, a file input on the web. */
 export async function openDocument(): Promise<{ doc: PMNode; meta: DocMeta } | null> {
   let file: { name: string; path?: string; data: Uint8Array } | null;
   if (bridge.openFile) file = await bridge.openFile();
   else file = await pickFile();
   if (!file) return null;
-  const doc = await (await import('../docx/import')).docxToDoc(file.data);
+  return readDocument(file);
+}
+
+/**
+ * A file's bytes as a document. A .docx keeps its path, so Save writes back to it; a PDF becomes a new document in
+ * Verbatim styles with no path, so Save asks where its .docx goes.
+ */
+export async function readDocument(file: { name: string; path?: string; data: Uint8Array }): Promise<{ doc: PMNode; meta: DocMeta }> {
+  const d = file.data;
+  if (d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46) { // %PDF
+    const doc = await (await import('../pdf/import')).pdfToDoc(d);
+    trimSoon();
+    return { doc, meta: { name: file.name.replace(/\.pdf$/i, '') } };
+  }
+  const doc = await (await import('../docx/import')).docxToDoc(d);
   trimSoon(); // the import's leftovers: the zip, the XML text, the parse
   return { doc, meta: { name: file.name.replace(/\.docx$/i, ''), path: file.path } };
 }
@@ -39,9 +53,7 @@ export async function openBytes(name: string, data: Uint8Array): Promise<{ doc: 
 export async function openPath(path: string): Promise<{ doc: PMNode; meta: DocMeta }> {
   if (!bridge.openPath) throw new Error('Use Open to pick this file');
   const file = await bridge.openPath(path).catch((e: unknown) => { throw fileError(e); });
-  const doc = await (await import('../docx/import')).docxToDoc(file.data);
-  trimSoon(); // the import's leftovers: the zip, the XML text, the parse
-  return { doc, meta: { name: file.name.replace(/\.docx$/i, ''), path: file.path } };
+  return readDocument(file);
 }
 
 /** The name a never-saved Untitled doc is offered under, as Settings picks it. */
@@ -97,7 +109,7 @@ function pickFile(): Promise<{ name: string; data: Uint8Array } | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.docx';
+    input.accept = '.docx,.pdf';
     input.onchange = async () => {
       const f = input.files?.[0];
       resolve(f ? { name: f.name, data: new Uint8Array(await f.arrayBuffer()) } : null);
