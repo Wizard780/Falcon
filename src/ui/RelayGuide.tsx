@@ -6,6 +6,7 @@ import { IS_MAC } from '../editor/keybinds';
 import { SvgIcon } from './icons';
 import { chromeLook } from './theme';
 import './collab.css';
+import { toast } from './toast';
 
 /** What the Relay box saves for what was typed: an address without http(s):// gets https://. */
 export const relayAddress = (typed: string) => { const u = typed.trim(); return !u || /^https?:\/\//i.test(u) ? u : `https://${u}`; };
@@ -24,7 +25,7 @@ function Cmd({ text }: { text: string }) {
   return (
     <div className="rg-cmd">
       <code>{text}</code>
-      <button onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {})}>
+      <button onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => toast.error("Couldn't copy. Select the line and copy it"))}>
         <SvgIcon name="copy" />{copied ? 'Copied' : 'Copy'}
       </button>
     </div>

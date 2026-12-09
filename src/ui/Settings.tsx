@@ -27,7 +27,11 @@ import { loadCards } from '../editor/quick-cards/store';
 import { addTemplatePaths, deleteTemplate, editTemplate, fileCount, loadTemplates, newTemplate, pathName, templateName } from './templates';
 import { PinIcon, StarIcon, loadHidden, loadPinned, loadStarred, toggleHidden, togglePinned, toggleStarred } from './starred';
 import { StarTree } from './StarTree';
-import { downloadSettings, importSettings } from './settings-file';
+import { downloadSettings, exportSettings, importSettings } from './settings-file';
+import { flashToast, toast } from './toast';
+
+/** A desktop call from a Settings row failed: say so, instead of the row just not changing. */
+const failed = (what: string) => (e: unknown) => void flashToast(`Couldn't ${what}: ${(e as Error)?.message || 'something went wrong'}`);
 import { FORMAT_NAME, FORMAT_PREP } from './round-clock';
 import { PRESETS, SYSTEM, addCustomTheme, chromeLook, customThemes, deleteCustomTheme, isDark, resolveTheme, updateCustomTheme, type Theme } from './theme';
 
@@ -409,7 +413,7 @@ export function Settings(props: Props) {
                 onClick={() => { editTemplate(t.id, { paths: t.paths.filter((x) => x !== p) }); redraw(); }}><SvgIcon name="x" /></button>
             </span>) })),
           { key: `tpl-add:${t.id}`, label: t.paths.length ? 'Add more files' : 'No files yet', hint: 'They open in this order, and you land on the first.', search: name, control: (
-            <button className="st-btn" onClick={() => void bridge.pickTemplateFiles!().then((ps) => { addTemplatePaths(t, ps); redraw(); })}><SvgIcon name="plus" />Add files…</button>) },
+            <button className="st-btn" onClick={() => void bridge.pickTemplateFiles!().then((ps) => { addTemplatePaths(t, ps); redraw(); }, failed('add the files'))}><SvgIcon name="plus" />Add files…</button>) },
         ] : [])];
       }),
       { label: templates.length ? 'Add another template' : 'No templates yet', hint: `A set of files that open together. In the command center (${keyLabel('commands')}), type t and a space, or just its name, then Enter.`, control: (
@@ -452,8 +456,8 @@ export function Settings(props: Props) {
       ...(bridge.linkedApps ? [['Linked apps', linked.length
         ? linked.map((a): Row => ({ label: a.name[0].toUpperCase() + a.name.slice(1), search: 'linked apps nimbus bridge cards send', hint: a.allowed ? 'Can send cards into your open docs.' : 'Blocked from sending cards in.', control: (
           <span className="st-fold">
-            {toggle(`Let ${a.name} send cards`, a.allowed, (on) => void bridge.allowLinkedApp!(a.id, on).then(setLinked))}
-            <button className="sb-ico" aria-label={`Forget ${a.name}`} title="Forget it: it asks again next time" onClick={() => void bridge.allowLinkedApp!(a.id, null).then(setLinked)}><SvgIcon name="x" /></button>
+            {toggle(`Let ${a.name} send cards`, a.allowed, (on) => void bridge.allowLinkedApp!(a.id, on).then(setLinked, failed(`change ${a.name}`)))}
+            <button className="sb-ico" aria-label={`Forget ${a.name}`} title="Forget it: it asks again next time" onClick={() => void bridge.allowLinkedApp!(a.id, null).then(setLinked, failed(`forget ${a.name}`))}><SvgIcon name="x" /></button>
           </span>) }))
         : [{ label: 'No linked apps yet', search: 'linked apps nimbus bridge cards send', hint: 'Debate apps like Nimbus can send cards into your open docs, the way they do with CardMirror. The first time one tries, Falcon asks you.', control: null }]] as [string, Row[]]] : []),
       ['Privacy', [
@@ -467,8 +471,8 @@ export function Settings(props: Props) {
           tog(P.aiOn, 'AI features', `${keyLabel('aiCite')} turns a selected citation or URL into a styled cite. The text you format goes to ${router ? 'OpenRouter and the company running the model' : 'Anthropic'}. Nothing is sent until you run it.`),
           pick(P.aiProvider, 'AI provider', 'Anthropic runs Claude models. OpenRouter reaches models from many companies, like GPT, Gemini and DeepSeek, on one key.', [['anthropic', 'Anthropic'], ['openrouter', 'OpenRouter']]),
           { label: `${aiService()} API key`, search: 'key claude console openrouter', hint: aiKeys.includes(aiId) ? 'Saved on this computer, encrypted. Falcon\'s pages and settings files never see it.' : `${router ? 'Make one at openrouter.ai/keys. It needs a little credit.' : 'Make one at console.anthropic.com. It\'s separate from a Claude subscription and needs a little credit.'} It\'s typed into its own window, and isn\'t saved if this computer can\'t encrypt it.`, control: aiKeys.includes(aiId)
-            ? <button className="st-btn" onClick={() => void bridge.secretRemove!(aiId).then(setAiKeys)}>Remove key</button>
-            : <button className="st-btn" onClick={() => void bridge.secretPrompt!(aiId, chromeLook()).then(() => bridge.secretList!()).then(setAiKeys)}>Add key…</button> },
+            ? <button className="st-btn" onClick={() => void bridge.secretRemove!(aiId).then(setAiKeys, failed('remove the key'))}>Remove key</button>
+            : <button className="st-btn" onClick={() => void bridge.secretPrompt!(aiId, chromeLook()).then(() => bridge.secretList!()).then(setAiKeys, failed('save the key'))}>Add key…</button> },
           { label: 'AI model', search: 'claude opus sonnet haiku gpt gemini deepseek openrouter', hint: router ? 'Paste any model id from openrouter.ai/models and it goes there as is.' : 'Paste any model id your key can use and it goes to Anthropic as is. Leave blank for Claude Opus 5.5.', control: (
             <input className="st-text st-wide" aria-label="AI model" spellCheck={false} placeholder={router ? 'deepseek/deepseek-chat' : 'claude-opus-5-5'} maxLength={200} value={pref(aiModelPref)} onChange={(e) => setPref(aiModelPref, e.target.value)} />) },
           { label: 'Max output tokens', search: 'budget thinking', hint: 'Thinking spends from this too, so too low a number can cut the cite off. Minimum 1024.', control: (
@@ -537,7 +541,7 @@ export function Settings(props: Props) {
         tog(P.spellcheck, 'Check spelling', 'Misspelled words get a red underline. Right-click one for suggestions or Add to Dictionary.'),
         ...words.map((w): Row => ({ label: w, hint: 'In your dictionary', control: (
           <button className="sb-ico" aria-label={`Remove ${w} from the dictionary`} title="Remove from the dictionary"
-            onClick={() => void bridge.removeDictionaryWord!(w).then(setWords)}><SvgIcon name="x" /></button>) })),
+            onClick={() => void bridge.removeDictionaryWord!(w).then(setWords, failed(`remove ${w}`))}><SvgIcon name="x" /></button>) })),
         ...(bridge.dictionaryWords && !words.length ? [{ label: 'Your dictionary', hint: 'Words you add show up here, so you can take them back out.', control: null }] : []),
       ]],
       ['Outline', [
@@ -631,13 +635,13 @@ export function Settings(props: Props) {
               <span className="st-fold">
                 <output>{f.missing ? 'Not found' : f.count === null ? 'Indexing…' : `${f.count.toLocaleString('en-US')} ${f.count === 1 ? 'file' : 'files'}`}</output>
                 <button className="sb-ico" aria-label={`Remove ${f.path}`} title="Remove from file search"
-                  onClick={() => void bridge.removeIndexFolder!(f.path).then(setFolders)}><SvgIcon name="x" /></button>
+                  onClick={() => void bridge.removeIndexFolder!(f.path).then(setFolders, failed('remove the folder'))}><SvgIcon name="x" /></button>
               </span>) },
             ...(canOpen && isOpen ? [{ id: `tree:${f.path}`, label: '', wide: true, control: (
               <StarTree root={f.path} files={files} starred={markedPaths} star={markBtns} hide={hideBtn} isHidden={isHidden} />) }] : [])];
           }),
           { label: folders?.length ? 'Add another folder' : 'No folders yet', hint: `Files in these folders, and the folders inside them, show up in ${keyLabel('search')}, and their cards in Search cards (${keyLabel('searchCards')}). Only .docx files are listed.`, control: (
-            <button className="st-btn" onClick={() => void bridge.addIndexFolder!().then(setFolders)}><SvgIcon name="plus" />Add folder…</button>) },
+            <button className="st-btn" onClick={() => void bridge.addIndexFolder!().then(setFolders, failed('add the folder'))}><SvgIcon name="plus" />Add folder…</button>) },
         ]],
       ...(bridge.indexedFiles ? [['Starred and pinned files', [starFind, ...(starRows.length ? starRows : [starNone])]], ['Hidden from search', hiddenRows]] as [string, Row[]][] : []),
     ] },
@@ -708,18 +712,35 @@ export function Settings(props: Props) {
       .filter(([, rows]) => rows.length)
     : page.sections;
   const restore = () => {
+    const before = JSON.stringify(exportSettings());
     props.onZoom(DEFAULTS.zoom); props.onSpeechMin(DEFAULTS.speechMin); props.onShowOutline(DEFAULTS.showOutline);
     props.onDepth(DEFAULTS.depth); props.onHighlight(DEFAULTS.highlight);
     FEATURE_SETTINGS.forEach((x) => localStorage.removeItem(x.key));
     resetPrefs();
     setSpecTick((t) => t + 1);
     setKeyNote(null);
+    // no question first, so it can be taken back
+    toast.info('Settings restored to defaults', { id: 'settings-restore', actions: [{ label: 'Undo', run: () => { if (apply(before).ok) toast.success('Settings put back', { id: 'settings-restore' }); } }] });
   };
 
   /** Apply a picked settings file. Zoom, speech length, outline, depth and the pens live in App's state, so they're handed over too. */
   const importFile = async (f: File) => {
-    const r = importSettings(await f.text());
+    let text: string;
+    try { text = await f.text(); } catch (e) { setImportNote({ text: `Couldn't read ${f.name}: ${(e as Error).message}`, bad: true }); return; }
+    const r = apply(text);
     if (!r.ok) { setImportNote({ text: r.error, bad: true }); return; }
+    const n = (x: number) => `${x} setting${x === 1 ? '' : 's'}`;
+    if (r.folders?.length && bridge.importIndexFolders) void bridge.importIndexFolders(r.folders).then(setFolders, failed('add the indexed folders'));
+    const shortcuts = r.keys ? ` and ${r.keys} ${r.keys === 1 ? 'shortcut' : 'shortcuts'}` : '';
+    const kept = r.keysKept?.length ? ` Not brought over: ${r.keysKept.join(', ')}.` : '';
+    setImportNote({ text: r.from === 'CardMirror'
+      ? `Brought over ${n(r.applied)}${shortcuts} from CardMirror.${kept} ${r.skipped ? `${n(r.skipped)} ${r.skipped === 1 ? "has" : "have"} no Falcon match yet.` : ''}`.trim()
+      : `Loaded ${n(r.applied)}.` });
+  };
+  /** Apply a settings file's text (an import, or Restore defaults' Undo), and hand App its share. */
+  const apply = (text: string) => {
+    const r = importSettings(text);
+    if (!r.ok) return r;
     const get = (k: string) => localStorage.getItem(`falcon.${k}`);
     props.onZoom(Number(get('zoom')) || DEFAULTS.zoom);
     props.onSpeechMin(Number(get('speech')) || DEFAULTS.speechMin);
@@ -728,13 +749,7 @@ export function Settings(props: Props) {
     props.onHighlight(get('highlight') ?? DEFAULTS.highlight);
     setActiveColor('shading', get('shading') ?? '#D9D9D9');
     setSpecTick((t) => t + 1);
-    const n = (x: number) => `${x} setting${x === 1 ? '' : 's'}`;
-    if (r.folders?.length && bridge.importIndexFolders) void bridge.importIndexFolders(r.folders).then(setFolders, () => {});
-    const shortcuts = r.keys ? ` and ${r.keys} ${r.keys === 1 ? 'shortcut' : 'shortcuts'}` : '';
-    const kept = r.keysKept?.length ? ` Not brought over: ${r.keysKept.join(', ')}.` : '';
-    setImportNote({ text: r.from === 'CardMirror'
-      ? `Brought over ${n(r.applied)}${shortcuts} from CardMirror.${kept} ${r.skipped ? `${n(r.skipped)} ${r.skipped === 1 ? "has" : "have"} no Falcon match yet.` : ''}`.trim()
-      : `Loaded ${n(r.applied)}.` });
+    return r;
   };
 
   let lastGroup: string | undefined;

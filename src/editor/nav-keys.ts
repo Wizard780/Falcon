@@ -6,6 +6,7 @@ import { numberingPlugin, toggleRestart, toggleRole } from './nav/numbering';
 import { pageDragPlugin } from './nav/page-drag';
 import { requestFind } from './find';
 import { IS_MAC } from './keybinds';
+import { toast } from '../ui/toast';
 
 /** Select / copy / delete the card or heading section at the cursor (the heading and everything under it). */
 const selectCurrentHeading: Command = (state, dispatch) => {
@@ -18,7 +19,8 @@ const selectCurrentHeading: Command = (state, dispatch) => {
 const copyCurrentHeading: Command = (state, dispatch) => {
   const h = headAtCursor(state);
   if (h === null) return false;
-  if (dispatch) void copySlice(sectionsSlice(state.doc, [h]));
+  // the same words as the outline's Copy
+  if (dispatch) void copySlice(sectionsSlice(state.doc, [h])).then((ok) => (ok ? toast.success('Copied the heading and everything under it') : toast.error("Couldn't copy to the clipboard")));
   return true;
 };
 const deleteCurrentHeading: Command = (state, dispatch) => {

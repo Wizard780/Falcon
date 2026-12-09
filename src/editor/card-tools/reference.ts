@@ -5,6 +5,7 @@ import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
 import { LOCKED } from './edit';
 import { bodySelection, posOf } from './scope';
+import { toast } from '../../ui/toast';
 
 const M = schema.marks;
 
@@ -86,10 +87,10 @@ export const createReference: Command = (state, dispatch) => {
   if (!dispatch) return true;
   const html = referenceHTML(nodes), plain = nodes.map((n) => n.textContent).join('\n\n');
   const blob = (s: string, type: string) => new Blob([s], { type });
-  // a promise chain, so a missing clipboard API (an old webview) fails quietly too
+  // a promise chain, so a missing clipboard API (an old webview) lands in the same catch
   void Promise.resolve()
     .then(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': blob(html, 'text/html'), 'text/plain': blob(plain, 'text/plain') })]))
     .catch(() => navigator.clipboard.writeText(plain))
-    .catch(() => {});
+    .then(() => toast.success('Copied the reference'), () => toast.error("Couldn't copy to the clipboard"));
   return true;
 };
