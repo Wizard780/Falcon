@@ -794,7 +794,7 @@ export function Settings(props: Props) {
                 {rows[0]?.label !== title && <h3>{title}</h3>}
                 <div className="st-card">
                   {rows.map((r) => (
-                    <div key={r.key ?? r.id ?? (r.path ? r.hint : r.label)} className={`st-row${r.wide ? ' wide' : ''}${!r.wide && typeof r.hint === 'string' && r.hint.length > 140 ? ' stack' : ''}${r.id ? ' st-tree' : ''}`}>
+                    <div key={r.key ?? r.id ?? (r.path ? r.hint : r.label)} className={`st-row${r.wide ? ' wide' : ''}${!r.wide && !r.path && !r.lead && !r.preview && typeof r.hint === 'string' && r.hint.length > 140 ? ' stack' : ''}${r.id ? ' st-tree' : ''}`}>
                       {r.lead}
                       {r.label && <div className="st-txt"><span>{r.label}{r.help}</span>{r.hint && (r.path ? <small className="path"><span dir="ltr">{r.hint}</span></small> : <small data-bad={r.bad || undefined}>{r.hint}</small>)}</div>}
                       {r.preview}
