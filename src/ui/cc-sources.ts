@@ -401,7 +401,7 @@ export function textEntries(ctx: Ctx, text: string): Entry[] {
 
 // ---------- files ----------
 
-const KIND_NAME = { open: 'Open', recent: 'Recent', file: '', cmd: '' };
+const KIND_NAME = { open: 'Open', recent: 'Recent', file: '', cmd: '', folder: 'Folders' };
 /** .docx files as DOCX rows: picking one switches to it when it's open, or opens it. */
 /** One row per template: Enter opens its files, Tab goes to it in Settings. A file's name finds it too, more weakly. */
 export function templateEntries(ctx: Ctx): Entry[] {

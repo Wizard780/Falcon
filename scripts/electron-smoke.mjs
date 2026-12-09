@@ -79,6 +79,15 @@ const indexed = await win.evaluate(() => window.falcon.indexedFiles().then((f) =
 const outsideOpen = await win.evaluate((p) => window.falcon.openPath(p).then(() => 'opened', (e) => 'refused: ' + e.message), path.join(searchRoot, 'Other', 'Outside.docx'));
 await win.keyboard.press(`${mod}+k`);
 await win.waitForSelector('.pk input', { timeout: 5000 });
+// with the box empty, the allowed folder is a row: open it and its folder, see the file, then Backspace back to the top
+const browseRow = (name) => win.waitForSelector(`.pk-row:has(.pk-nm:text-is("${name}"))`, { timeout: 5000 }).then((r) => r.click().then(() => true), () => false);
+const browsed = await browseRow('Allowed') && await browseRow('Neg')
+  && await win.waitForSelector('.pk-row .pk-nm:text-is("Zebra Counterplan")', { timeout: 5000 }).then(() => true, () => false)
+  && (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join(' › ') === 'Files › Allowed › Neg';
+await win.waitForTimeout(600);
+await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
+await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
+const browsedBack = (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join() === 'Files';
 await win.keyboard.type('zebra cp');
 await win.waitForSelector('.pk-row[data-on]:has-text("Zebra Counterplan")', { timeout: 5000 }).catch(() => {});
 await win.screenshot({ path: `shots/electron-file-search-${process.platform}.png`, timeout: 15000 }).catch(() => {});
@@ -204,6 +213,7 @@ want(wordListed && wordGone && wordsAfter.length === 0, `Add to Dictionary lists
 want(folderRow, 'Settings > File search > Add folder lists the folder with its file count');
 want(indexed.join() === 'Zebra Counterplan.docx', `indexed files are the allowed folder's .docx files: ${indexed}`);
 want(outsideOpen.startsWith('refused'), `openPath refuses a .docx outside the allowed folders: ${outsideOpen}`);
+want(browsed && browsedBack, 'Cmd-K browses the allowed folder down to its file, and Backspace walks back to the top');
 want(openedByPalette && paletteGone, 'Cmd-K, typing and Mod-Enter opens the indexed file and closes the palette');
 want(cardRow && cardOpened && cardCaret === 'Warming is real', `Search cards finds a card by its tag and Enter opens its file at it: ${cardRow} ${cardOpened} ${JSON.stringify(cardCaret)}`);
 want(cardInserted.startsWith('Growth is slowingSmith 24'), `Mod-Enter in Search cards puts the card into the open doc: ${JSON.stringify(cardInserted.slice(0, 80))}`);

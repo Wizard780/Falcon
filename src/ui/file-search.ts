@@ -9,8 +9,11 @@ export type FileHit = {
   path?: string;
   /** set for a document that's open now */
   docId?: number;
-  kind: 'open' | 'recent' | 'file';
+  /** a folder is browsed into, never opened */
+  kind: 'open' | 'recent' | 'file' | 'folder';
   when: number;
+  /** a folder: how many files are anywhere under it */
+  count?: number;
   /** the search folder it came from ("Dropbox", "Team Dropbox"), so same-named files can be told apart */
   source?: string;
   /** starred: first among what matches a search, and its copies in other search folders are hidden */
@@ -32,6 +35,71 @@ const flat = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
 export function hiddenTest(hidden: readonly string[]) {
   const dirs = hidden.map(flat);
   return (path: string) => { const p = flat(path); return dirs.some((d) => p === d || p.startsWith(`${d}/`)); };
+}
+
+/** Is `path` somewhere inside folder `dir` (not `dir` itself)? Either slash counts. */
+export const isUnder = (path: string, dir: string) => flat(path).startsWith(`${flat(dir)}/`);
+/** The folder a path sits in, as a path ('' at the top). */
+const parentPath = (p: string) => p.slice(0, Math.max(0, flat(p).lastIndexOf('/')));
+const trimSep = (p: string) => p.replace(/[\\/]+$/, '');
+
+/**
+ * Every folder that holds an indexed file, from each search folder down, keyed by its slash-normalized path. A folder
+ * counts every file under it, and its `when` is the newest of them. Hidden paths, and folders left empty by them, are out.
+ */
+export function folderIndex(files: readonly { path: string; mtime: number; root?: string }[], roots: readonly string[] = [], hidden: readonly string[] = []) {
+  const gone = hiddenTest(hidden);
+  const tops = [...new Set([...roots, ...files.map((f) => f.root ?? '')].filter(Boolean).map(trimSep))].sort((a, b) => b.length - a.length);
+  const out = new Map<string, FileHit>();
+  for (const f of files) {
+    if (gone(f.path)) continue;
+    const top = tops.find((r) => isUnder(f.path, r));
+    if (!top) continue;
+    const source = base(top), stop = flat(top).length, fp = flat(f.path);
+    // walk up from the file's folder to its search folder; flat() only swaps slashes, so indexes match the real path
+    for (let at = fp.lastIndexOf('/'); at >= stop; at = fp.lastIndexOf('/', at - 1)) {
+      const p = f.path.slice(0, at), k = flat(p);
+      const d = out.get(k);
+      if (d) { d.count! += 1; d.when = Math.max(d.when, f.mtime); continue; }
+      out.set(k, { key: `d:${p}`, name: base(p), folder: at === stop ? '' : parentName(p), path: p, kind: 'folder', when: f.mtime, count: 1, source });
+    }
+  }
+  return out;
+}
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+
+/** What's directly inside `dir`: its folders, then its files, each by name. With no `dir`, the search folders themselves. */
+export function folderChildren(index: Map<string, FileHit>, files: readonly { path: string }[], dir: string | null) {
+  const d = dir === null ? null : flat(dir);
+  // a search folder is the only kind with no parent name
+  const folders = [...index.values()].filter((h) => (d === null ? !h.folder : flat(parentPath(h.path!)) === d)).sort(byName);
+  const inside = d === null ? [] : files.filter((f) => flat(parentPath(f.path)) === d);
+  return { folders, files: inside };
+}
+
+/** The breadcrumb for `dir`: the top ("Files"), its search folder, then each folder down to it. */
+export function folderTrail(index: Map<string, FileHit>, dir: string | null): { name: string; path: string | null }[] {
+  const trail: { name: string; path: string | null }[] = [];
+  for (let p = dir; p; p = parentPath(p)) {
+    const h = index.get(flat(p));
+    if (!h) break;
+    trail.unshift({ name: h.name, path: h.path! });
+    if (!h.folder) break; // a search folder: nothing above it is browsable
+  }
+  return [{ name: 'Files', path: null }, ...trail];
+}
+
+/** A file's date as the list shows it: Today, Yesterday, a weekday this week, "Oct 28" this year, else with the year. */
+export function shortDate(ms: number, now = Date.now()) {
+  if (!ms) return '';
+  const day = (t: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  const days = Math.round((day(now) - day(ms)) / 864e5);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  const d = new Date(ms);
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: 'short' });
+  return d.toLocaleDateString(undefined, d.getFullYear() === new Date(now).getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 /**
