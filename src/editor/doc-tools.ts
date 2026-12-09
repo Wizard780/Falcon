@@ -8,6 +8,7 @@ import { HIGHLIGHTS, HIGHLIGHT_NAMES, SHADES, levelOf, schema } from './schema';
 import { readSetting, type SettingSpec, type ToolSection } from './tools';
 import { autoBridgePlugin, autoBridgeSetting, fixFormattingGaps, gapClassSetting, scopeOf } from './doc-tools/gaps';
 import { linkClickPlugin, linkUrls, removeHyperlinks } from './doc-tools/links';
+import { autoFormatVerbatim } from './doc-tools/verbatim';
 import { insertTable } from './tables';
 import { insertPicture } from './images';
 import { insertFootnote } from './footnotes';
@@ -148,6 +149,7 @@ export const DOC_TOOLS: ToolSection[] = [
     { id: 'insertFootnote', label: 'Insert Footnote', run: editing(insertFootnote), key: 'Mod-Alt-f', hint: 'A numbered footnote at the cursor; click any footnote number to edit it' },
   ] },
   { title: 'Cleanup', items: [
+    { id: 'autoFormatVerbatim', label: 'Auto-Format to Verbatim', run: autoFormatVerbatim, hint: 'Find the tags, cites and headings in a file without Verbatim styles (a Google Docs download, a PDF) and style them: the selection, or the whole document' },
     { id: 'analyticsToTags', label: 'Convert Analytics to Tags', run: analyticsToTags(false), hint: 'Turn analytics into tags: the selected ones, or every one in the document' },
     { id: 'citedAnalyticsToTags', label: 'Convert Cited Analytics to Tags', run: analyticsToTags(true), hint: 'Turn analytics into tags, only those with a cite under them' },
     { id: 'removeEmptyHeadings', label: 'Remove Empty Headings', run: removeEmptyHeadings, hint: 'Delete the headings with no text, the "Untitled" rows in the outline and the blank gaps they leave' },
