@@ -217,9 +217,13 @@ svg { flex: none; }
 .ol-q { display: block; width: 100%; height: 32px; margin: 0 0 8px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--u-card); color: var(--u-tx); font: 13.5px var(--ui-font); outline: none; }
 .ol-q::placeholder { color: var(--u-mut); }
 .ol-none { padding: 8px 10px; color: var(--u-mut); font-size: 13px; line-height: 1.4; }
-.sb-act { position: absolute; left: 0; right: 0; top: 0; height: 32px; border-radius: 8px; pointer-events: none; opacity: 0; background: var(--u-raised); box-shadow: var(--u-top); }
-.sb-act::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--ink-ui); }
-.sb-list[data-ready] .sb-act { transition: transform 250ms var(--u-ease), height 250ms var(--u-ease), opacity 150ms ease-out; }
+/* the spine: a line down the list's left edge, in the pane's padding, that bends out beside the lit row (outline-spine.ts) */
+.ol-spine { position: absolute; left: -8px; top: 0; overflow: visible; pointer-events: none; }
+.ol-spine path { fill: none; stroke-width: 1.5; stroke-linecap: round; }
+.ol-spine-base { stroke: var(--u-ctl-on); }
+.ol-spine-ink { stroke: var(--ink-ui); }
+.sb-row.ol .nm { transition: transform 260ms var(--u-ease); }
+.sb-row.ol[data-on] .nm { transform: translateX(4px); }
 .sb-row.ol { height: 32px; gap: 6px; font-size: 13px; }
 .sb-row.ol .ic { width: 16px; flex: none; }
 .sb-row.ol .chev { transition: transform 200ms var(--u-ease); }
@@ -492,7 +496,7 @@ button.b:active { transform: scale(.97); }
 @container (max-width: 640px) { .hm-perch { width: 50px; height: 52px; } .hm-head { grid-template-columns: 1fr; } .hm-clock { display: none; } .hm-in { padding: 48px 24px; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .olp, .lv-hl, .sb-list[data-ready] .sb-act, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo { transition: none !important; }
+  .olp, .lv-hl, .sb-row.ol .nm, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo { transition: none !important; }
   .hm-page { animation: none !important; }
   .files, .upd-card { transition: none !important; }
   /* fewer and gentler, not none: dialogs and tips still fade, they just don't move */
