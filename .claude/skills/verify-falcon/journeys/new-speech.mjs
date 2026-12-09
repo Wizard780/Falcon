@@ -45,38 +45,49 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(150);
 want(!(await page.$('input[aria-label="Speech name"]')), 'Esc cancels');
 
-// + opens New Document: Esc and Cancel make nothing, Enter takes Blank Doc, Speech Doc goes on to the normal prompt
+// + opens the New Document menu: Esc and a click off it make nothing, Enter takes Blank Doc, Speech Doc goes on to the normal prompt
 const docs = () => page.locator('.fs-docs .doc-row').count();
 const plus = '.tools [aria-label="New document"]';
+const menuUp = () => page.$('.tl-new[data-open]');
 const before = await docs();
 await page.click(plus);
-await page.waitForSelector('.cf h2:has-text("New Document")');
-await page.waitForTimeout(250);
+await page.waitForSelector('.tl-new[data-open] .crt-item button:has-text("Speech Doc")');
+await page.waitForTimeout(350);
 await f.shot('new-document');
-await page.keyboard.press(`${MOD}+n`); // the shortcut behind the dialog does nothing
+const box = await page.$eval('.tl-new .crt-body', (el) => { const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; });
+want(box.w === 212 && box.h === 94, `the + opens into a two-row panel: ${box.w}x${box.h}`);
+want(await page.evaluate(() => document.activeElement?.textContent === 'Blank Doc'), 'Blank Doc has focus as the menu opens');
+await page.keyboard.press('ArrowDown');
+want(await page.evaluate(() => document.activeElement?.textContent === 'Speech Doc'), 'ArrowDown moves to Speech Doc');
+await page.keyboard.press('ArrowUp');
+await page.keyboard.press(`${MOD}+n`); // the shortcut behind the menu does nothing
 await page.waitForTimeout(100);
-want((await docs()) === before, 'Mod-N behind the dialog makes nothing');
+want((await docs()) === before, 'Mod-N behind the menu makes nothing');
 await page.keyboard.press('Escape');
-await page.waitForTimeout(150);
-want(!(await page.$('.nd-kinds')) && (await docs()) === before, 'Esc cancels New Document');
+await page.waitForTimeout(300);
+want(!(await menuUp()) && (await docs()) === before, 'Esc puts the menu away');
 want(await page.evaluate(() => !!document.activeElement?.closest('.ProseMirror')), 'focus is back in the page after Esc');
+want(await page.$eval('.tl-new .crt-panel', (el) => el.inert), 'the shut menu is inert, so its rows are not tabbable');
 await page.click(plus);
-await page.click('.cf-btns button:has-text("Cancel")');
-await page.waitForTimeout(150);
-want(!(await page.$('.nd-kinds')) && (await docs()) === before, 'Cancel makes nothing');
+await page.waitForSelector('.tl-new[data-open]');
+await page.waitForTimeout(300);
+await page.mouse.click(700, 500); // a real press off the menu, on the page
+await page.waitForTimeout(300);
+want(!(await menuUp()) && (await docs()) === before, 'a click off the menu makes nothing');
 await page.click(plus);
-await page.waitForSelector('.nd-kinds');
+await page.waitForSelector('.tl-new[data-open]');
+await page.waitForTimeout(100);
 await page.keyboard.press('Enter');
 await page.waitForTimeout(200);
-want(!(await page.$('.nd-kinds')) && (await docs()) === before + 1 && !!(await page.$('.doc-nm[aria-label="Untitled"]')), 'Enter makes a blank doc');
+want(!(await menuUp()) && (await docs()) === before + 1 && !!(await page.$('.doc-nm[aria-label="Untitled"]')), 'Enter makes a blank doc');
 await page.keyboard.type('x'); // an untouched blank doc is reused, so give this one text
 await page.keyboard.press(`${MOD}+n`);
 await page.waitForTimeout(200);
-want(!(await page.$('.nd-kinds')) && (await docs()) === before + 2, 'Mod-N still makes a blank doc with no popup');
+want(!(await menuUp()) && (await docs()) === before + 2, 'Mod-N still makes a blank doc with no popup');
 await page.click(plus);
-await page.click('.cf .sa-mode:has-text("Speech Doc")');
+await page.click('.crt-item button:has-text("Speech Doc")');
 await page.waitForSelector('input[aria-label="Speech name"]');
-want(!(await page.$('.nd-kinds')), 'Speech Doc swaps to the speech prompt');
+want(!(await menuUp()), 'Speech Doc swaps to the speech prompt');
 await page.keyboard.type('1AR');
 await page.keyboard.press('Enter');
 await page.waitForTimeout(200);

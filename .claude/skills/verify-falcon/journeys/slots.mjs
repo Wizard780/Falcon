@@ -83,7 +83,7 @@ want(railAfter.replace('*', '') === railBefore && railAfter.includes('media*'), 
 
 // Esc on the question opens nothing
 await page.click('.tools [aria-label="New document"]');
-await page.click('.cf .sa-mode:has-text("Blank Doc")');
+await page.click('.crt-item button:has-text("Blank Doc")');
 await page.waitForSelector('.slot-ask');
 await page.keyboard.press('Escape');
 await settle();
@@ -91,7 +91,7 @@ want(!(await asking()) && (await docCount()) === 3 && (await names()) === 'media
 
 // a blank doc into slot 3: three thirds
 await page.click('.tools [aria-label="New document"]');
-await page.click('.cf .sa-mode:has-text("Blank Doc")');
+await page.click('.crt-item button:has-text("Blank Doc")');
 await page.waitForSelector('.slot-ask');
 await page.keyboard.press('3');
 await settle();
@@ -130,7 +130,7 @@ await f.shot('after-close');
 // a new speech doc is the speech doc (not the file you were on), on top of your slot, caret in it
 await page.locator('.split .pane').nth(0).locator('.ProseMirror').click();
 await page.click('.tools [aria-label="New document"]');
-await page.click('.cf .sa-mode:has-text("Speech Doc")');
+await page.click('.crt-item button:has-text("Speech Doc")');
 await page.waitForSelector('input[aria-label="Speech name"]');
 await page.keyboard.type('1AR');
 await page.keyboard.press('Enter');
