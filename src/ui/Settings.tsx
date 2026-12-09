@@ -178,6 +178,16 @@ export function Settings(props: Props) {
   const [rcpDraft, setRcpDraft] = useState<Draft | null>(null);
   const [importNote, setImportNote] = useState<{ text: string; bad?: boolean } | null>(null); // how the last Import went
   const fileInput = useRef<HTMLInputElement>(null);
+  // closing plays Settings out before it goes (none with reduced motion). wasOpen is still true on the render that closes it
+  const [leaving, setLeaving] = useState(false), wasOpen = useRef(props.open);
+  useLayoutEffect(() => {
+    const was = wasOpen.current; wasOpen.current = props.open;
+    if (props.open || !was) { setLeaving(false); return; }
+    if (document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches) { setLeaving(false); return; }
+    setLeaving(true);
+    const t = setTimeout(() => setLeaving(false), 200);
+    return () => clearTimeout(t);
+  }, [props.open]);
   useLayoutEffect(() => { if (props.open) { setQuery(props.startQuery ?? ''); if (props.startPage) setPageId(props.startPage); ref.current?.focus({ preventScroll: true }); } }, [props.open, props.startPage, props.startQuery]);
   // File search folders live in the desktop app's main process, not in prefs
   const [folders, setFolders] = useState<IndexFolder[] | null>(null);
@@ -225,7 +235,7 @@ export function Settings(props: Props) {
   const markedHits = useMemo(() => collectHits([], [], files, starred, pinned).filter((h) => h.starred || h.pinned), [files, starred, pinned]);
   const markedPaths = useMemo(() => [...new Set([...pinned, ...starred])], [pinned, starred]);
   const isHidden = useMemo(() => hiddenTest(hidden), [hidden]);
-  if (!props.open) return null;
+  if (!props.open && !leaving && !wasOpen.current) return null;
 
   const zoomTo = (z: number) => props.onZoom(Math.max(0.5, Math.min(3, +z.toFixed(2))));
   const toggle = (label: string, on: boolean, set: (v: boolean) => void) => (
@@ -739,7 +749,7 @@ export function Settings(props: Props) {
 
   let lastGroup: string | undefined;
   return (
-    <div className="st-back" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
+    <div className={`st-back${props.open ? '' : ' st-out'}`} inert={!props.open || undefined} onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
       <div ref={ref} className="st" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1}
         onKeyDown={(e) => {
           const t = e.target as HTMLElement;
@@ -773,18 +783,18 @@ export function Settings(props: Props) {
         </nav>
         <div className="st-main">
           <div className="st-head">
-            <div className="st-crumb"><span>Settings</span><span>/</span><b>{q ? 'Search' : page.title}</b></div>
+            <div className="st-crumb"><b>{q ? 'Search' : page.title}</b></div>
             <button className="st-restore" onClick={restore}><SvgIcon name="undo" />Restore defaults</button>
             <button className="sb-ico" aria-label="Close settings" title="Close (Esc)" onClick={props.onClose}><SvgIcon name="x" /></button>
           </div>
-          <div className="st-body" key={q ? 'search' : page.id}>
+          <div className="st-body" key={q ? 'search' : page.id} onScroll={(e) => e.currentTarget.toggleAttribute('data-sc', e.currentTarget.scrollTop > 2)}>
             {shown.length === 0 && <p className="st-none">No settings match “{query.trim()}”.</p>}
             {shown.map(([title, rows]) => (
               <section key={title}>
-                <h3>{title}</h3>
+                {rows[0]?.label !== title && <h3>{title}</h3>}
                 <div className="st-card">
                   {rows.map((r) => (
-                    <div key={r.key ?? r.id ?? (r.path ? r.hint : r.label)} className={`st-row${r.wide ? ' wide' : ''}${r.id ? ' st-tree' : ''}`}>
+                    <div key={r.key ?? r.id ?? (r.path ? r.hint : r.label)} className={`st-row${r.wide ? ' wide' : ''}${!r.wide && typeof r.hint === 'string' && r.hint.length > 140 ? ' stack' : ''}${r.id ? ' st-tree' : ''}`}>
                       {r.lead}
                       {r.label && <div className="st-txt"><span>{r.label}{r.help}</span>{r.hint && (r.path ? <small className="path"><span dir="ltr">{r.hint}</span></small> : <small data-bad={r.bad || undefined}>{r.hint}</small>)}</div>}
                       {r.preview}

@@ -116,27 +116,29 @@
 .st-txt small.path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 /* themes: a tile per theme, each a small picture of its chrome around a strip of its paper */
 .st .st-row.wide { flex-direction: column; align-items: stretch; gap: 14px; padding: 14px 0 16px; }
-.st-themes { display: flex; flex-wrap: wrap; gap: 14px 10px; }
-.st-th { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 78px; color: var(--u-mut); font-size: 12px; white-space: nowrap; cursor: pointer; transition: color 150ms ease-out; }
+.st-themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 16px 12px; }
+.st-th { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-left: 2px; color: var(--u-mut); font-size: 13px; white-space: nowrap; cursor: pointer; transition: color 150ms ease-out; }
 .st-th:hover, .st-th[aria-checked="true"] { color: var(--u-tx); }
-.st-thp { position: relative; display: grid; place-items: center; width: 78px; height: 52px; border-radius: 10px; overflow: hidden; background: var(--u-ctl);
+.st-thp { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--u-ctl);
   transition: transform 150ms var(--u-ease), box-shadow 150ms ease-out; }
 @media (hover: hover) and (pointer: fine) { .st-th:hover .st-thp { transform: translateY(-1px); } }
-.st-th[aria-checked="true"] .st-thp { box-shadow: 0 0 0 2px var(--u-panel), 0 0 0 4px var(--u-tx); }
+.st-th[aria-checked="true"] .st-thp { box-shadow: 0 0 0 2px var(--u-well), 0 0 0 4px var(--u-tx); }
 /* a hairline over the picture, so a light theme's tile still has an edge on light chrome */
 .st-thp::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 10%, transparent); pointer-events: none; }
-.st-thp.st-aa { color: var(--u-tx); font-size: 22px; font-weight: 500; line-height: 1; }
+.st-thp.st-aa { color: var(--u-tx); font-size: 26px; font-weight: 500; line-height: 1; }
 .st-th.add .st-thp { color: var(--u-mut); }
 .st-th.add .st-thp::after { display: none; }
 .st-th.add:hover .st-thp { color: var(--u-tx); background: var(--u-ctl-on); }
 .st-look { position: absolute; inset: 0; }
-.st-look > i { position: absolute; left: 8px; width: 12px; height: 2px; border-radius: 1px; opacity: .5; }
-.st-look > i:first-child { top: 12px; }
-.st-look > i:nth-child(2) { top: 18px; width: 9px; }
-.st-look > b { position: absolute; left: 26px; right: 0; top: 10px; bottom: 0; border-top-left-radius: 4px; padding: 9px 0 0 8px; }
-.st-look > b > i { display: block; width: 30px; height: 2px; margin-bottom: 5px; border-radius: 1px; opacity: .7; }
-.st-look > b > i:nth-child(2) { width: 38px; }
-.st-look > b > i:nth-child(3) { width: 20px; }
+/* Falcon in small: the rail's lines on the left, a sheet of paper with a tag and two card lines */
+.st-look > i { position: absolute; left: 9%; width: 12%; height: 3px; border-radius: 2px; opacity: .5; }
+.st-look > i:first-child { top: 24%; }
+.st-look > i:nth-child(2) { top: 34%; width: 9%; }
+.st-look > b { position: absolute; left: 30%; right: 8%; top: 16%; bottom: 0; border-radius: 6px 6px 0 0; padding: 14% 0 0 11%; }
+.st-look > b > i { display: block; height: 3px; margin-bottom: 7px; border-radius: 2px; opacity: .7; }
+.st-look > b > i:first-child { width: 46%; height: 4px; opacity: .9; }
+.st-look > b > i:nth-child(2) { width: 78%; }
+.st-look > b > i:nth-child(3) { width: 62%; }
 /* System: Dark and Light, split corner to corner */
 .st-thp.sys .st-look + .st-look { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .st-text { width: 176px; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--u-ctl); color: var(--u-tx); font: 14px var(--ui-font); outline: none; }

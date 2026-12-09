@@ -587,18 +587,23 @@ button.b:active { transform: scale(.97); }
 /* settings: a section list on the left, cards of rows on the right (the prototype's layout) */
 .st-back { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; }
 @keyframes st-fade { from { opacity: 0; } }
-@keyframes st-in { from { opacity: 0; transform: scale(.98) translateY(4px); } }
-@media (prefers-reduced-motion: reduce) { @keyframes st-in { from { opacity: 0; } } } /* after the one above, so it wins */
-.st { width: min(1040px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px)); display: grid; grid-template-columns: 232px 1fr; border-radius: 16px; overflow: hidden; background: var(--u-panel); color: var(--u-tx);
-  box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); outline: none; animation: st-in 200ms var(--u-ease); user-select: none; }
+@keyframes st-in { from { opacity: 0; transform: scale(.94); filter: blur(4px); } }
+@keyframes st-out { to { opacity: 0; transform: scale(.96); filter: blur(4px); } }
+@keyframes st-swap { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { @keyframes st-in { from { opacity: 0; } } @keyframes st-out { to { opacity: 0; } } @keyframes st-swap { from { opacity: 0; } } } /* after the one above, so it wins */
+.st { width: min(1040px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px)); display: grid; grid-template-columns: 224px 1fr; border-radius: 20px; overflow: hidden; background: var(--u-panel); color: var(--u-tx);
+  box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); outline: none; animation: st-in 340ms cubic-bezier(.32, .72, 0, 1); user-select: none; }
+/* closing: Settings stays up for its way out, and takes no clicks */
+.st-back.st-out { pointer-events: none; animation: st-fade 200ms ease-in reverse forwards; }
+.st-out .st { animation: st-out 200ms ease-in forwards; }
 .st svg { width: 16px; height: 16px; }
-.st-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; background: var(--u-card); border-right: 1px solid var(--u-line); min-height: 0; overflow: auto; }
+.st-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; background: var(--u-card); min-height: 0; overflow: auto; }
 .st-nav .grow { flex: 1; }
 .st-search { display: flex; align-items: center; gap: 10px; height: 38px; margin-bottom: 8px; padding: 0 8px 0 12px; border-radius: 10px; background: var(--u-line); color: var(--u-mut); cursor: text; }
 .st-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 14px var(--ui-font); }
 .st-search input::placeholder { color: var(--u-mut); }
 .st-search kbd { min-width: 20px; padding: 0 5px; border-radius: 5px; background: var(--u-ctl2); font: 11px/20px var(--mono); text-align: center; }
-.st-navhead { padding: 16px 12px 6px; font: 12px/16px var(--mono); color: var(--u-mut); }
+.st-navhead { padding: 18px 12px 6px; font: 12px/16px var(--mono); color: var(--u-mut); }
 .st-navb { width: 100%; height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 8px; color: var(--u-tx2); font-size: 14px; text-align: left; cursor: pointer; transition: background 150ms ease-out, color 150ms ease-out; }
 .st-navb svg { color: var(--u-mut); }
 .st-navb:hover { background: var(--u-hover); color: var(--u-tx); }
@@ -606,19 +611,29 @@ button.b:active { transform: scale(.97); }
 .st-navb[data-on] svg { color: var(--u-tx); }
 .st-ver { padding: 12px; font: 12px var(--mono); color: var(--u-mut); }
 .st-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.st-head { display: flex; align-items: center; gap: 8px; padding: 20px 20px 8px 32px; }
-.st-crumb { flex: 1; display: flex; gap: 8px; font-size: 15px; color: var(--u-mut); }
-.st-crumb b { font-weight: 500; color: var(--u-tx); }
-.st-restore { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; color: var(--u-tx2); font-size: 14px; cursor: pointer; }
+.st-head { display: flex; align-items: center; gap: 8px; padding: 30px 24px 14px 40px; }
+.st-head .sb-ico { border-radius: 50%; background: var(--u-ctl); }
+.st-head .sb-ico:hover { background: var(--u-ctl2); color: var(--u-tx); }
+.st-head .sb-ico svg { width: 14px; height: 14px; }
+.st-crumb { flex: 1; display: flex; }
+.st-crumb b { font-size: 22px; font-weight: 600; line-height: 28px; color: var(--u-tx); }
+.st-restore { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--u-mut); font-size: 13px; cursor: pointer; }
 .st-restore:hover { background: var(--u-hover); color: var(--u-tx); }
-.st-body { flex: 1; overflow: auto; padding: 8px 32px 32px; }
-.st section + section { margin-top: 28px; }
-.st h3 { margin: 16px 0 12px; font-size: 17px; font-weight: 600; color: var(--u-tx); }
-.st-card { padding: 4px 20px; border-radius: 12px; background: var(--u-well); }
-.st-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 66px; padding: 10px 0; }
+/* the page under the title: a quick fade in on each page, and a soft top edge once it's scrolled */
+.st-body { flex: 1; overflow: auto; padding: 6px 40px 48px; animation: st-swap 180ms ease-out; }
+.st-body[data-sc] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px); mask-image: linear-gradient(to bottom, transparent 0, #000 28px); }
+.st section + section { margin-top: 26px; }
+/* a section's name: a small mono label over its card, like the rail's group names */
+.st h3 { margin: 0 0 8px; padding-left: 18px; font: 400 12px/16px var(--mono); color: var(--u-mut); }
+.st-card { padding: 2px 18px; border-radius: 14px; background: var(--u-well); }
+.st-row { display: flex; align-items: center; justify-content: space-between; gap: 32px; min-height: 60px; padding: 10px 0; }
+/* a long description goes over its control instead of squeezing beside it */
+.st .st-row.stack { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 0 16px; }
+.st-row.stack > :last-child { align-self: flex-start; }
+.st-row.stack small { max-width: 64ch; }
 .st-row + .st-row { border-top: 1px solid var(--u-line); }
-.st-txt { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 14.5px; font-weight: 500; }
-.st-txt small, .st-relay small { font-size: 13px; font-weight: 400; color: var(--u-mut); }
+.st-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 14px; font-weight: 500; }
+.st-txt small, .st-relay small { font-size: 12.5px; line-height: 1.45; font-weight: 400; color: var(--u-mut); }
 .st-relay { display: flex; flex-direction: column; gap: 5px; } /* the Relay box, and its note when no relay answers there */
 .st-none { color: var(--u-mut); font-size: 14px; }
 .st-step { display: inline-flex; align-items: center; height: 36px; border-radius: 8px; background: var(--u-ctl); }

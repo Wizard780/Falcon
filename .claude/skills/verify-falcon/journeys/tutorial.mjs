@@ -113,7 +113,7 @@ for (const h of ['hat: Build a speech', 'hat: Find your evidence', 'hat: Work wi
 // a click outside the ring is held back: Settings doesn't open behind the welcome card
 await page.mouse.click(20, 880);
 await page.keyboard.press(`${MOD}+s`).catch(() => {});
-want(!(await page.evaluate(() => !!document.querySelector('.st-back'))) && await title(page) === 'Welcome to Falcon', 'a click on the dim and a stray Mod-S do nothing');
+want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))) && await title(page) === 'Welcome to Falcon', 'a click on the dim and a stray Mod-S do nothing');
 
 let n = 0;
 for (;;) {
@@ -132,7 +132,7 @@ for (;;) {
     const page_ = await page.evaluate(() => document.querySelector('.st .st-crumb b')?.textContent);
     want(page_ === (t === 'Templates' ? 'Templates' : 'File search'), `${t}: Settings is open at ${page_}`);
   }
-  if (t === 'Settings') want(!(await page.evaluate(() => !!document.querySelector('.st-back'))), 'Settings: the folders and templates steps closed Settings behind them');
+  if (t === 'Settings') want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))), 'Settings: the folders and templates steps closed Settings behind them');
   if (t === 'Read mode') {
     const b = await page.locator('.tools [aria-label="Read mode"]').boundingBox();
     await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
@@ -223,7 +223,7 @@ const replayCheck = async (how) => {
 await page.click('.fstrip [aria-label="Settings"]');
 await page.waitForSelector('.st-back');
 await page.click('.st-row:has-text("Replay tutorial") button');
-want(await waitTitle(page, 'Welcome to Falcon') && !(await page.evaluate(() => !!document.querySelector('.st-back'))), 'Replay in Settings closes Settings and starts on step one');
+want(await waitTitle(page, 'Welcome to Falcon') && !(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))), 'Replay in Settings closes Settings and starts on step one');
 for (let k = 0; k < 3; k++) await page.click('.tour-next');
 want(await title(page) === 'Make a tag', 'Next walks to the tag step');
 await page.keyboard.press('F7');
