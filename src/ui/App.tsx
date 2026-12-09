@@ -1207,7 +1207,10 @@ export function App() {
       const fits = addDoc(r.doc, r.meta);
       // a file with its tags and cites only in bold (a Google Docs download): offer to style it
       if (fits && source !== 'restore' && wantsVerbatim(r.doc)) {
-        flash(`Opened ${r.meta.name}. It has no Verbatim styles`, { label: 'Auto-Format', run: () => { const v = viewRef.current; if (v) autoFormatVerbatim(v.state, v.dispatch); } });
+        // the button styles this file, even if another one is in front by the time it's clicked
+        const id = activeRef.current;
+        const format = () => { const v = viewRef.current; if (v && activeRef.current === id) autoFormatVerbatim(v.state, v.dispatch); };
+        flash(`Opened ${r.meta.name}. It has no Verbatim styles`, { label: 'Auto-Format', run: () => { if (activeRef.current === id) format(); else { switchTo(id); setTimeout(format); } } });
       } else flash(fits ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
     };
     // a restore or a template's set of files stacks up without a question each

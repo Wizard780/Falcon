@@ -40,7 +40,7 @@ function charMarks(it: Item, x: number, page: PageData): Mark[] {
   if (/bold|black|heavy|semibold|demi/i.test(it.font)) marks.push(M.bold.create());
   if (/italic|oblique/i.test(it.font)) marks.push(M.italic.create());
   const pt = Math.round(it.size * 2) / 2;
-  if (pt !== 11) marks.push(M.size.create({ pt }));
+  if (pt !== 11 && pt >= 1 && pt <= 1638) marks.push(M.size.create({ pt })); // sizes Word can save
   const link = page.links.find((l) => inside(l, x, mid));
   if (link) marks.push(M.link.create({ href: link.href }));
   if (page.boxes.some((b) => inside(b, x, mid) && b.y1 - b.y0 < it.size * 2.2)) marks.push(M.emphasis.create());
@@ -169,12 +169,10 @@ function loadPdfJs(): Promise<PdfJs> {
 
 /** A page's text, boxes, lines and links, in the page's own coordinates (points, y up). */
 async function readPage(pdfjs: PdfJs, page: Awaited<ReturnType<Awaited<ReturnType<PdfJs['getDocument']>['promise']>['getPage']>>): Promise<PageData> {
-  const [content, ops, annots, tree] = await Promise.all([
-    page.getTextContent({ includeMarkedContent: true }),
-    page.getOperatorList(),
-    page.getAnnotations(),
-    page.getStructTree().catch(() => null),
-  ]);
+  const content = await page.getTextContent({ includeMarkedContent: true });
+  // a page with no text (a scan, a picture): its drawing would only decode pictures for nothing
+  if (!content.items.some((i) => 'str' in i && i.str.trim())) return { items: [], fills: [], lines: [], boxes: [], links: [] };
+  const [ops, annots, tree] = await Promise.all([page.getOperatorList(), page.getAnnotations(), page.getStructTree().catch(() => null)]);
   // marked content id → the tagged paragraph it's in, and that paragraph's role. Words inside a paragraph can have
   // their own tags (a link, or each formatted stretch: Chrome tags every one), which belong to the paragraph
   const owner = new Map<string, { el: object; role: string }>();
