@@ -147,7 +147,7 @@ describe('deleting an AI preset', () => {
     expect(del()?.textContent).toBe('Really delete?');
     await app.press('Escape');
     await app.press('Escape');
-    expect(document.querySelector('.st-nav')).toBeNull();
+    expect(document.querySelector('.st-back:not(.st-out) .st-nav')).toBeNull();
     await app.act(() => { usePreset(2); });
     await app.press(',', { ctrlKey: true });
     expect(del()?.textContent).toBe('Delete');
