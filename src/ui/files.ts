@@ -28,6 +28,13 @@ export function fileError(e: unknown, writing = false): Error {
   return new Error(m);
 }
 
+/** A .docx dropped on the page, read from its bytes (the web build: no path, so Save asks where). */
+export async function openBytes(name: string, data: Uint8Array): Promise<{ doc: PMNode; meta: DocMeta }> {
+  const doc = await (await import('../docx/import')).docxToDoc(data);
+  trimSoon();
+  return { doc, meta: { name: name.replace(/\.docx$/i, '') } };
+}
+
 /** Reopen a recent file by path (desktop only; the main process only allows files picked before). */
 export async function openPath(path: string): Promise<{ doc: PMNode; meta: DocMeta }> {
   if (!bridge.openPath) throw new Error('Use Open to pick this file');

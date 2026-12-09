@@ -322,6 +322,19 @@ ipcMain.handle('falcon:open-file', async (e) => {
   await rememberPath(p);
   return { name: path.basename(p), path: p, data: await readBytes(p) };
 });
+// .docx files dropped on a window become recents, like a pick in Open. The paths are only ever ones preload.cjs read
+// off File objects the user handed over (webUtils.getPathForFile): that is the whole guard, so never pass page strings here.
+// One answer per file, null for one with no path on disk (the page opens that one from its bytes).
+ipcMain.handle('falcon:open-dropped', async (_e, paths) => {
+  if (!Array.isArray(paths)) return [];
+  const out = [];
+  for (const p of paths) {
+    const abs = typeof p === 'string' && p && p.toLowerCase().endsWith('.docx') ? path.resolve(p) : null;
+    if (abs) await rememberPath(abs);
+    out.push(abs);
+  }
+  return out;
+});
 ipcMain.handle('falcon:open-path', async (_e, p) => {
   if (typeof p !== 'string') throw new Error('bad open request');
   const abs = path.resolve(p);
