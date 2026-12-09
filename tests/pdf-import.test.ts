@@ -1,9 +1,12 @@
 // @vitest-environment node
 // pdf.js runs here without a worker; in the app it runs in one
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import type { Node as PMNode } from 'prosemirror-model';
 import { isPdf, pdfToDoc } from '../src/pdf/import';
+
+// CI's Node 22 lacks Promise.try and friends, which Electron's Chromium has; pdf.js's legacy build polyfills them for Node
+vi.mock('pdfjs-dist', () => import('pdfjs-dist/legacy/build/pdf.mjs'));
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(new URL(`./fixtures/pdf/${name}`, import.meta.url)));
 const styles = (d: PMNode) => { const out: string[] = []; d.forEach((n) => out.push(n.attrs.style)); return out; };
