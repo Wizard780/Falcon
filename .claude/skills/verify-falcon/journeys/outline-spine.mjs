@@ -53,6 +53,15 @@ await page.waitForTimeout(400);
 s = await ink();
 want(s.bumps === 1, `leaving the list lets the lean go (${s.bumps} bend)`);
 
+// the row right above the lit one leans too (the bends meet, they don't merge)
+const nb = await page.locator('.sb-row.ol:has-text("Warming Block")').boundingBox();
+await page.mouse.move(nb.x + nb.width / 2, nb.y + nb.height / 2);
+await page.waitForTimeout(400);
+s = await ink();
+want(s.bumps === 2, `hovering the lit row's neighbour leans the line there too (${s.bumps} bends)`);
+await page.mouse.move(nb.x + nb.width + 400, nb.y);
+await page.waitForTimeout(300);
+
 // less motion: the bend is at the new row on the next frame, no glide
 await page.emulateMedia({ reducedMotion: 'reduce' });
 await page.click('.sb-row.ol:has-text("Seed Pocket")');

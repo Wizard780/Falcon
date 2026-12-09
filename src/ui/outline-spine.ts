@@ -6,7 +6,7 @@ import { reducedMotion } from './motion';
  * leans the line a little. Drawn as two SVG paths, redrawn only while something is moving.
  */
 
-const AMP = 6, HALF = 17, HOVER = 2.5, X = 0.75;
+const AMP = 6, HALF = 16, HOVER = 2.5, X = 0.75; // HALF: a bend spans one 32px row, so neighbours' bends meet and never overlap
 
 const easeIn = (t: number) => t * t;
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
@@ -102,7 +102,7 @@ export function spine(svg: SVGSVGElement): Spine {
         rebendAt = now + 60 + d - 70;
       }
       lit = y;
-      if (hovered === y) this.hover(y);
+      if (hovered !== null) this.hover(hovered); // the hovered row may have just stopped (or started) being the lit one
       kick();
     },
     hover(y) {

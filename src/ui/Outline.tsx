@@ -242,7 +242,17 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   const listRef = useRef<HTMLDivElement>(null);
   // the spine down the list's left edge; made when the list mounts (it isn't there while the outline is empty)
   const spineRef = useRef<Spine | null>(null);
-  const spineEl = useCallback((el: SVGSVGElement | null) => { spineRef.current?.destroy(); spineRef.current = el ? spine(el) : null; }, []);
+  // placing it again when the list's size changes: a folded stacked file has no height until it unfolds
+  const placeRef = useRef<() => void>(() => {});
+  const spineEl = useCallback((el: SVGSVGElement | null) => {
+    spineRef.current?.destroy();
+    spineRef.current = el ? spine(el) : null;
+    if (!el?.parentElement || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => placeRef.current());
+    ro.observe(el.parentElement);
+    const sp = spineRef.current!, destroy = sp.destroy;
+    sp.destroy = () => { ro.disconnect(); destroy(); };
+  }, []);
   const menuRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   // folds follow the heading's key (its text under its parents), so typing above it doesn't move them
@@ -367,11 +377,16 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     if (!list || !sp) return;
     const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`), was = list.querySelector('.sb-row.ol[data-on]');
     if (was !== row) { was?.removeAttribute('data-on'); row?.setAttribute('data-on', ''); } // not rendered: see `list`
-    sp.height(list.offsetHeight);
-    if (litRow < 0) { sp.lit(null, ready); return; }
+    // hidden (a folded stacked file) measures 0: keep the last placement until it shows again
+    placeRef.current = () => {
+      if (!list.offsetHeight) return;
+      sp.height(list.offsetHeight);
+      sp.lit(litRow < 0 ? null : row?.isConnected ? row.offsetTop + row.offsetHeight / 2 : litRow * ROW_H + ROW_H / 2, ready);
+    };
+    placeRef.current();
+    if (litRow < 0) return;
     const rowTop = row ? row.offsetTop : litRow * ROW_H;
     const rowH = row ? row.offsetHeight : ROW_H;
-    sp.lit(rowTop + rowH / 2, ready);
     if (!visible || !follow || dragRef.current?.on) return;
     const s = scrollerOf(list);
     if (!s) return;
@@ -625,7 +640,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   if (!rows.length) return <div className="ol-none">{hits ? 'Nothing in this file matches.' : 'Pockets, hats, blocks and tags show up here.'}</div>;
   return (
     <div ref={listRef} className="sb-list" data-ready={ready || undefined}
-      onPointerOver={(e) => { const r = (e.target as Element).closest<HTMLElement>('.sb-row.ol'); spineRef.current?.hover(r ? r.offsetTop + r.offsetHeight / 2 : null); }}
+      onPointerOver={(e) => { const r = e.currentTarget.hasAttribute('data-dragging') ? null : (e.target as Element).closest<HTMLElement>('.sb-row.ol'); spineRef.current?.hover(r ? r.offsetTop + r.offsetHeight / 2 : null); }}
       onPointerLeave={() => spineRef.current?.hover(null)}>
       <svg ref={spineEl} className="ol-spine" width="12" aria-hidden="true" />
       {drop && <span className="ol-drop" style={{ transform: `translateY(${drop.top - 1}px)` }} />}
