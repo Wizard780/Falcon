@@ -313,7 +313,9 @@ export function App() {
   useLayoutEffect(() => {
     if (!decodeNext.current) return;
     decodeNext.current = false;
-    if (mainScroll.current) decodeIn(mainScroll.current);
+    // the file's own page: with Slots or joined files it's a pane's, and the main one is hidden (0 wide)
+    const sc = [scrollRef.current, mainScroll.current].find((el) => el?.isConnected && el.getBoundingClientRect().width > 0);
+    if (sc) decodeIn(sc);
   });
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
