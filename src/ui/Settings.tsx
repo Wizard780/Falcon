@@ -485,38 +485,6 @@ export function Settings(props: Props) {
             </span>) },
         ]],
     ] },
-    { id: 'search', title: 'File search', icon: 'search', sections: [
-      ['Folders', !bridge.indexFolders
-        ? [{ label: 'Search folders', hint: `File search reaches into your folders in the desktop app. Here, ${keyLabel('search')} searches open and recent files.`, control: null }]
-        : [
-          ...(folders ?? []).flatMap((f): Row[] => {
-            const name = f.path.split(/[\\/]/).filter(Boolean).pop() ?? f.path;
-            const isOpen = openFolders.includes(f.path);
-            const canOpen = !!bridge.indexedFiles && !f.missing && !!f.count;
-            return [{ label: name, hint: f.path, path: true, lead: canOpen && (
-              <button className="sb-ico st-chev" aria-expanded={isOpen} aria-label={`${isOpen ? 'Close' : 'Open'} ${name}`} title={isOpen ? 'Close' : 'Show its files, to star or hide them'}
-                onClick={() => setOpenFolders((o) => (isOpen ? o.filter((x) => x !== f.path) : [...o, f.path]))}><SvgIcon name="chev" /></button>), control: (
-              <span className="st-fold">
-                <output>{f.missing ? 'Not found' : f.count === null ? 'Indexing…' : `${f.count.toLocaleString('en-US')} ${f.count === 1 ? 'file' : 'files'}`}</output>
-                <button className="sb-ico" aria-label={`Remove ${f.path}`} title="Remove from file search"
-                  onClick={() => void bridge.removeIndexFolder!(f.path).then(setFolders)}><SvgIcon name="x" /></button>
-              </span>) },
-            ...(canOpen && isOpen ? [{ id: `tree:${f.path}`, label: '', wide: true, control: (
-              <StarTree root={f.path} files={files} starred={markedPaths} star={markBtns} hide={hideBtn} isHidden={isHidden} />) }] : [])];
-          }),
-          { label: folders?.length ? 'Add another folder' : 'No folders yet', hint: `Files in these folders, and the folders inside them, show up in ${keyLabel('search')}, and their cards in Search cards (${keyLabel('searchCards')}). Only .docx files are listed.`, control: (
-            <button className="st-btn" onClick={() => void bridge.addIndexFolder!().then(setFolders)}><SvgIcon name="plus" />Add folder…</button>) },
-        ]],
-      ...(bridge.indexedFiles ? [['Starred and pinned files', [starFind, ...(starRows.length ? starRows : [starNone])]], ['Hidden from search', hiddenRows]] as [string, Row[]][] : []),
-    ] },
-    { id: 'templates', title: 'Templates', icon: 'open', sections: [['Templates', templateRows]] },
-    { id: 'quickcards', title: 'Quick cards', icon: 'list', sections: [['Quick cards', [
-      { label: 'Opens with', search: 'quick cards prefix trigger shortcut ghost', hint: `Type it at the start of a word and the best quick card finishes itself in gray. Tab takes it. Default ${P.qcPrefix.default}`, control: <PrefixField /> },
-      tog(P.qcSpace, 'Expand on space', 'A whole shortcut then space drops its card in, ghost or not.'),
-      { label: 'Manage quick cards', search: 'quick cards import export cardmirror rename delete edit',
-        hint: `${loadCards().length === 1 ? '1 quick card' : `${loadCards().length} quick cards`}. Add one from the Card menu (${keyLabel('addQuickCard')}). Import reads Falcon's export and CardMirror's.`,
-        control: <button className="st-btn" onClick={props.onManageQuickCards}>Manage quick cards…</button> },
-    ]]] },
     { id: 'appearance', title: 'Appearance', icon: 'contrast', sections: [
       ['Theme', [
         { label: 'Theme', hint: 'The colors of Falcon and the page. + makes your own, starting from the one you have on.', wide: true, control: (
@@ -645,26 +613,42 @@ export function Settings(props: Props) {
       ]],
     ] },
     { id: 'keys', title: 'Keybindings', icon: 'keyboard', sections: [...new Set(BINDINGS.map((b) => b.group))].map((g) => [g, keyRows(g)]) },
-    { id: 'speech', title: 'Speech and timers', icon: 'timer', group: 'Debate', sections: [
-      ['Format', [
-        { label: 'Round', hint: 'The speeches the timer window steps through. Choosing one sets Prep time to its usual length: Policy 8, LD 4, PF 3.', control:
-          seg('Round', (['policy', 'ld', 'pf'] as const).map((f) => [FORMAT_NAME[f], round === f, () => { setPref(P.round, f); setPref(P.prepMin, f === 'policy' && props.speechMin === 9 ? 10 : FORMAT_PREP[f]); }])) },
-        { label: 'Event', hint: 'Policy. High school: 8 minute speeches, 8 of prep. College: 9 and 10.', control:
-          seg('Event', [['High school', props.speechMin === 8 && prep === 8, profile(8, 8)], ['College', props.speechMin === 9 && prep === 10, profile(9, 10)]]) },
-        { label: 'Speech length', hint: 'Policy: how long constructives run. Rebuttals are 3 minutes shorter, and cross-ex is 3 minutes. LD and PF use their usual times.', control:
-          select('Speech length', props.speechMin, Array.from({ length: 30 }, (_, i) => [i + 1, `${i + 1}:00`]), (m) => props.onSpeechMin(Number(m))) },
-        tog(P.showSend, 'Send button', `A Send button beside Read in the top bar. ${keyLabel('sendToSpeech')} sends either way.`),
-        tog(P.showPrep, 'Prep timer', 'Our prep clock in the top bar, beside the speech timer. Click to start or pause, right-click to reset. Both sides\' prep is always in the timer window.'),
-        { label: 'Prep time', hint: 'Each side\'s prep for the round.', control:
-          select('Prep time', prep, Array.from({ length: 15 }, (_, i) => [i + 1, `${i + 1}:00`]), (m) => setPref(P.prepMin, Number(m))) },
-      ]],
-      ['Reading speed', [
-        wpm(P.wpm1, 'Reader 1: cards', 'How fast Reader 1 reads highlighted card text. The first read time in the status bar.'),
-        wpm(P.wpm1Tags, 'Reader 1: tags and analytics', 'How fast Reader 1 reads tags, analytics and cites, usually faster than cards.', true),
-        wpm(P.wpm2, 'Reader 2: cards', 'How fast Reader 2 reads highlighted card text. The second read time.'),
-        wpm(P.wpm2Tags, 'Reader 2: tags and analytics', 'How fast Reader 2 reads tags, analytics and cites.', true),
-      ]],
+    // experiments that may change or go away; each one can be turned off here
+    { id: 'labs', title: 'Labs', icon: 'flask', sections: [['Experiments', [
+      tog(P.decodeOpen, 'Decode on open', 'A file you open decodes in from a wall of characters. Any key or click finishes it.'),
+    ]]] },
+    { id: 'search', title: 'File search', icon: 'search', group: 'Debate', sections: [
+      ['Folders', !bridge.indexFolders
+        ? [{ label: 'Search folders', hint: `File search reaches into your folders in the desktop app. Here, ${keyLabel('search')} searches open and recent files.`, control: null }]
+        : [
+          ...(folders ?? []).flatMap((f): Row[] => {
+            const name = f.path.split(/[\\/]/).filter(Boolean).pop() ?? f.path;
+            const isOpen = openFolders.includes(f.path);
+            const canOpen = !!bridge.indexedFiles && !f.missing && !!f.count;
+            return [{ label: name, hint: f.path, path: true, lead: canOpen && (
+              <button className="sb-ico st-chev" aria-expanded={isOpen} aria-label={`${isOpen ? 'Close' : 'Open'} ${name}`} title={isOpen ? 'Close' : 'Show its files, to star or hide them'}
+                onClick={() => setOpenFolders((o) => (isOpen ? o.filter((x) => x !== f.path) : [...o, f.path]))}><SvgIcon name="chev" /></button>), control: (
+              <span className="st-fold">
+                <output>{f.missing ? 'Not found' : f.count === null ? 'Indexing…' : `${f.count.toLocaleString('en-US')} ${f.count === 1 ? 'file' : 'files'}`}</output>
+                <button className="sb-ico" aria-label={`Remove ${f.path}`} title="Remove from file search"
+                  onClick={() => void bridge.removeIndexFolder!(f.path).then(setFolders)}><SvgIcon name="x" /></button>
+              </span>) },
+            ...(canOpen && isOpen ? [{ id: `tree:${f.path}`, label: '', wide: true, control: (
+              <StarTree root={f.path} files={files} starred={markedPaths} star={markBtns} hide={hideBtn} isHidden={isHidden} />) }] : [])];
+          }),
+          { label: folders?.length ? 'Add another folder' : 'No folders yet', hint: `Files in these folders, and the folders inside them, show up in ${keyLabel('search')}, and their cards in Search cards (${keyLabel('searchCards')}). Only .docx files are listed.`, control: (
+            <button className="st-btn" onClick={() => void bridge.addIndexFolder!().then(setFolders)}><SvgIcon name="plus" />Add folder…</button>) },
+        ]],
+      ...(bridge.indexedFiles ? [['Starred and pinned files', [starFind, ...(starRows.length ? starRows : [starNone])]], ['Hidden from search', hiddenRows]] as [string, Row[]][] : []),
     ] },
+    { id: 'templates', title: 'Templates', icon: 'open', group: 'Debate', sections: [['Templates', templateRows]] },
+    { id: 'quickcards', title: 'Quick cards', icon: 'list', group: 'Debate', sections: [['Quick cards', [
+      { label: 'Opens with', search: 'quick cards prefix trigger shortcut ghost', hint: `Type it at the start of a word and the best quick card finishes itself in gray. Tab takes it. Default ${P.qcPrefix.default}`, control: <PrefixField /> },
+      tog(P.qcSpace, 'Expand on space', 'A whole shortcut then space drops its card in, ghost or not.'),
+      { label: 'Manage quick cards', search: 'quick cards import export cardmirror rename delete edit',
+        hint: `${loadCards().length === 1 ? '1 quick card' : `${loadCards().length} quick cards`}. Add one from the Card menu (${keyLabel('addQuickCard')}). Import reads Falcon's export and CardMirror's.`,
+        control: <button className="st-btn" onClick={props.onManageQuickCards}>Manage quick cards…</button> },
+    ]]] },
     { id: 'sharing', title: 'Sharing', icon: 'send', group: 'Debate', sections: [
       ['Card sharing', [
         { label: 'Relay', wide: true, help: <button className="st-help" aria-label="How to set up a relay" title="How to set up a relay, step by step" onClick={() => setGuide(true)}>?</button>, search: 'card sharing relay send card pairing code collaboration server url',
@@ -692,6 +676,26 @@ export function Settings(props: Props) {
         { label: 'Invites to you', search: 'live editing invite join session co-edit',
           hint: 'Invites from recipients to their sessions. They also show as a message when they come in.',
           control: <LiveInvitesControl /> },
+      ]],
+    ] },
+    { id: 'speech', title: 'Speech and timers', icon: 'timer', group: 'Debate', sections: [
+      ['Format', [
+        { label: 'Round', hint: 'The speeches the timer window steps through. Choosing one sets Prep time to its usual length: Policy 8, LD 4, PF 3.', control:
+          seg('Round', (['policy', 'ld', 'pf'] as const).map((f) => [FORMAT_NAME[f], round === f, () => { setPref(P.round, f); setPref(P.prepMin, f === 'policy' && props.speechMin === 9 ? 10 : FORMAT_PREP[f]); }])) },
+        { label: 'Event', hint: 'Policy. High school: 8 minute speeches, 8 of prep. College: 9 and 10.', control:
+          seg('Event', [['High school', props.speechMin === 8 && prep === 8, profile(8, 8)], ['College', props.speechMin === 9 && prep === 10, profile(9, 10)]]) },
+        { label: 'Speech length', hint: 'Policy: how long constructives run. Rebuttals are 3 minutes shorter, and cross-ex is 3 minutes. LD and PF use their usual times.', control:
+          select('Speech length', props.speechMin, Array.from({ length: 30 }, (_, i) => [i + 1, `${i + 1}:00`]), (m) => props.onSpeechMin(Number(m))) },
+        tog(P.showSend, 'Send button', `A Send button beside Read in the top bar. ${keyLabel('sendToSpeech')} sends either way.`),
+        tog(P.showPrep, 'Prep timer', 'Our prep clock in the top bar, beside the speech timer. Click to start or pause, right-click to reset. Both sides\' prep is always in the timer window.'),
+        { label: 'Prep time', hint: 'Each side\'s prep for the round.', control:
+          select('Prep time', prep, Array.from({ length: 15 }, (_, i) => [i + 1, `${i + 1}:00`]), (m) => setPref(P.prepMin, Number(m))) },
+      ]],
+      ['Reading speed', [
+        wpm(P.wpm1, 'Reader 1: cards', 'How fast Reader 1 reads highlighted card text. The first read time in the status bar.'),
+        wpm(P.wpm1Tags, 'Reader 1: tags and analytics', 'How fast Reader 1 reads tags, analytics and cites, usually faster than cards.', true),
+        wpm(P.wpm2, 'Reader 2: cards', 'How fast Reader 2 reads highlighted card text. The second read time.'),
+        wpm(P.wpm2Tags, 'Reader 2: tags and analytics', 'How fast Reader 2 reads tags, analytics and cites.', true),
       ]],
     ] },
   ];

@@ -250,6 +250,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.cardBar, 'Mark the current card', 'appearance', 'A thin line beside the card the cursor is in.'),
     tog(P.reduceMotion, 'Reduce motion', 'appearance', 'Turn off animations.'),
     tog(P.launchFalcon, 'Falcon on launch', 'appearance', 'The falcon sweeps in over Home when Falcon starts.'),
+    tog(P.decodeOpen, 'Decode on open', 'labs', 'Labs: a file you open decodes in from a wall of characters.'),
     // Editor
     tog(P.spellcheck, 'Check spelling', 'editor', 'Misspelled words get a red underline.'),
     { id: 'app.outline', label: 'Show outline pane', page: 'editor', get: () => ctx.showOutline, set: (v) => ctx.setShowOutline(v as boolean) },

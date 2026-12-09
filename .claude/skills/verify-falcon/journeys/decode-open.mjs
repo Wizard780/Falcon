@@ -1,0 +1,67 @@
+// Labs > Decode on open: a file opened through Open… decodes in over the page (a canvas.decode-in for ~1.5s),
+// a key finishes it at once, switching tabs never plays it, and turning the Labs toggle off stops it.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openFalcon, SEED } from '../lib/falcon.mjs';
+
+const f = await openFalcon('decode-open', { viewport: { width: 1440, height: 900 } });
+const { page, want } = f;
+const copy = (name) => { const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'decode-')), name); fs.copyFileSync(SEED, p); return p; };
+
+// every time the overlay comes or goes, with its time since the open was clicked
+await page.evaluate(() => {
+  window.__dl = [];
+  new MutationObserver((ms) => { for (const m of ms) for (const [list, ev] of [[m.addedNodes, 'in'], [m.removedNodes, 'out']]) for (const n of list) if (n.classList?.contains('decode-in')) window.__dl.push([ev, Math.round(performance.now() - window.__t0)]); })
+    .observe(document.body, { childList: true });
+});
+const openFile = async (file) => {
+  await page.evaluate(() => { window.__dl = []; window.__t0 = performance.now(); });
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.tools [aria-label="Open…"]')]);
+  await fc.setFiles(file);
+};
+const log = () => page.evaluate(() => window.__dl);
+const live = () => page.locator('canvas.decode-in').count();
+
+// 1. a plain open plays it once, over the page, and it clears itself
+await openFile(copy('First File.docx'));
+await page.waitForSelector('canvas.decode-in', { timeout: 3000 });
+const box = await page.evaluate(() => { const a = document.querySelector('canvas.decode-in').getBoundingClientRect(), b = document.querySelector('.f-main').getBoundingClientRect(); return [a, b].map((r) => [r.x, r.y, r.width, r.height].map(Math.round).join()); });
+want(box[0] === box[1], `the overlay covers the page exactly (${box[0]} vs ${box[1]})`);
+await page.waitForTimeout(450); await f.shot('mid-decode');
+await page.waitForTimeout(1600);
+const l1 = await log();
+want(await live() === 0, 'the overlay is gone after the decode');
+want(l1.length === 2 && l1[0][0] === 'in' && l1[1][0] === 'out', `in once, out once (${JSON.stringify(l1)})`);
+const ran = l1[1]?.[1] - l1[0]?.[1];
+want(ran > 1300 && ran < 1900, `it runs about 1.5s (${ran}ms)`);
+await f.shot('decoded');
+
+// 2. a key finishes it at once
+await openFile(copy('Second File.docx'));
+await page.waitForSelector('canvas.decode-in', { timeout: 3000 });
+await page.waitForTimeout(200);
+await page.keyboard.press('ArrowDown');
+want(await live() === 0, 'a key removes the overlay at once');
+
+// 3. switching back to the first file doesn't play it
+await page.evaluate(() => { window.__dl = []; window.__t0 = performance.now(); });
+await page.click('.doc-row .doc-nm[aria-label="First File"]');
+await page.waitForTimeout(600);
+want((await log()).length === 0, 'switching tabs plays nothing');
+
+// 4. Labs > Decode on open off: an open plays nothing, and the setting is stored
+await page.click('.fstrip [aria-label="Settings"]');
+await page.click('[aria-label="Settings sections"] button:has-text("Labs")');
+await f.shot('labs-page');
+const sw = page.locator('[role=switch][aria-label="Decode on open"]');
+want(await sw.getAttribute('aria-checked') === 'true', 'Decode on open starts on');
+await sw.click();
+want(await page.evaluate(() => localStorage.getItem('falcon.decodeOpen')) === 'off', 'turning it off is stored');
+await page.click('[aria-label="Close settings"]');
+await openFile(copy('Third File.docx'));
+await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].some((b) => b.getAttribute('aria-label') === 'Third File'));
+await page.waitForTimeout(600);
+want((await log()).length === 0, 'with it off, opening a file plays nothing');
+
+await f.done();
