@@ -31,6 +31,8 @@
 
 /* File search browses the search folders: a breadcrumb over the rows, folder rows with counts, a status line */
 .pk-files .pk-list { min-height: 272px; }
+/* a chosen file offers just two rows, so the box hugs them instead of holding the browser's height */
+.pk-files .pk-choice { min-height: 0; }
 .pk-files .pk-row { height: 44px; }
 .pk-tile { flex: none; width: 28px; height: 28px; margin-left: -4px; display: grid; place-items: center; border-radius: 7px; background: var(--u-ctl); box-shadow: var(--u-top); }
 .pk .pk-tile svg { width: 15px; height: 15px; }

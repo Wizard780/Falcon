@@ -262,7 +262,7 @@ export function Palette(props: {
           </nav>
         )}
         {choice ? (
-          <div ref={listRef} id="pk-list" className="pk-list" role="listbox" aria-label={choice.hit.name}>
+          <div ref={listRef} id="pk-list" className="pk-list pk-choice" role="listbox" aria-label={choice.hit.name}>
             <div className="pk-head">{choice.hit.name}</div>
             {['Search blocks', 'Open'].map((what, i) => (
               <div key={what} id={`pk-${i}`} className="pk-row" role="option" aria-selected={i === choice.at} data-on={i === choice.at || undefined}
