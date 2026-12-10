@@ -21,9 +21,15 @@ export type PageData = { items: Item[]; fills: Fill[]; lines: Line[]; boxes: Box
 
 const HL_BY_HEX = new Map(Object.entries(HIGHLIGHTS).filter(([k]) => k !== 'deepTurquoise' && k !== 'black').map(([k, v]) => [v.toUpperCase(), k]));
 const ROLE: Record<string, ParaStyle> = { H1: 'pocket', H2: 'hat', H3: 'block', H4: 'tag' };
+/**
+ * Tags that hold paragraphs rather than being one. Some writers (Word's Save as PDF among them) wrap a whole page in a
+ * single Figure: taken as a paragraph, the page would come in as one.
+ */
+const GROUP_ROLES = new Set(['Document', 'DocumentFragment', 'Part', 'Art', 'Sect', 'Div', 'Aside', 'Figure', 'Table', 'TBody', 'THead', 'TFoot', 'TR', 'L', 'TOC', 'Index', 'Private', 'Form']);
 /** Tags for words within a paragraph, not paragraphs. */
 const INLINE_ROLES = new Set(['NonStruct', 'Span', 'Link', 'Annot', 'Quote', 'Code', 'Reference', 'BibEntry', 'Note', 'Em', 'Strong', 'Sub', 'Lbl', 'Ruby', 'Warichu', 'Formula']);
 const EDGE = new Set([M.underline, M.emphasis, M.highlight, M.shading]);
+const BOLD = /bold|black|heavy|semibold|demi/i;
 const inside = (b: Box, x: number, y: number) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
 /**
  * Helvetica's widths (thousandths of an em) for printable ASCII: Arial, Google Docs' default, has the same ones, and
@@ -37,7 +43,7 @@ const glyphWidth = (ch: string) => { const c = ch.charCodeAt(0); return c >= 32 
 function charMarks(it: Item, x: number, page: PageData): Mark[] {
   const marks: Mark[] = [];
   const mid = it.y + it.size * 0.3; // halfway up a lowercase letter
-  if (/bold|black|heavy|semibold|demi/i.test(it.font)) marks.push(M.bold.create());
+  if (BOLD.test(it.font)) marks.push(M.bold.create());
   if (/italic|oblique/i.test(it.font)) marks.push(M.italic.create());
   const pt = Math.round(it.size * 2) / 2;
   if (pt !== 11 && pt >= 1 && pt <= 1638) marks.push(M.size.create({ pt })); // sizes Word can save
@@ -57,6 +63,15 @@ function charMarks(it: Item, x: number, page: PageData): Mark[] {
   return Mark.setFrom(marks) as Mark[];
 }
 
+/** Where an item's letters end, without its trailing spaces. */
+export const glyphs = (s: string) => [...s].reduce((x, ch) => x + glyphWidth(ch), 0);
+const inkEnd = (it: Item) => it.x + (it.w * glyphs(it.str.trimEnd())) / Math.max(1, glyphs(it.str));
+/** A line that opens like a cite: a bold name and a date ("Smith 24 [", "Woody 11/3 [", "Williams from Harvard in 2025 ("). */
+const citeStart = (l: { text: string; boldStart: boolean }) => l.boldStart && /^[^\s[(]+(?:\s+[^\s[(]+){0,5}\s+(?:'?\d{2}|\d{1,2}\/\d{1,2}|(?:19|20)\d{2})['’]?\s*(?:[-–—]+\s*)?[[(]/.test(l.text.trimStart());
+
+/** A cite's last line: its closing bracket, and maybe who cut it ("…] //ryna"). */
+const CITE_END = /\]\s*(?:\/\/\s*\S+)?\s*$/;
+
 /** A paragraph as read; `full` when its last line ran to the right margin (it may go on over the page). */
 type Built = { style: ParaStyle; runs: { text: string; marks: Mark[] }[]; endX: number; size: number; full: boolean };
 
@@ -65,36 +80,77 @@ export function buildParagraphs(pages: PageData[]): Built[] {
   const out: Built[] = [];
   for (let pi = 0; pi < pages.length; pi++) {
     const page = pages[pi];
-    const right = Math.max(0, ...page.items.map((it) => it.x + it.w));
+    // the right margin: where text stops, not counting the spaces Word lets hang past it
+    const right = Math.max(0, ...page.items.map(inkEnd));
     let cur: Built | null = null, key: object | null = null, last: Item | null = null;
-    let pitch = 0; // the untagged paragraph's last line-to-line distance
-    let lineSize = 0, prevLineSize = 0; // the biggest letters on this line and the one before
+    // the page's lines: where each starts, its baseline, its biggest letters, and whether all of it is bold
+    const lines: { y: number; max: number; bold: boolean; text: string; boldStart: boolean; wordW: number; wordDone: boolean }[] = [], lineOf: number[] = [];
+    let prevIt: Item | null = null;
+    page.items.forEach((it, k) => {
+      if (!it.str) return;
+      if (!prevIt || Math.abs(it.y - prevIt.y) > Math.min(it.size, prevIt.size) * 0.3) lines.push({ y: it.y, max: 0, bold: true, text: '', boldStart: BOLD.test(it.font), wordW: 0, wordDone: false });
+      const l = lines[lines.length - 1];
+      l.max = Math.max(l.max, it.size);
+      if (it.str.trim() && !BOLD.test(it.font)) l.bold = false;
+      l.text += it.str;
+      // the line's first word, which can run over several pieces (Word draws a ligature like fi as its own)
+      // (it ends at a space, or at a gap between pieces that stands for one)
+      if (!l.wordDone && l.wordW && prevIt && it.x - (prevIt.x + prevIt.w) > it.size * 0.15) l.wordDone = true;
+      if (!l.wordDone) {
+        const s = l.wordW ? it.str : it.str.trimStart(), word = s.split(/\s/)[0];
+        l.wordW += (it.w * glyphs(word)) / Math.max(1, glyphs(it.str));
+        l.wordDone = word.length < s.length;
+      }
+      lineOf[k] = lines.length - 1;
+      prevIt = it;
+    });
+    // each line's distance from the one above, over what its letters call for: Word and Google Docs space a line by
+    // its own biggest letters (and a little by the line above's), so 8 pt lines sit closer than 11 pt ones
+    const spacing = lines.map((l, k) => (k ? (lines[k - 1].y - l.y) / (0.25 * lines[k - 1].max + 0.75 * l.max) : 0));
+    // a gap clearly wider than the lines around it: a paragraph's spacing (a lone line, which has none, gets a fixed bar)
+    const wide = (k: number) => {
+      const near = [spacing[k - 1], spacing[k + 1]].filter((x) => x > 0);
+      return spacing[k] > (near.length ? Math.min(...near) * 1.3 : 1.75);
+    };
+    // a bold line with a cite under it (the tag maybe wrapping onto a few more bold lines): a tag, not a card's read line
+    const overCite = (i: number) => {
+      let j = i;
+      while (j < lines.length && j - i < 4 && lines[j].bold) j++;
+      return j > i && j < lines.length && citeStart(lines[j]);
+    };
+    // whether every line of the untagged paragraph so far is bold, its biggest letters, and whether it opened like a cite
+    let allBold = false, paraMax = 0, paraCite = false;
     const add = (text: string, marks: Mark[]) => {
       const r = cur!.runs[cur!.runs.length - 1];
       if (r && r.marks.length === marks.length && r.marks.every((m, i) => m.eq(marks[i]))) r.text += text;
       else cur!.runs.push({ text, marks });
     };
-    for (const it of page.items) {
-      if (!it.str) continue;
+    page.items.forEach((it, k) => {
+      if (!it.str) return;
       const newLine = !!last && Math.abs(it.y - last.y) > Math.min(it.size, last.size) * 0.3;
-      if (newLine) { prevLineSize = lineSize; lineSize = 0; }
-      lineSize = Math.max(lineSize, it.size);
+      const line = lines[lineOf[k]];
       let breakHere = !cur;
       if (cur && it.para && key) breakHere = it.para !== key;
       else if (cur && newLine) {
         // untagged: a line that stopped short of the margin with room for the next line's first word ends the paragraph
-        // (a wrapped line would have taken it), and so does a gap well past the paragraph's line spacing. Google Docs
-        // spaces each line by its biggest letters, so 8 pt lines can sit 20 pt apart
-        const gap = last!.y - it.y, word = it.str.trimStart().split(/\s/)[0];
-        const wordW = (it.w * [...word].reduce((x, ch) => x + glyphWidth(ch), 0)) / Math.max(1, [...it.str].reduce((x, ch) => x + glyphWidth(ch), 0));
-        breakHere = gap < 0 || cur.endX + it.size * 0.3 + wordW < right - 1 || (pitch ? gap > pitch * 1.4 + 1 : gap > Math.max(it.size, prevLineSize) * 1.5);
-        pitch = breakHere ? 0 : gap;
+        // (a wrapped line would have taken it), and so does a gap wider than the lines around it. So does a change of
+        // look: a bold line bigger than the paragraph so far with a cite under it (a tag after a card), and after bold
+        // lines, a bold line of another size (a tag under a block) or a cite's opening (a tag over its cite), and a cite's
+        // closing bracket (the card after it). A card's read text is bold and bigger too, so neither alone is a break
+        const gap = last!.y - it.y;
+        breakHere = gap < 0 || cur.endX + it.size * 0.3 + line.wordW < right - 1 || wide(lineOf[k]) || (line.bold && line.max > paraMax + 0.75 && overCite(lineOf[k])) || (paraCite && CITE_END.test(lines[lineOf[k] - 1].text) && !/^\s*\/\//.test(line.text)) || (allBold && (line.bold ? Math.abs(line.max - paraMax) > 0.75 : citeStart(line)));
+      }
+      if (newLine || breakHere) {
+        allBold = (breakHere || allBold) && line.bold;
+        paraMax = breakHere ? line.max : Math.max(paraMax, line.max);
+        if (breakHere) paraCite = citeStart(line);
       }
       if (breakHere) {
-        // a paragraph carried over from the last page: it ran to the margin and this one doesn't start a sentence
-        const prev = out[out.length - 1];
-        const carried = !cur && prev && prev.style === 'normal' && (ROLE[it.role] ?? 'normal') === 'normal' && prev.full && /^[a-z(,;]/.test(it.str.trimStart()) && !/[.?!:"”]\s*$/.test(prev.runs.map((r) => r.text).join(''));
-        if (carried) { cur = prev; add(' ', cur.runs[cur.runs.length - 1]?.marks ?? []); }
+        // a paragraph carried over from the last page: it ran to the margin and this one doesn't start a sentence, or it
+        // stopped on a comma (a cite's wrapped line); never a tag (a bold line over a cite)
+        const prev = out[out.length - 1], prevText = prev?.runs.map((r) => r.text).join('') ?? '';
+        const carried = !cur && prev && prev.style === 'normal' && (ROLE[it.role] ?? 'normal') === 'normal' && !(line.bold && overCite(lineOf[k])) && ((prev.full && /^[a-z(,;]/.test(it.str.trimStart()) && !/[.?!:"”]\s*$/.test(prevText)) || /[,;(\[]\s*$/.test(prevText));
+        if (carried) { cur = prev; if (!/\s$/.test(prevText)) add(' ', cur.runs[cur.runs.length - 1]?.marks ?? []); }
         else { cur = { style: ROLE[it.role] ?? 'normal', runs: [], endX: 0, size: it.size, full: false }; out.push(cur); }
       } else if (last) {
         // a space where lines wrap or a gap between pieces stands for one
@@ -106,11 +162,11 @@ export function buildParagraphs(pages: PageData[]): Built[] {
       const chars = [...it.str], widths = chars.map(glyphWidth), total = widths.reduce((x, y) => x + y, 0);
       let at = 0;
       chars.forEach((ch, k) => { add(ch, charMarks(it, it.x + (it.w * (at + widths[k] / 2)) / total, page)); at += widths[k]; });
-      cur!.endX = it.x + it.w;
-      cur!.size = it.size;
+      if (it.str.trim()) { cur!.endX = inkEnd(it); cur!.size = it.size; }
       last = it;
-    }
-    if (cur) cur.full = cur.endX >= right - cur.size * 4;
+    });
+    const done = cur as Built | null;
+    if (done) done.full = done.endX >= right - done.size * 4;
   }
   return out;
 }
@@ -167,23 +223,31 @@ export function loadPdfJs(): Promise<PdfJs> {
   })());
 }
 
+export type StructNode = { type?: string; id?: string; role?: string; children?: StructNode[] };
+/**
+ * Marked content id → the tagged paragraph it's in, and that paragraph's role. Words inside a paragraph can have
+ * their own tags (a link, or each formatted stretch: Chrome tags every one), which belong to the paragraph; text in no
+ * paragraph (only in a group, like Word's page-wide Figure) has no owner, and is split into paragraphs by its layout.
+ */
+export function paragraphOwners(tree: StructNode): Map<string, { el: object; role: string }> {
+  const owner = new Map<string, { el: object; role: string }>();
+  const walk = (n: StructNode, block: StructNode | null) => {
+    for (const c of n.children ?? []) {
+      if (c.type === 'content' && c.id && block?.role) owner.set(c.id, { el: block, role: block.role });
+      else if (c.children) walk(c, c.role && !INLINE_ROLES.has(c.role) && !GROUP_ROLES.has(c.role) ? c : block);
+    }
+  };
+  walk(tree, null);
+  return owner;
+}
+
 /** A page's text, boxes, lines and links, in the page's own coordinates (points, y up). */
 async function readPage(pdfjs: PdfJs, page: Awaited<ReturnType<Awaited<ReturnType<PdfJs['getDocument']>['promise']>['getPage']>>): Promise<PageData> {
   const content = await page.getTextContent({ includeMarkedContent: true });
   // a page with no text (a scan, a picture): its drawing would only decode pictures for nothing
   if (!content.items.some((i) => 'str' in i && i.str.trim())) return { items: [], fills: [], lines: [], boxes: [], links: [] };
   const [ops, annots, tree] = await Promise.all([page.getOperatorList(), page.getAnnotations(), page.getStructTree().catch(() => null)]);
-  // marked content id → the tagged paragraph it's in, and that paragraph's role. Words inside a paragraph can have
-  // their own tags (a link, or each formatted stretch: Chrome tags every one), which belong to the paragraph
-  const owner = new Map<string, { el: object; role: string }>();
-  type SNode = { type?: string; id?: string; role?: string; children?: SNode[] };
-  const walk = (n: SNode, block: SNode | null) => {
-    for (const c of n.children ?? []) {
-      if (c.type === 'content' && c.id && block?.role) owner.set(c.id, { el: block, role: block.role });
-      else if (c.children) walk(c, c.role && !INLINE_ROLES.has(c.role) ? c : block);
-    }
-  };
-  if (tree) walk(tree as SNode, null);
+  const owner = tree ? paragraphOwners(tree as StructNode) : new Map<string, { el: object; role: string }>();
   const items: Item[] = [];
   const stack: (string | null)[] = [];
   const fontName = (f: string) => { try { return (page.commonObjs.get(f) as { name?: string })?.name ?? ''; } catch { return ''; } };
