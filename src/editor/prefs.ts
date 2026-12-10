@@ -70,7 +70,7 @@ export const P = {
   cardBar: def('cardBar', true),
   reduceMotion: def('reduceMotion', false),
   launchFalcon: def('launchFalcon', true), // the falcon sweeps in over Home when Falcon starts
-  decodeOpen: def('decodeOpen', true), // a file you open decodes in from a wall of characters (decode.ts)
+  decodeOpen: def('decodeOpen', false), // a file you open decodes in from a wall of characters (decode.ts)
   // Editor
   cardLinks: def<'quiet' | 'page' | 'off'>('cardLinks', 'quiet'), // a card's cite typed in the file links to it (card-links.ts)
   outlinePreview: def('outlinePreview', true), // resting on a tag in the outline shows its card beside the pane (outline-preview.ts)

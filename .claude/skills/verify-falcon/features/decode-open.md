@@ -11,16 +11,16 @@ removes itself.
 - `open` plays for a file you open: Open…, Home's recents, file search, a drop, SpeechDrop. Not for last session's
   files, a template's set, a tab switch or a file already open.
 - `skip` any key, click, scroll or window resize finishes it at once. A second open replaces the first.
-- `setting` Settings > Labs > Decode on open (`falcon.decodeOpen`, on by default, also in the command center).
+- `setting` Settings > Labs > Decode on open (`falcon.decodeOpen`, off by default, also in the command center).
 - `reduce-motion` Reduce motion (the setting or the OS) turns it off.
 
 ## How to get to it (user POV)
 
-- Open any file. Settings > Labs to turn it off.
+- Settings > Labs > Decode on open to turn it on, then open any file.
 
 ## Driving it with falcon-verify
 
-- **Journey.** `$V run .claude/skills/verify-falcon/journeys/decode-open.mjs`. Nine `ok` lines: the overlay covers
-  `.f-main` exactly, comes and goes once, runs 1.3 to 1.9 s, a key ends it, a tab switch plays nothing, the Labs toggle
-  starts on, is stored as `off`, and stops it.
+- **Journey.** `$V run .claude/skills/verify-falcon/journeys/decode-open.mjs`. Fourteen `ok` lines: an open plays nothing by default, the Labs toggle starts off and turning it on is stored, the overlay covers
+  `.f-main` exactly, comes and goes once, runs 1.3 to 1.9 s, a key ends it, a tab switch plays nothing, turning it off
+  is stored as `off` and stops it, and with Slots it plays over the slot's pane.
 - **Proof.** `evidence/decode-open/` holds `mid-decode.png`, `decoded.png`, `labs-page.png` and `results.txt`.
