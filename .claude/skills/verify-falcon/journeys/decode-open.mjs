@@ -1,5 +1,5 @@
 // Labs > Decode on open: a file opened through Open… decodes in over the page (a canvas.decode-in for ~1.5s),
-// a key finishes it at once, switching tabs never plays it, with Slots on it plays over the slot the file went
+// it's off by default, a key finishes it at once, switching tabs never plays it, with Slots on it plays over the slot the file went
 // into, and turning the Labs toggle off stops it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +23,19 @@ const openFile = async (file) => {
 };
 const log = () => page.evaluate(() => window.__dl);
 const live = () => page.locator('canvas.decode-in').count();
+
+// 0. off by default: an open plays nothing until Labs > Decode on open is turned on
+await openFile(copy('Zero File.docx'));
+await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].some((b) => b.getAttribute('aria-label') === 'Zero File'));
+await page.waitForTimeout(600);
+want((await log()).length === 0, 'off by default: opening a file plays nothing');
+await page.click('.fstrip [aria-label="Settings"]');
+await page.click('[aria-label="Settings sections"] button:has-text("Labs")');
+const sw0 = page.locator('[role=switch][aria-label="Decode on open"]');
+want(await sw0.getAttribute('aria-checked') === 'false', 'Decode on open starts off');
+await sw0.click();
+want(await page.evaluate(() => localStorage.getItem('falcon.decodeOpen')) === 'on', 'turning it on is stored');
+await page.click('[aria-label="Close settings"]');
 
 // 1. a plain open plays it once, over the page, and it clears itself
 await openFile(copy('First File.docx'));
@@ -56,7 +69,7 @@ await page.click('.fstrip [aria-label="Settings"]');
 await page.click('[aria-label="Settings sections"] button:has-text("Labs")');
 await f.shot('labs-page');
 const sw = page.locator('[role=switch][aria-label="Decode on open"]');
-want(await sw.getAttribute('aria-checked') === 'true', 'Decode on open starts on');
+want(await sw.getAttribute('aria-checked') === 'true', 'Decode on open is on after turning it on');
 await sw.click();
 want(await page.evaluate(() => localStorage.getItem('falcon.decodeOpen')) === 'off', 'turning it off is stored');
 await page.click('[aria-label="Close settings"]');
@@ -66,8 +79,7 @@ await page.waitForTimeout(600);
 want((await log()).length === 0, 'with it off, opening a file plays nothing');
 
 // 5. Slots on: the file shows in a slot's pane (the main page is hidden), so it decodes over that pane
-await page.evaluate(() => localStorage.setItem('falcon.decodeOpen', 'on'));
-const s = await openFalcon('decode-open-slots', { viewport: { width: 1440, height: 900 }, storage: { 'falcon.slots': 'on' } });
+const s = await openFalcon('decode-open-slots', { viewport: { width: 1440, height: 900 }, storage: { 'falcon.slots': 'on', 'falcon.decodeOpen': 'on' } });
 await s.page.evaluate(() => {
   window.__dl = [];
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains('decode-in')) { const r = n.getBoundingClientRect(); window.__dl.push([r.x, r.y, r.width, r.height].map(Math.round).join()); } })

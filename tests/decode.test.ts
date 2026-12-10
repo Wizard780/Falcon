@@ -21,6 +21,7 @@ describe('decodeIn', () => {
   let scroll: HTMLElement, reduce = false;
   beforeEach(() => {
     resetPrefs();
+    setPref(P.decodeOpen, true);
     reduce = false;
     window.matchMedia = ((q: string) => ({ matches: reduce && q.includes('reduce'), addEventListener() {} })) as unknown as typeof window.matchMedia;
     // jsdom has no canvas or layout: a do-nothing 2D context and a page-sized box
@@ -50,6 +51,9 @@ describe('decodeIn', () => {
   it('a second open replaces the first', () => {
     decodeIn(scroll); decodeIn(scroll);
     expect(document.querySelectorAll('canvas.decode-in')).toHaveLength(1);
+  });
+  it('is off by default', () => {
+    resetPrefs(); decodeIn(scroll); expect(layer()).toBeNull();
   });
   it('stays off with the setting off or reduced motion', () => {
     setPref(P.decodeOpen, false); decodeIn(scroll); expect(layer()).toBeNull();
