@@ -1,0 +1,43 @@
+/* A PDF read as itself: SpeechDrop's covering tab, a bar along the top, the pages down the middle */
+.pdfv { display: flex; flex-direction: column; overflow: hidden; }
+.pv-bar { flex: none; display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 16px 0 24px; color: var(--u-mut); font-size: 13px; }
+.pv-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; color: var(--u-tx); font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-name svg { flex: none; color: var(--u-mut); }
+.pv-pages { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; margin-right: 8px; }
+.pdfv .pv-pg { flex: none; width: 40px; padding: 0; margin: 0; height: 28px; border: 0; border-radius: 6px; background: var(--u-hover); color: var(--u-tx); font: 13px var(--ui-font); text-align: center; outline: none; }
+.pdfv .pv-pg:focus { background: var(--u-raised); box-shadow: inset 0 0 0 1px var(--u-ctl-on); }
+.pv-zoom { display: inline-flex; align-items: center; }
+.pv-zoom button, .pv-ic { height: 28px; min-width: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--u-mut); font: 15px var(--ui-font); }
+.pv-zoom .pv-pct { min-width: 52px; font: 12px var(--mono); }
+.pv-zoom button:hover, .pv-ic:hover { background: var(--u-hover); color: var(--u-tx); }
+.pv-edit { height: 32px; margin-left: 4px; }
+
+/* the find bar floats under the bar, at the right, as the editor's does */
+.pdfv .pv-find { position: absolute; top: 56px; right: 24px; }
+.pdfv .pv-find input, .pdfv .pv-find input:focus { width: 220px; height: auto; padding: 0 0 0 6px; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; }
+
+.pv-scroll { flex: 1; min-height: 0; overflow: auto; outline: none; }
+.pv-col { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 8px 24px 48px; width: max-content; min-width: 100%; box-sizing: border-box;
+  --scale-round-x: 1px; --scale-round-y: 1px; }
+.pv-page { position: relative; flex: none; background: #fff; border-radius: 2px; box-shadow: 0 1px 3px rgba(0, 0, 0, .35); overflow: hidden; }
+.pv-page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pv-err { margin: 72px auto; max-width: 480px; text-align: center; color: var(--u-tx2); font-size: 15px; }
+
+/* Find's matches: all of them, the current one stronger */
+::highlight(pv-find) { background-color: rgba(255, 196, 0, .35); color: transparent; }
+::highlight(pv-find-on) { background-color: rgba(255, 120, 0, .45); color: transparent; }
+
+/* pdf.js's text layer (from its pdf_viewer.css): invisible text laid exactly over the drawn words, so it selects and copies */
+.pdfv .textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal;
+  text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0;
+  --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdfv .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.pdfv .textLayer > :not(.markedContent), .pdfv .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdfv .textLayer .markedContent { display: contents; }
+.pdfv .textLayer span[role="img"] { user-select: none; cursor: default; }
+.pdfv .textLayer ::selection { background: rgba(0, 90, 255, .28); color: transparent; }
+.pdfv .textLayer br::selection { background: transparent; }
+.pdfv .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.pdfv .textLayer.selecting .endOfContent { top: 0; }

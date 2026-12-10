@@ -157,7 +157,7 @@ const apply = (m: Matrix, x: number, y: number) => [m[0] * x + m[2] * y + m[4], 
 type PdfJs = typeof import('pdfjs-dist');
 let pdfjsLoad: Promise<PdfJs> | null = null;
 /** pdf.js, loaded the first time a PDF opens; in a page, its parsing runs in a worker. */
-function loadPdfJs(): Promise<PdfJs> {
+export function loadPdfJs(): Promise<PdfJs> {
   return (pdfjsLoad ??= (async () => {
     const pdfjs = await import('pdfjs-dist');
     if (typeof window !== 'undefined' && typeof Worker !== 'undefined' && !pdfjs.GlobalWorkerOptions.workerSrc) {
