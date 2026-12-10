@@ -1,7 +1,8 @@
 /**
  * Auto-Format to Verbatim: a file that came in without Verbatim's styles (a Google Docs download, a PDF) gets them
  * back from how its text looks. Only body paragraphs change, and never their text:
- * - a cite is a paragraph opening with a bold name and year ("Shipman 26 [Alan Shipman…"); its bold opening becomes Cite
+ * - a cite is a paragraph opening with a bold name and year ("Shipman 26 [Alan Shipman…"), or a short bold name right
+ *   before its bracket ("ICAN […"); its bold opening becomes Cite
  * - a tag is a bold or bigger-than-card-text paragraph with a cite under it
  * - other bold lines bigger than the card text are headings: at tag size, a block over the cards below it or else an
  *   analytic; bigger, a block, hat or pocket by size
@@ -23,7 +24,7 @@ const isBold = (marks: readonly Mark[]) => marks.some((m) => m.type === M.bold |
 const isRead = (marks: readonly Mark[]) => marks.some((m) => m.type === M.underline || m.type === M.emphasis || m.type === M.highlight || m.type === M.shading);
 const solid = (s: string) => s.replace(/\s/g, '').length;
 
-type Para = { node: PMNode; text: string; chars: number; boldFrac: number; litFrac: number; size: number; headBold: boolean; headCite: boolean; headYear: boolean; citey: boolean };
+type Para = { node: PMNode; text: string; chars: number; boldFrac: number; litFrac: number; size: number; headBold: boolean; headCite: boolean; headYear: boolean; headBracket: boolean; citey: boolean };
 
 /** Where a cite's name and date are: the start, up to a bracket or parenthesis, at most 100 characters. */
 function headLength(text: string) {
@@ -50,8 +51,11 @@ function measure(node: PMNode): Para {
   let size = NATURAL, most = -1;
   for (const [pt, n] of sizes) if (n > most) { most = n; size = pt; }
   const headYear = YEAR.test(text.slice(0, head));
+  // a short name and then the bracket, with no date ("ICAN [Nuclear Weapons, xx-xx-xxxx…"): a cite's bracket runs on
+  // with commas, where a card's alteration closes fast ("It [the NPT] fails")
+  const headBracket = head <= 40 && text[head] === '[' && /\p{L}{2}/u.test(text.slice(0, head)) && /^\[[^\]]{30,}/.test(text.slice(head)) && text.slice(head, head + 60).includes(',');
   return {
-    node, text, chars, boldFrac: chars ? bold / chars : 0, litFrac: chars ? lit / chars : 0, size, headBold, headCite, headYear,
+    node, text, chars, boldFrac: chars ? bold / chars : 0, litFrac: chars ? lit / chars : 0, size, headBold, headCite, headYear, headBracket,
     // looks like a cite line even unbolded: a year, a link or a bracket early on
     citey: chars > 15 && (YEAR.test(text.slice(0, 200)) || /https?:\/\/|\[/.test(text.slice(0, 200))),
   };
@@ -105,7 +109,7 @@ export function inferVerbatim(doc: PMNode, only?: (i: number) => boolean): PMNod
   // the next paragraph with text
   const next = (i: number) => { for (let j = i + 1; j < paras.length; j++) if (!paras[j] || paras[j]!.chars) return j; return -1; };
   const prev = (i: number) => { for (let j = i - 1; j >= 0; j--) if (!paras[j] || paras[j]!.chars) return j; return -1; };
-  const strongCite = (p: Para | null) => !!p && p.node.attrs.style === 'normal' && p.boldFrac < 0.7 && (p.headCite || (p.headBold && p.headYear));
+  const strongCite = (p: Para | null) => !!p && p.node.attrs.style === 'normal' && p.boldFrac < 0.7 && (p.headCite || (p.headBold && (p.headYear || p.headBracket)));
   // highlighted text is read card text, never a heading
   const heading = (p: Para) => p.chars > 0 && p.chars <= 400 && p.boldFrac >= 0.9 && p.litFrac < 0.3;
 
@@ -113,7 +117,8 @@ export function inferVerbatim(doc: PMNode, only?: (i: number) => boolean): PMNod
   const tagSizes: number[] = [];
   for (let i = 0; i < paras.length; i++) {
     const p = paras[i];
-    if (!p || !mayChange(i) || p.chars > 400 || p.litFrac >= 0.3) continue;
+    // a cite under a tag can be bigger than the card text (and a card's bold opening can look like a cite)
+    if (!p || !mayChange(i) || p.chars > 400 || p.litFrac >= 0.3 || strongCite(p)) continue;
     const j = next(i), q = j < 0 ? null : paras[j];
     // bold over a cite; or, for files whose tags aren't bold, bigger than the card text over a cite
     const bold = p.boldFrac >= 0.9;
