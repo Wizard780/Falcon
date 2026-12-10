@@ -530,7 +530,7 @@ button.b:active { transform: scale(.97); }
 /* page */
 .page { zoom: var(--zoom); padding: 36px 20px 50vh 30px; color: var(--doc-ink); }
 .ProseMirror { outline: none; font-family: var(--doc-font); font-size: 11pt; line-height: 1.3; white-space: pre-wrap; word-wrap: break-word; caret-color: #000; min-height: 60vh; text-decoration-skip-ink: none; }
-.ProseMirror { -webkit-font-smoothing: auto; } /* the page undoes the UI's antialiased smoothing: fuller, Word-like glyphs instead of the thin, glossy ones */
+@media (min-resolution: 1.5dppx) { .ProseMirror { -webkit-font-smoothing: antialiased; } } /* retina: the thinner, crisper glyphs */
 .ProseMirror p { margin: 0; }
 .ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4 { margin: 0; font-weight: 700; }
 .f-pocket { font-size: 26pt; text-align: center; border: 3px solid #333; padding: 0.4rem 1rem; margin: 1rem 0 0.6rem !important; line-height: 1.1; }
@@ -546,8 +546,7 @@ button.b:active { transform: scale(.97); }
 .f-unbold { font-weight: 400 !important; }
 .ProseMirror .f-size .f-underline, .ProseMirror .f-underline .f-size { text-decoration: underline; }
 .ProseMirror :is(.f-underline, .f-emphasis) :is(.f-highlight, .f-shading) { text-decoration: underline; } /* the line takes the highlight's ink (an underline is drawn in the color of the element that declares it) */
-/* a light highlight keeps the page's ink, like CardMirror (pure black made read text pop off the rest); a dark one turns it white, like Word */
-.ProseMirror .f-highlight[data-color=cyan] { background-color: #37F4F4 !important; } /* Turquoise on screen only, CardMirror's softer cyan: .docx and the clipboard still carry Word's #00FFFF */
+.ProseMirror .f-highlight { color: #000; } /* a highlight sets its own ink, like Word: black on a light color, white on a dark one */
 .ProseMirror .f-highlight:is([data-color=blue], [data-color=darkBlue], [data-color=darkCyan], [data-color=darkGreen], [data-color=darkMagenta], [data-color=darkRed], [data-color=darkYellow], [data-color=darkGray], [data-color=black]) { color: #fff; }
 .ProseMirror ::selection { background: rgba(80, 140, 255, 0.35); }
 .ProseMirror.f-brush { cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6'><path d='m9 11-6 6v3h9l3-3'/><path d='m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4'/></svg>") 2 18, text; }
