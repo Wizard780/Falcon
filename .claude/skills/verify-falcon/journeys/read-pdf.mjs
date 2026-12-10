@@ -6,8 +6,12 @@ const { page } = f;
 await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.tools [aria-label="Open…"]')]);
 await fc.setFiles(file);
+await page.waitForSelector('.pdfv.open .pv-page', { timeout: 20000 });
+await page.keyboard.press(`${MOD}+=`); // zoom while pages are still loading
 await page.waitForSelector('.pdfv.open .pv-page canvas', { timeout: 20000 });
-await page.waitForTimeout(800);
+await page.waitForTimeout(1500);
+const widths = await page.locator('.pv-page').evaluateAll((els) => els.slice(1).map((e) => e.offsetWidth));
+f.want(new Set(widths).size === 1, `zoom during load: pages 2..n all one width (${[...new Set(widths)].join(', ')})`);
 const n = await page.locator('.pdfv .pv-page').count();
 const of = await page.locator('.pv-pages span').textContent();
 f.want(n > 0 && of === `of ${n}`, `page count shows "${of}" for ${n} pages`);
@@ -53,10 +57,14 @@ if (n > 1) {
   await f.shot('last-page');
 }
 // edit as document
-await page.click('.pv-edit');
+const docs0 = await page.locator('.doc-row:not(.sd-tab)').count();
+await page.click('.pv-edit'); await page.click('.pv-edit').catch(() => {});
 await page.waitForFunction(() => !document.querySelector('.pdfv.open'), null, { timeout: 20000 });
 await page.waitForTimeout(500);
 const mm = await f.markMap();
 f.want(/ableism/i.test(mm), 'Edit as document opens it as a Falcon doc');
+await page.waitForTimeout(1500);
+const docs1 = await page.locator('.doc-row:not(.sd-tab)').count();
+f.want(docs1 - docs0 <= 1, `a double click makes one document (${docs0} -> ${docs1})`);
 await f.shot('as-doc');
 await f.done();

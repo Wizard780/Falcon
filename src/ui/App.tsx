@@ -1255,12 +1255,17 @@ export function App() {
     return intoSlot(r.meta.name, go);
   }, [addDoc, switchTo, flash, elsewhere, openPdf]); // eslint-disable-line react-hooks/exhaustive-deps
   /** A PDF being read, read into a Falcon document (Verbatim styles) to cut cards from. */
+  const pdfReading = useRef(new Set<PdfFile>()); // a second click while it reads makes no second document
   const editPdf = useCallback(async (pdf: PdfFile) => {
+    if (pdfReading.current.has(pdf)) return;
+    pdfReading.current.add(pdf);
+    flash(`Reading ${pdf.name} into a document…`);
     try {
       const doc = await (await import('../pdf/import')).pdfToDoc(pdf.data);
       showEditor();
       void opened({ doc, meta: { name: pdf.name } }, 'dialog');
     } catch (e) { flash(`Couldn't read ${pdf.name} into a document: ${(e as Error).message}`); }
+    finally { pdfReading.current.delete(pdf); }
   }, [opened, flash]); // eslint-disable-line react-hooks/exhaustive-deps
   const fileNew = useCallback(() => {
     track('doc_new');
@@ -2482,7 +2487,7 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
           <div key={`sd${sd.key}`} className="doc-row sd-tab" data-on={sd.on || undefined}>
             <button className="fs-b doc-nm" role="tab" aria-selected={sd.on} aria-label={sdLabel(sd)} title={sd.pdf ? `${sd.name} (PDF). Middle-click to close` : sdTip} data-on={sd.on || undefined}
               onClick={() => props.onSd(sd.key)} onAuxClick={(e) => { if (e.button === 1) props.onSdClose(sd.key); }}>
-              <SvgIcon name={sd.pdf ? 'doc' : 'inbox'} />{wide && <span className="lbl">{sd.name}</span>}{sd.fresh > 0 && <i className="dot new" aria-hidden="true" />}
+              <SvgIcon name={sd.pdf ? 'book' : 'inbox'} />{wide && <span className="lbl">{sd.name}</span>}{sd.fresh > 0 && <i className="dot new" aria-hidden="true" />}
             </button>
             {wide && <button tabIndex={-1} className="doc-x" title={sd.pdf ? 'Close' : 'Close SpeechDrop'} onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>}
           </div>
@@ -2506,7 +2511,7 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
           {props.sd.map((sd) => (
             <div key={`sd${sd.key}`} className="files-r" data-on={sd.on || undefined}>
               <button tabIndex={-1} className="files-b" onClick={() => props.onSd(sd.key)} onAuxClick={(e) => { if (e.button === 1) props.onSdClose(sd.key); }}>
-                <SvgIcon name={sd.pdf ? 'doc' : 'inbox'} /><span className="nm">{sd.name}</span>{sd.fresh > 0 && <i className="dot new" />}
+                <SvgIcon name={sd.pdf ? 'book' : 'inbox'} /><span className="nm">{sd.name}</span>{sd.fresh > 0 && <i className="dot new" />}
               </button>
               <button tabIndex={-1} className="files-x" title={sd.pdf ? 'Close' : 'Close SpeechDrop'} onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>
             </div>
