@@ -92,6 +92,39 @@ describe('Auto-Format to Verbatim', () => {
     expect(styles(d)).toEqual(['block', 'tag', 'normal', 'normal', 'analytic']);
   });
 
+  it('takes a short bold name right before its bracket as a cite, with no date', () => {
+    const d = fixed(doc(
+      p('normal', ['Nukes yield detrimental environmental testing', [b(), sz(14)]]),
+      p('normal', ['ICAN', [b(), sz(13)]], [' [Nuclear Weapons, xx-xx-xxxx, "What effects has nuclear testing had on ecosystems?"]']),
+      p('normal', ['The more than 2000 nuclear tests ', [sz(8)]], ['have damaged ecosystems', [u()]]),
+    ));
+    expect(styles(d)).toEqual(['tag', 'normal', 'normal']);
+    expect(runs(d.child(1))[0]).toBe('ICAN|cite');
+  });
+
+  it('never makes a cite a tag, even one bigger than the card text over a card that opens like a cite', () => {
+    // the card's bold opening has a year in it, which reads like a cite
+    const d = fixed(doc(
+      p('normal', ['European countries spend a staggering amount on nukes', [b(), sz(14)]]),
+      p('normal', ['ICAN 20', [b(), sz(13)]], [' [No author, 03-20-2020, Nuclear Spending vs Healthcare] //ah', [sz(12)]]),
+      p('normal', ['French President Emmanuel Macron earmarked €37 billion from 2019-2025', [b(), u(), hl()]], [' for nuclear forces.', [sz(8)]]),
+    ));
+    expect(styles(d)).toEqual(['tag', 'normal', 'normal']);
+    expect(runs(d.child(1))[0]).toBe('ICAN 20|cite');
+  });
+
+  it("doesn't take a card's bold opening before an alteration bracket for a cite", () => {
+    // a bold line with no cite under it (an analytic), then a card that opens on read text and an alteration
+    const d = fixed(doc(
+      p('normal', ['Tag one', [b(), sz(13)]]),
+      p('normal', ['Smith 24', [b(), sz(13)]], [' [Bob, 2024]']),
+      p('normal', ['card text ', [sz(8)]], ['read', [b(), u()]], [' more more more', [sz(8)]]),
+      p('normal', ['Deterrence holds without arsenals.', [b(), sz(13)]]),
+      p('normal', ['It', [b(), u()]], [' [nuclear deterrence] fails because leaders misperceive ', [sz(8)]], ['risk', [b(), u()]], [' and escalate in crises', [sz(8)]]),
+    ));
+    expect(runs(d.child(4)).some((r) => r.includes('cite'))).toBe(false);
+  });
+
   it('runs on the whole document in one undoable step, or only the selected paragraphs', () => {
     const s = createState(gdocs());
     const after = run(s, autoFormatVerbatim);
