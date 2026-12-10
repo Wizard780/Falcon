@@ -1,0 +1,293 @@
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import type { PDFPageProxy, RenderTask, TextLayer } from 'pdfjs-dist';
+import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import { IS_MAC } from '../editor/keybinds';
+import { findInRuns, type Hit } from '../pdf/find';
+import { loadPdfJs } from '../pdf/import';
+import { Icon, SvgIcon } from './icons';
+import './speechdrop.css'; // the covering tab (.sd), as SpeechDrop's
+import './pdf-view.css';
+
+/**
+ * A PDF read as itself: its pages drawn as they print, with their text selectable on top (so it copies), Find over
+ * all of it, the page you're on out of how many, and zoom. "Edit as document" reads it into a Falcon document the
+ * old way, for cutting cards out of it. It's a tab in the rail like SpeechDrop, covering the page while it shows.
+ */
+
+export type PdfFile = { name: string; data: Uint8Array };
+/** The keys a showing PDF takes for itself (Find, zoom); true when it took the command. */
+export type PageCmd = (id: string) => boolean;
+
+const CSS_PX = 96 / 72; // pdf.js's 100%: a point drawn as 4/3 of a CSS pixel, as printed
+const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const ACROSS = 64; // the page's margin, both sides, when it first fits the width
+
+type Page = {
+  el: HTMLDivElement; page: PDFPageProxy; w: number; h: number; // w and h in points
+  runs: TextItem[]; layer: TextLayer; canvas: HTMLCanvasElement | null; painted: number; task: RenderTask | null;
+};
+type Found = { page: number; hit: Hit };
+
+export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefObject<PageCmd | null>; onConvert: () => void }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const pages = useRef<Page[]>([]);
+  const [count, setCount] = useState(0);
+  const [err, setErr] = useState('');
+  const [scale, setScale] = useState(0); // 0 until the first page's size picks it
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const [at, setAt] = useState(1);
+  const [pageDraft, setPageDraft] = useState<string | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<Found[]>([]);
+  const [hitAt, setHitAt] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
+  const visible = useRef(new Set<number>());
+
+  // ---- drawing a page: into a new canvas, swapped in when done, so a zoom never shows a blank page ----
+  const paint = useCallback((n: number) => {
+    const p = pages.current[n], s = scaleRef.current;
+    if (!p || !s || p.painted === s) return;
+    p.task?.cancel();
+    const dpr = window.devicePixelRatio || 1;
+    const viewport = p.page.getViewport({ scale: s * CSS_PX });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width * dpr);
+    canvas.height = Math.floor(viewport.height * dpr);
+    const task = p.page.render({ canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
+    p.task = task;
+    task.promise.then(() => {
+      if (p.task !== task) return;
+      p.task = null;
+      p.painted = s;
+      if (p.canvas) p.canvas.replaceWith(canvas); else p.el.prepend(canvas);
+      p.canvas = canvas;
+    }, () => { /* cancelled: a zoom or a scroll away came first */ });
+  }, []);
+  const unpaint = (n: number) => {
+    const p = pages.current[n];
+    if (!p) return;
+    p.task?.cancel();
+    p.task = null;
+    p.canvas?.remove();
+    p.canvas = null;
+    p.painted = 0;
+  };
+
+  // ---- reading the file: every page's size and text first (Find and select all need it all), pixels as they scroll in ----
+  useEffect(() => {
+    let dead = false;
+    let destroy: (() => void) | null = null;
+    void (async () => {
+      try {
+        const pdfjs = await loadPdfJs();
+        const task = pdfjs.getDocument({ data: props.file.data.slice(), verbosity: 0 });
+        destroy = () => void task.destroy();
+        const pdf = await task.promise;
+        if (dead) return;
+        const first = (await pdf.getPage(1)).getViewport({ scale: 1 });
+        const room = (scroller.current?.clientWidth ?? 900) - ACROSS * 2;
+        const fit = room / (first.width * CSS_PX);
+        const s = Math.min(1.25, ZOOMS.filter((z) => z <= fit).at(-1) ?? ZOOMS[0]);
+        scaleRef.current = s;
+        setScale(s);
+        setCount(pdf.numPages);
+        for (let n = 1; n <= pdf.numPages; n++) {
+          const page = await pdf.getPage(n);
+          if (dead) return;
+          const vp = page.getViewport({ scale: 1 });
+          const el = document.createElement('div');
+          el.className = 'pv-page';
+          el.dataset.page = String(n);
+          el.style.width = `${vp.width * s * CSS_PX}px`;
+          el.style.height = `${vp.height * s * CSS_PX}px`;
+          const text = document.createElement('div');
+          text.className = 'textLayer';
+          el.append(text);
+          host.current!.append(el);
+          const content = await page.getTextContent();
+          const layer = new pdfjs.TextLayer({ textContentSource: content, container: text, viewport: page.getViewport({ scale: s * CSS_PX }) });
+          await layer.render();
+          if (dead) return;
+          const runs = content.items.filter((i): i is TextItem => 'str' in i);
+          pages.current.push({ el, page, w: vp.width, h: vp.height, runs, layer, canvas: null, painted: 0, task: null });
+          io.current?.observe(el);
+        }
+      } catch (e) {
+        if (dead) return;
+        const name = (e as Error)?.name;
+        setErr(name === 'PasswordException' ? 'This PDF is password protected.' : name === 'InvalidPDFException' ? "This file isn't a PDF Falcon can read." : `Couldn't read this PDF: ${(e as Error)?.message ?? e}`);
+      }
+    })();
+    return () => { dead = true; for (const p of pages.current) p.task?.cancel(); pages.current = []; host.current?.replaceChildren(); destroy?.(); };
+  }, [props.file]);
+
+  // pages near the window get drawn, ones far off drop their pixels (a canvas a page is megabytes)
+  const io = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    io.current = new IntersectionObserver((es) => {
+      for (const e of es) {
+        const n = Number((e.target as HTMLElement).dataset.page) - 1;
+        if (e.isIntersecting) { visible.current.add(n); paint(n); } else { visible.current.delete(n); unpaint(n); }
+      }
+    }, { root: scroller.current, rootMargin: '100% 0px' });
+    for (const p of pages.current) io.current.observe(p.el);
+    return () => io.current?.disconnect();
+  }, [paint]);
+
+  // ---- zoom: the page boxes and text resize now, the pixels redraw behind them, the same spot stays in view ----
+  const zoomTo = useCallback((next: number) => {
+    const sc = scroller.current, was = scaleRef.current;
+    if (!sc || !was || next === was) return;
+    const mid = (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight;
+    scaleRef.current = next;
+    setScale(next);
+    for (const p of pages.current) {
+      p.el.style.width = `${p.w * next * CSS_PX}px`;
+      p.el.style.height = `${p.h * next * CSS_PX}px`;
+      p.layer.update({ viewport: p.page.getViewport({ scale: next * CSS_PX }) });
+    }
+    sc.scrollTop = mid * sc.scrollHeight - sc.clientHeight / 2;
+    for (const n of visible.current) paint(n);
+  }, [paint]);
+  const step = (dir: 1 | -1) => {
+    const s = scaleRef.current;
+    const next = dir > 0 ? ZOOMS.find((z) => z > s + 0.001) : ZOOMS.filter((z) => z < s - 0.001).at(-1);
+    if (next) zoomTo(next);
+  };
+
+  // ---- where you are: the page across the upper third of the window ----
+  const onScroll = () => {
+    const sc = scroller.current;
+    if (!sc) return;
+    const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
+    const ps = pages.current;
+    let lo = 0, hi = ps.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ps[mid].el.getBoundingClientRect().top <= line) lo = mid; else hi = mid - 1; }
+    if (ps.length) setAt(lo + 1);
+  };
+  const goPage = (n: number) => {
+    const p = pages.current[Math.max(1, Math.min(count, n)) - 1];
+    if (p && scroller.current) scroller.current.scrollTop += p.el.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top - 16;
+  };
+
+  // ---- Find: every match lit, the current one brighter and scrolled to ----
+  const search = useCallback((q: string) => {
+    const all: Found[] = [];
+    pages.current.forEach((p, i) => { for (const hit of findInRuns(p.runs, q)) all.push({ page: i, hit }); });
+    setHits(all);
+    // start from the page you're on
+    const sc = scroller.current;
+    const top = sc ? sc.getBoundingClientRect().top : 0;
+    const from = all.findIndex((f) => pages.current[f.page].el.getBoundingClientRect().bottom > top);
+    setHitAt(Math.max(0, from));
+  }, []);
+  const range = (f: Found) => {
+    const divs = pages.current[f.page].layer.textDivs;
+    const node = (run: number, off: number): [Node, number] => {
+      const d = divs[run];
+      return d.firstChild ? [d.firstChild, Math.min(off, d.firstChild.textContent!.length)] : [d, 0];
+    };
+    const r = document.createRange();
+    r.setStart(...node(f.hit.from.run, f.hit.from.off));
+    r.setEnd(...node(f.hit.to.run, f.hit.to.off));
+    return r;
+  };
+  const lit = props.open && findOpen && query.trim() !== '';
+  useEffect(() => {
+    const hl = typeof CSS !== 'undefined' && 'highlights' in CSS ? CSS.highlights : null;
+    if (!hl || !lit) return;
+    const ranges = hits.map(range);
+    hl.set('pv-find', new Highlight(...ranges));
+    const on = ranges[hitAt];
+    if (on) hl.set('pv-find-on', new Highlight(on));
+    return () => { hl.delete('pv-find'); hl.delete('pv-find-on'); };
+  }, [lit, hits, hitAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const show = (i: number) => {
+    const f = hits[i], sc = scroller.current;
+    if (!f || !sc) return;
+    const box = range(f).getBoundingClientRect(), view = sc.getBoundingClientRect();
+    if (box.top < view.top + 60 || box.bottom > view.bottom - 40) sc.scrollTop += box.top - view.top - sc.clientHeight / 3;
+    if (box.left < view.left || box.right > view.right) sc.scrollLeft += box.left - view.left - sc.clientWidth / 3;
+  };
+  useEffect(() => { if (lit) show(hitAt); }, [hitAt, hits]); // eslint-disable-line react-hooks/exhaustive-deps
+  const next = (dir: 1 | -1) => { if (hits.length) setHitAt((i) => (i + dir + hits.length) % hits.length); };
+  const openFind = () => {
+    setFindOpen(true);
+    requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+    // the selected words are what you're looking for, as in every other app
+    const sel = getSelection()?.toString().trim();
+    if (sel && !sel.includes('\n') && sel.length < 200) { setQuery(sel); search(sel); }
+  };
+  const closeFind = () => { setFindOpen(false); scroller.current?.focus({ preventScroll: true }); };
+
+  // ---- the app's keys while this shows: Find and zoom are the PDF's ----
+  const take = useRef<PageCmd>(() => false);
+  take.current = (id) => {
+    if (id === 'find') openFind();
+    else if (id === 'zoomIn') step(1);
+    else if (id === 'zoomOut') step(-1);
+    else if (id === 'zoomReset') zoomTo(1);
+    else return false;
+    return true;
+  };
+  useEffect(() => {
+    if (!props.open) return;
+    const fn: PageCmd = (id) => take.current(id);
+    props.cmd.current = fn;
+    scroller.current?.focus({ preventScroll: true });
+    return () => { if (props.cmd.current === fn) props.cmd.current = null; };
+  }, [props.open, props.cmd]);
+
+  const onKey = (e: React.KeyboardEvent) => {
+    const mod = IS_MAC ? e.metaKey : e.ctrlKey;
+    const typing = e.target instanceof HTMLInputElement;
+    // select all: the PDF's text, not the toolbar's
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && !typing && host.current) { e.preventDefault(); getSelection()?.selectAllChildren(host.current); }
+    else if (e.key === 'Escape' && findOpen) { e.preventDefault(); e.stopPropagation(); closeFind(); }
+  };
+
+  const zoomPct = `${Math.round(scale * 100)}%`;
+  const findCount = query.trim() ? (hits.length ? `${hitAt + 1}/${hits.length}` : 'No results') : '';
+  return (
+    <section className={`sd pdfv${props.open ? ' open' : ''}`} aria-label={props.file.name} aria-hidden={!props.open} inert={!props.open} onKeyDown={onKey}>
+      <header className="pv-bar">
+        <span className="pv-name" title={props.file.name}><SvgIcon name="doc" />{props.file.name}</span>
+        {count > 0 && (
+          <span className="pv-pages" title="Page you're on, of how many. Type a page and press Enter to go there">
+            <input className="pv-pg" aria-label="Page" inputMode="numeric" value={pageDraft ?? String(at)} onFocus={(e) => e.target.select()}
+              onChange={(e) => setPageDraft(e.target.value.replace(/\D/g, ''))}
+              onKeyDown={(e) => { if (e.key === 'Enter') { goPage(Number(pageDraft || at)); setPageDraft(null); e.currentTarget.blur(); } else if (e.key === 'Escape') { setPageDraft(null); e.currentTarget.blur(); } }}
+              onBlur={() => setPageDraft(null)} />
+            <span>of {count}</span>
+          </span>
+        )}
+        <span className="pv-zoom">
+          <button title="Zoom out" aria-label="Zoom out" onClick={() => step(-1)}>−</button>
+          <button className="pv-pct" title="Actual size" onClick={() => zoomTo(1)}>{zoomPct}</button>
+          <button title="Zoom in" aria-label="Zoom in" onClick={() => step(1)}>+</button>
+        </span>
+        <button className="pv-ic" title={`Find (${IS_MAC ? '⌘' : 'Ctrl+'}F)`} aria-label="Find" onClick={openFind}><SvgIcon name="search" /></button>
+        <button className="hm-act pv-edit" title="Read it into a Falcon document in Verbatim styles, to cut cards from it" onClick={props.onConvert}><SvgIcon name="pen" /><span>Edit as document</span></button>
+      </header>
+      {findOpen && (
+        <div className="findbar pv-find">
+          <div className="fb-row">
+            <SvgIcon name="search" />
+            <input ref={findInput} placeholder="Find in PDF" value={query} onChange={(e) => { setQuery(e.target.value); search(e.target.value); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); next(e.shiftKey ? -1 : 1); } }} />
+            <span className="count">{findCount}</span>
+            <button title="Previous (⇧Enter)" aria-label="Previous" onMouseDown={(e) => { e.preventDefault(); next(-1); }}><Icon name="chevronUp" /></button>
+            <button title="Next (Enter)" aria-label="Next" onMouseDown={(e) => { e.preventDefault(); next(1); }}><Icon name="chevron" /></button>
+            <button title="Close find (Esc)" aria-label="Close find" onMouseDown={(e) => { e.preventDefault(); closeFind(); }}><Icon name="x" /></button>
+          </div>
+        </div>
+      )}
+      <div ref={scroller} className="pv-scroll" tabIndex={-1} onScroll={onScroll}>
+        {err ? <p className="pv-err">{err}</p> : <div ref={host} className="pv-col" style={{ '--total-scale-factor': scale * CSS_PX } as React.CSSProperties} />}
+      </div>
+    </section>
+  );
+}

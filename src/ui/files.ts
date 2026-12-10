@@ -4,14 +4,22 @@ import { P, pref } from '../editor/prefs';
 import { trimSoon } from './quiet';
 
 export type DocMeta = { name: string; path?: string };
+/** What Open gives back: a document, or a PDF to read as itself (PdfView), which "Edit as document" reads into one. */
+export type Opened = { doc: PMNode; meta: DocMeta } | { pdf: { name: string; data: Uint8Array } };
+const isPdfBytes = (d: Uint8Array) => d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46; // %PDF
 
 /** Open a .docx or PDF: the native dialog in Electron, a file input on the web. */
-export async function openDocument(): Promise<{ doc: PMNode; meta: DocMeta } | null> {
+export async function openDocument(): Promise<Opened | null> {
   let file: { name: string; path?: string; data: Uint8Array } | null;
   if (bridge.openFile) file = await bridge.openFile();
   else file = await pickFile();
   if (!file) return null;
-  return readDocument(file);
+  return readFile(file);
+}
+
+/** A file's bytes as what Open shows: a PDF as itself, a .docx as a document. */
+export function readFile(file: { name: string; path?: string; data: Uint8Array }): Promise<Opened> {
+  return isPdfBytes(file.data) ? Promise.resolve({ pdf: { name: file.name.replace(/\.pdf$/i, ''), data: file.data } }) : readDocument(file);
 }
 
 /**
@@ -20,7 +28,7 @@ export async function openDocument(): Promise<{ doc: PMNode; meta: DocMeta } | n
  */
 export async function readDocument(file: { name: string; path?: string; data: Uint8Array }): Promise<{ doc: PMNode; meta: DocMeta }> {
   const d = file.data;
-  if (d[0] === 0x25 && d[1] === 0x50 && d[2] === 0x44 && d[3] === 0x46) { // %PDF
+  if (isPdfBytes(d)) {
     const doc = await (await import('../pdf/import')).pdfToDoc(d);
     trimSoon();
     return { doc, meta: { name: file.name.replace(/\.pdf$/i, '') } };
@@ -42,9 +50,15 @@ export function fileError(e: unknown, writing = false): Error {
   return new Error(m);
 }
 
-/** A .docx dropped on the page, read from its bytes (the web build: no path, so Save asks where). */
-export async function openBytes(name: string, data: Uint8Array): Promise<{ doc: PMNode; meta: DocMeta }> {
-  return readDocument({ name, data });
+/** A .docx or PDF dropped on the page, read from its bytes (the web build: no path, so Save asks where). */
+export async function openBytes(name: string, data: Uint8Array): Promise<Opened> {
+  return readFile({ name, data });
+}
+
+/** A file by path as Open shows it: a PDF the OS handed Falcon as itself. */
+export async function openPathFile(path: string): Promise<Opened> {
+  if (!bridge.openPath) throw new Error('Use Open to pick this file');
+  return readFile(await bridge.openPath(path).catch((e: unknown) => { throw fileError(e); }));
 }
 
 /** Reopen a recent file by path (desktop only; the main process only allows files picked before). */

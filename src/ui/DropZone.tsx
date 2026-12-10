@@ -3,7 +3,7 @@ import { reducedMotion } from './motion';
 import './drop-zone.css';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const PDF = 'application/pdf'; // opens too, read into a new document in Verbatim styles
+const PDF = 'application/pdf'; // opens too, in a tab to read (PdfView)
 type Look = 'off' | 'open' | 'reject' | 'taking';
 
 /** What a drag carries, from its item types (names only show up on the drop). Images are the editor's (images.ts). */

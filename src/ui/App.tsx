@@ -27,7 +27,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { newFileName, openBytes, openDocument, speechFileName, openPath, saveDocument, type DocMeta } from './files';
+import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
 import type { Ctx } from './cc-sources';
@@ -39,6 +39,7 @@ import { isReading, toggleRead } from '../editor/read';
 import { canGoBack, linkBack } from '../editor/card-links';
 import { Home } from './Home';
 import type { SdTab } from './SpeechDrop';
+import type { PageCmd, PdfFile } from './PdfView';
 import './display'; // the display settings (fonts, sizes, root classes) apply at startup
 import './theme'; // so does the saved theme (Settings and the command center, which also import it, load later)
 import { aiService, formatCite, reformatCites, reformatCount, usePreset } from '../editor/ai-cite';
@@ -103,6 +104,7 @@ const CommandCenter = later(() => import('./CommandCenter').then((m) => m.Comman
 const Palette = later(() => import('./Palette').then((m) => m.Palette));
 const CardSearch = later(() => import('./CardSearch').then((m) => m.CardSearch));
 const SpeechDrop = later(() => import('./SpeechDrop').then((m) => m.SpeechDrop));
+const PdfView = later(() => import('./PdfView').then((m) => m.PdfView));
 const ComparePanel = later(() => import('./ComparePanel').then((m) => m.ComparePanel));
 const QuickCardsManager = later(() => import('./QuickCards').then((m) => m.QuickCardsManager));
 const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCard), (p) => p.req !== null);
@@ -385,8 +387,8 @@ export function App() {
   const [findOpen, setFindOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(() => pref(P.openHome) && !start.slot);
   // the SpeechDrop tabs, one per room (or the lobby), each a row in the rail after the docs; `sdLit` is the one
-  // covering the page, as Home does. Home and it never both show.
-  const [sdTabs, setSdTabs] = useState<{ key: number; info: SdTab }[]>([]);
+  // covering the page, as Home does. Home and it never both show. A PDF opened to read is one of these tabs too (`pdf`).
+  const [sdTabs, setSdTabs] = useState<{ key: number; info: SdTab; pdf?: PdfFile }[]>([]);
   const [sdLit, setSdLit] = useState<number | null>(null);
   const sdOn = sdLit !== null;
   const sdTabsRef = useRef(sdTabs), sdLitRef = useRef(sdLit), sdOnRef = useRef(sdOn), sdLast = useRef<number | null>(null), sdNext = useRef(0);
@@ -411,10 +413,17 @@ export function App() {
   }, [showSd]);
   /** The SpeechDrop tab last shown, else the last one, else a new one. */
   const openSd = useCallback(() => {
-    const t = sdTabsRef.current;
+    const t = sdTabsRef.current.filter((x) => !x.pdf);
     const key = t.some((x) => x.key === sdLast.current) ? sdLast.current : t.at(-1)?.key;
     if (key === undefined || key === null) newSd(); else showSd(key);
   }, [newSd, showSd]);
+  /** A PDF to read, in a tab of its own; Find and zoom keys go to it while it shows (`pageCmd`). */
+  const openPdf = useCallback((pdf: PdfFile) => {
+    const key = sdNext.current++;
+    setSdTabs((t) => [...t, { key, info: { room: null, fresh: 0 }, pdf }]);
+    showSd(key);
+  }, [showSd]);
+  const pageCmd = useRef<PageCmd | null>(null);
   /** Before acting on the open doc: take Home or SpeechDrop off it, so the change is seen. */
   const showEditor = () => { setHomeOpen(false); setSdLit(null); };
   const closeSd = useCallback((key = sdLitRef.current) => {
@@ -1222,7 +1231,8 @@ export function App() {
   /** `path` opens in another window: the one that has it, or a new one when Open files in new windows wants that. */
   const elsewhere = useCallback((path?: string, card?: CardSpot) => !!path && !openedPath(path) && !!bridge.openWindow?.({ path, card, alone: wantsWindow() }), [wantsWindow]);
   /** Resolves false only when Slots' Open into… was cancelled. */
-  const opened = useCallback((r: { doc: PMNode; meta: DocMeta }, source: DocSource): Promise<boolean> => {
+  const opened = useCallback((r: Opened, source: DocSource): Promise<boolean> => {
+    if ('pdf' in r) { track('doc_opened', { source, pdf: true }); openPdf(r.pdf); flash(`Opened ${r.pdf.name}`); return Promise.resolve(true); }
     setRecents((list) => noteRecent(list, r.doc, r.meta));
     if (elsewhere(r.meta.path)) return Promise.resolve(true);
     const already = openedPath(r.meta.path);
@@ -1243,7 +1253,15 @@ export function App() {
     // a restore or a template's set of files stacks up without a question each
     if (source === 'restore' || source === 'template') { go(); return Promise.resolve(true); }
     return intoSlot(r.meta.name, go);
-  }, [addDoc, switchTo, flash, elsewhere]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [addDoc, switchTo, flash, elsewhere, openPdf]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** A PDF being read, read into a Falcon document (Verbatim styles) to cut cards from. */
+  const editPdf = useCallback(async (pdf: PdfFile) => {
+    try {
+      const doc = await (await import('../pdf/import')).pdfToDoc(pdf.data);
+      showEditor();
+      void opened({ doc, meta: { name: pdf.name } }, 'dialog');
+    } catch (e) { flash(`Couldn't read ${pdf.name} into a document: ${(e as Error).message}`); }
+  }, [opened, flash]); // eslint-disable-line react-hooks/exhaustive-deps
   const fileNew = useCallback(() => {
     track('doc_new');
     if (wantsWindow()) bridge.openWindow!({ alone: true }); else void intoSlot('Untitled', () => addDoc(emptyDoc(), { name: 'Untitled' }));
@@ -1680,6 +1698,7 @@ export function App() {
 
   /** The app's own commands, by binding id: its keys and the command center both run them here. */
   const appCommand = useCallback((id: string) => {
+    if (sdOnRef.current && pageCmd.current?.(id)) return; // a PDF showing: Find and zoom are its own
     if (id === 'nextDoc' || id === 'prevDoc') cycle(id === 'nextDoc' ? 1 : -1);
     else if (id === 'recentDoc' || id === 'recentDocBack') recent(id === 'recentDoc' ? 1 : -1);
     else if (id === 'save' || id === 'saveAs') void fileSave(id === 'saveAs');
@@ -1933,7 +1952,7 @@ export function App() {
     pathQueue.current = pathQueue.current.then(async () => {
       for (const p of paths) {
         if (quiet && openedPath(p)) continue;
-        try { if (!elsewhere(p)) opened(await openPath(p), quiet ? 'restore' : source); }
+        try { if (!elsewhere(p)) opened(await openPathFile(p), quiet ? 'restore' : source); }
         catch (e) { if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
       }
     });
@@ -2120,7 +2139,7 @@ export function App() {
       <div className="covered" inert={modal}>
       <Rail home={homeOpen} settings={settingsOpen} docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc} onMove={moveDoc}
         group={slotsOn ? null : group} onSplit={splitWith} onUnjoin={unjoin} flash={flash}
-        sd={sdTabs.map((x) => ({ key: x.key, on: sdLit === x.key, name: x.info.room?.name ?? 'SpeechDrop', fresh: x.info.fresh }))} onSd={showSd} onSdClose={closeSd}
+        sd={sdTabs.map((x) => ({ key: x.key, on: sdLit === x.key, name: x.pdf?.name ?? x.info.room?.name ?? 'SpeechDrop', fresh: x.info.fresh, pdf: !!x.pdf }))} onSd={showSd} onSdClose={closeSd}
         onHome={() => setHomeOpen((h) => !h)} onSettings={() => setSettingsOpen((s) => !s)} cards={sharing.cards} invites={sharing.invites}
         onSharing={() => { if (locked()) return; setShareTab(!sharing.cards && sharing.invites ? 'live' : 'cards'); }} update={update} onUpdate={installUpdate} checking={checking} onCheck={bridge.checkUpdate && checkUpdate} />
       </div>
@@ -2193,7 +2212,9 @@ export function App() {
       </div>
 
       <div className="covered" inert={modal}>
-      {sdTabs.map((x) => (
+      {sdTabs.map((x) => x.pdf ? (
+        <PdfView key={x.key} file={x.pdf} open={sdLit === x.key} cmd={pageCmd} onConvert={() => void editPdf(x.pdf!)} />
+      ) : (
         <SpeechDrop key={x.key} open={sdLit === x.key} docName={name} exportDoc={exportActive} onOpenDocx={openFromSd} onTab={(t) => sdInfo(x.key, t)} flash={flash} confirm={confirmAsk}
           onShow={() => showSd(x.key)} onAnother={newSd} openElsewhere={(code) => sdElsewhere(x.key, code)} />
       ))}
@@ -2260,7 +2281,7 @@ const clock = (sec: number) => { const s = Math.round(sec); return `${Math.floor
 
 type DocRow = { id: number; name: string; path?: string; dirty: boolean; speech: boolean };
 /** A SpeechDrop tab's row: lit or not, the room's name, and how many files came that you haven't seen. */
-type SdRow = { key: number; on: boolean; name: string; fresh: number };
+type SdRow = { key: number; on: boolean; name: string; fresh: number; pdf?: boolean };
 function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onMove: (id: number, to: number) => void;
   group: number[] | null; onSplit: (id: number) => void; onUnjoin: () => void; flash: (m: string) => void; sd: SdRow[]; onSd: (key: number) => void; onSdClose: (key: number) => void; onHome: () => void; onSettings: () => void; cards: number; invites: number; onSharing: () => void; update: UpdateInfo | null; onUpdate: () => void; checking: boolean; onCheck?: () => void }) {
   // hovering the file icons slides the files panel out beside the rail, its rows level with the
@@ -2440,7 +2461,7 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
   };
 
   const isOn = (d: DocRow) => d.id === props.active && !props.home && !props.sd.some((s) => s.on);
-  const sdLabel = (sd: SdRow) => `SpeechDrop${sd.name !== 'SpeechDrop' ? `: ${sd.name}` : ''}${sd.fresh ? ` (${sd.fresh} new)` : ''}`;
+  const sdLabel = (sd: SdRow) => sd.pdf ? `PDF: ${sd.name}` : `SpeechDrop${sd.name !== 'SpeechDrop' ? `: ${sd.name}` : ''}${sd.fresh ? ` (${sd.fresh} new)` : ''}`;
   const sdTip = titled('SpeechDrop', 'speechdrop', 'the room\'s files, live. Middle-click to close');
   return (
     <nav className="fstrip" aria-label="Open documents" data-wide={wide || undefined}>
@@ -2459,11 +2480,11 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
         ))}
         {props.sd.map((sd) => (
           <div key={`sd${sd.key}`} className="doc-row sd-tab" data-on={sd.on || undefined}>
-            <button className="fs-b doc-nm" role="tab" aria-selected={sd.on} aria-label={sdLabel(sd)} title={sdTip} data-on={sd.on || undefined}
+            <button className="fs-b doc-nm" role="tab" aria-selected={sd.on} aria-label={sdLabel(sd)} title={sd.pdf ? `${sd.name} (PDF). Middle-click to close` : sdTip} data-on={sd.on || undefined}
               onClick={() => props.onSd(sd.key)} onAuxClick={(e) => { if (e.button === 1) props.onSdClose(sd.key); }}>
-              <SvgIcon name="inbox" />{wide && <span className="lbl">{sd.name}</span>}{sd.fresh > 0 && <i className="dot new" aria-hidden="true" />}
+              <SvgIcon name={sd.pdf ? 'doc' : 'inbox'} />{wide && <span className="lbl">{sd.name}</span>}{sd.fresh > 0 && <i className="dot new" aria-hidden="true" />}
             </button>
-            {wide && <button tabIndex={-1} className="doc-x" title="Close SpeechDrop" onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>}
+            {wide && <button tabIndex={-1} className="doc-x" title={sd.pdf ? 'Close' : 'Close SpeechDrop'} onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>}
           </div>
         ))}
       </div>
@@ -2485,9 +2506,9 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
           {props.sd.map((sd) => (
             <div key={`sd${sd.key}`} className="files-r" data-on={sd.on || undefined}>
               <button tabIndex={-1} className="files-b" onClick={() => props.onSd(sd.key)} onAuxClick={(e) => { if (e.button === 1) props.onSdClose(sd.key); }}>
-                <SvgIcon name="inbox" /><span className="nm">{sd.name}</span>{sd.fresh > 0 && <i className="dot new" />}
+                <SvgIcon name={sd.pdf ? 'doc' : 'inbox'} /><span className="nm">{sd.name}</span>{sd.fresh > 0 && <i className="dot new" />}
               </button>
-              <button tabIndex={-1} className="files-x" title="Close SpeechDrop" onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>
+              <button tabIndex={-1} className="files-x" title={sd.pdf ? 'Close' : 'Close SpeechDrop'} onClick={() => props.onSdClose(sd.key)}><SvgIcon name="x" /></button>
             </div>
           ))}
         </div>

@@ -27,7 +27,7 @@ export type WindowStart = { slot: string; alone?: boolean; path?: string; card?:
 export type SpeechAnswer = { ok: boolean; error?: string; docTitle?: string; undo?: string; note?: string };
 export type FalconBridge = {
   readClipboardText?: () => Promise<string>;
-  /** A picked file; a PDF comes without a path (it becomes a new document, saved as a .docx). */
+  /** A picked file; a PDF comes without a path (it opens to read, and "Edit as document" makes a new .docx of it). */
   openFile?: () => Promise<{ name: string; path?: string; data: Uint8Array } | null>;
   openPath?: (path: string) => Promise<{ name: string; path?: string; data: Uint8Array }>;
   /** Pick .docx files in the native dialog for a template, which lets openPath read them from then on. Returns their paths. */
