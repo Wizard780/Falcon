@@ -155,10 +155,12 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     const sc = scroller.current, was = scaleRef.current;
     if (!sc || !was || next === was) return;
     const mid = (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight;
+    const midX = (sc.scrollLeft + sc.clientWidth / 2) / sc.scrollWidth; // the page grows around the middle of the window, not its left edge
     scaleRef.current = next;
     setScale(next);
     for (const p of pages.current) fit(p, next);
     sc.scrollTop = mid * sc.scrollHeight - sc.clientHeight / 2;
+    sc.scrollLeft = midX * sc.scrollWidth - sc.clientWidth / 2;
     for (const n of visible.current) paint(n);
   }, [paint]);
   const step = (dir: 1 | -1) => {

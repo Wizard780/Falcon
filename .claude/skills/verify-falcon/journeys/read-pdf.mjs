@@ -47,6 +47,12 @@ await page.waitForTimeout(500);
 const w1 = await page.locator('.pv-page').first().evaluate((e) => e.offsetWidth);
 f.want(w1 > w0, `zoom in widens the page ${w0} -> ${w1} (${await page.locator('.pv-pct').textContent()})`);
 f.want(await page.locator('.doc-row .doc-nm[aria-label="Untitled"]').count() >= 0, 'editor untouched');
+// the + button up to 300%: the page grows around the window's middle, not off to the right
+for (let i = 0; i < 8 && (await page.locator('.pv-pct').textContent()) !== '300%'; i++) { await page.click('.pv-zoom button[aria-label="Zoom in"]'); await page.waitForTimeout(150); }
+const off = await page.evaluate(() => { const sc = document.querySelector('.pv-scroll').getBoundingClientRect(); const pg = [...document.querySelectorAll('.pv-page')].find((e) => e.getBoundingClientRect().bottom > sc.top + 100).getBoundingClientRect(); return Math.round((pg.left + pg.right) / 2 - (sc.left + sc.right) / 2); });
+f.want(Math.abs(off) <= 4, `zoomed to ${await page.locator('.pv-pct').textContent()} the page stays centered (off by ${off}px)`);
+await f.shot('zoom-300');
+await page.keyboard.press(`${MOD}+0`);
 // page jump
 if (n > 1) {
   await page.locator('.pv-pg').fill(String(n));
