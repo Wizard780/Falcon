@@ -194,7 +194,7 @@ function OutlineSection(props: SectionProps) {
           {props.folded && <span className="ol-fold-ct">{items.filter((it) => it.level === 4).length}</span>}
           <div ref={lvRef} className="lv" role="group" aria-label="Outline depth">
             <span ref={hlRef} className="lv-hl" />
-            {[1, 2, 3, 4].map((l) => { const t = `Show ${['pockets', 'down to hats', 'down to blocks', 'down to tags'][l - 1]}`; return <button key={l} data-lv={l} data-on={props.depth === l || undefined} aria-label={t} title={`${t} (heading levels 1${l > 1 ? `–${l}` : ''})`} onClick={() => { props.onDepth(l); setRelevel((n) => n + 1); }}>{l}</button>; })}
+            {[1, 2, 3, 4].map((l) => { const t = `Show ${['pockets', 'down to hats', 'down to blocks', 'down to tags'][l - 1]}`; return <button key={l} data-lv={l} data-on={props.depth === l || undefined} aria-label={t} title={`${t} (${l} level${l > 1 ? 's' : ''} of headings; a level the file skips doesn't count)`} onClick={() => { props.onDepth(l); setRelevel((n) => n + 1); }}>{l}</button>; })}
           </div>
           <button className="sb-ico" title="Search the outline" aria-label="Search the outline" onClick={() => (query === null ? setQuery('') : close())}><SvgIcon name="search" /></button>
         </div>
@@ -231,6 +231,40 @@ type RowsProps = {
   follow: boolean;
 };
 type Drag = { heads: number[]; x: number; y: number; on: boolean; gap: number | null; raf: number; end?: (ok: boolean) => void };
+
+/**
+ * The outline's rows at a depth. Depth counts steps of nesting, not heading levels: depth 2 is a heading and what's right
+ * under it, whatever that is, so a pocket of tags (an O/V) shows its tags, and a file without hats shows its blocks at
+ * "down to hats". Headings past the depth show under one opened by hand, and search matches always show.
+ */
+export function outlineRows(items: OutlineItem[], depth: number, folded: Set<string>, opened: Set<string>, keep: boolean[] | null, hide: boolean) {
+  const rows: { item: OutlineItem; i: number; open: boolean }[] = [];
+  // each heading's step of nesting: 1 for a top heading, one more than the heading it sits under
+  const nest: number[] = [];
+  const above: number[] = [];
+  for (const it of items) {
+    while (above.length && above[above.length - 1] >= it.level) above.pop();
+    above.push(it.level);
+    nest.push(above.length);
+  }
+  let hideBelow = Infinity;
+  const parents: { level: number; byHand: boolean }[] = [];
+  items.forEach((item, i) => {
+    if (keep && hide) { if (keep[i]) rows.push({ item, i, open: item.hasKids }); return; }
+    const forced = !!keep?.[i];
+    if (item.level > hideBelow && !forced) return;
+    if (item.level <= hideBelow) hideBelow = Infinity;
+    while (parents.length && parents[parents.length - 1].level >= item.level) parents.pop();
+    // past the depth, a heading shows only under one you opened by hand (or when it's a search match)
+    if (!forced && nest[i] > depth && !parents[parents.length - 1]?.byHand) { hideBelow = item.level; return; }
+    const byHand = opened.has(item.key);
+    const open = item.hasKids && (folded.has(item.key) ? false : nest[i] < depth || byHand);
+    rows.push({ item, i, open });
+    parents.push({ level: item.level, byHand: open && nest[i] >= depth });
+    if (!open && hideBelow === Infinity) hideBelow = item.level;
+  });
+  return rows;
+}
 
 const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits, hide, step, numbers, getView, onJump, flash, visible, follow }: RowsProps) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
@@ -291,26 +325,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   }, [items, hits]);
   const hitSet = useMemo(() => new Set(hits ?? []), [hits]);
 
-  const rows = useMemo(() => {
-  const rows: { item: OutlineItem; i: number; open: boolean }[] = [];
-  let hideBelow = Infinity;
-  const parents: { level: number; byHand: boolean }[] = [];
-  items.forEach((item, i) => {
-    if (keep && hide) { if (keep[i]) rows.push({ item, i, open: item.hasKids }); return; }
-    const forced = !!keep?.[i];
-    if (item.level > hideBelow && !forced) return;
-    if (item.level <= hideBelow) hideBelow = Infinity;
-    while (parents.length && parents[parents.length - 1].level >= item.level) parents.pop();
-    // past the depth, a heading shows only under one you opened by hand (or when it's a search match)
-    if (!forced && item.level > depth && !parents[parents.length - 1]?.byHand) { hideBelow = item.level; return; }
-    const byHand = opened.has(keyOf(item));
-    const open = item.hasKids && (folded.has(keyOf(item)) ? false : item.level < depth || byHand);
-    rows.push({ item, i, open });
-    parents.push({ level: item.level, byHand: open && item.level >= depth });
-    if (!open && hideBelow === Infinity) hideBelow = item.level;
-  });
-  return rows;
-  }, [items, depth, folded, opened, keep, hide]);
+  const rows = useMemo(() => outlineRows(items, depth, folded, opened, keep, hide), [items, depth, folded, opened, keep, hide]);
   const toggle = (item: OutlineItem, open: boolean) => {
     const k = keyOf(item);
     if (open) { setFolded((s) => new Set(s).add(k)); setOpened((s) => { const n = new Set(s); n.delete(k); return n; }); }
