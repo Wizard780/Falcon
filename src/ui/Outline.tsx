@@ -386,7 +386,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     return () => { cancelAnimationFrame(raf); s.removeEventListener('scroll', soon); ro?.disconnect(); };
   }, [rows.length > 0, visible]);
 
-  // the spine bends out beside the active row (and glides there); the list scrolls to keep it in view
+  // the spine bends out beside the active row (and glides there)
   useLayoutEffect(() => {
     const list = listRef.current, sp = spineRef.current;
     if (!list || !sp) return;
@@ -399,12 +399,18 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       sp.lit(litRow < 0 ? null : row?.isConnected ? row.offsetTop + row.offsetHeight / 2 : litRow * ROW_H + ROW_H / 2, ready);
     };
     placeRef.current();
-    if (litRow < 0) return;
-    const rowTop = row ? row.offsetTop : litRow * ROW_H;
-    const rowH = row ? row.offsetHeight : ROW_H;
-    if (!visible || !follow || dragRef.current?.on) return;
+  });
+
+  // scroll the list to keep the active row in view only when what's lit, the depth, or visibility changes —
+  // not on a virtual-window scroll update, fold, selection or menu open (which would snap the user back)
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || litRow < 0 || !visible || !follow || dragRef.current?.on) return;
     const s = scrollerOf(list);
     if (!s) return;
+    const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`);
+    const rowTop = row ? row.offsetTop : litRow * ROW_H;
+    const rowH = row ? row.offsetHeight : ROW_H;
     // the header stays put over the top of the pane's scroll; a stacked file's own list starts under its header
     const head = s.classList.contains('ol-body') ? 0 : (list.closest('.ol-sec')?.querySelector('.ol-top') as HTMLElement | null)?.offsetHeight ?? 0;
     const st = s.getBoundingClientRect();
@@ -416,7 +422,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       return;
     }
     if (rtTop < st.top + head + 8 || rtBottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rtTop - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
-  });
+  }, [lit, depth, relevel, visible, follow]);
   // the spine only glides after the first placement
   useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true))); return () => cancelAnimationFrame(r); }, []);
   // a tag's card beside the pane (the list isn't there while the outline is empty; hiding the pane takes the preview with it)
