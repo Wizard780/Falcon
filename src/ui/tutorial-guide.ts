@@ -14,13 +14,13 @@ import { schema, type ParaStyle } from '../editor/schema';
 export const SAMPLE = {
   name: 'Tutorial',
   block: 'Practice card',
-  tag: 'Rural broadband raises small business growth',
-  cite: 'Rivera 24 (Dana Rivera, fellow at the Center for Regional Economics, "Connected Counties," Journal of Rural Policy, March 2024)',
-  author: 'Rivera 24',
-  body: 'Counties that gained fast internet between 2015 and 2022 saw new business filings rise faster than similar counties that did not. The effect was largest for firms with fewer than ten employees, which used the connection to reach customers outside their region. These gains held after controlling for population, income and existing industry.',
-  sentence: 'The effect was largest for firms with fewer than ten employees',
+  tag: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit',
+  cite: 'Varius 24 (Marcus Varius, fellow at the Collegium Loremense, "Dolor Sit Amet," Journal of Ipsum Studies, March 2024)',
+  author: 'Varius 24',
+  body: 'Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium. Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione. Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit.',
+  sentence: 'Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit',
   /** inside the sentence: the words the Emphasis step boxes */
-  emph: 'fewer than ten employees',
+  emph: 'quia voluptas sit aspernatur',
 };
 
 type Run = string | [string, ...string[]];

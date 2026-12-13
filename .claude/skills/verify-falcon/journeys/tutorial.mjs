@@ -45,12 +45,12 @@ const P = (n) => () => document.querySelector(`.ProseMirror > :nth-child(${n})`)
 const TARGETS = {
   'Home': ['.fstrip .sb-logo'],
   'Your open files': ['.fstrip .fs-docs'],
-  'Make a tag': [{ p: 'Rural broadband' }, '[data-tour="tag"]'],
-  'Mark the cite': [{ p: 'Rivera 24' }, '[data-tour="cite"]'],
-  'Underline': [{ p: 'Counties that gained' }, '[data-tour="underline"]'],
-  'Emphasis': [{ p: 'Counties that gained' }, '[data-tour="emphasis"]'],
-  'Highlight': [{ p: 'Counties that gained' }, '[data-tour="highlight"]'],
-  'Shrink': [{ p: 'Counties that gained' }, '[data-tour="shrink"]'],
+  'Make a tag': [{ p: 'Lorem ipsum dolor' }, '[data-tour="tag"]'],
+  'Mark the cite': [{ p: 'Varius 24' }, '[data-tour="cite"]'],
+  'Underline': [{ p: 'Sed ut perspiciatis' }, '[data-tour="underline"]'],
+  'Emphasis': [{ p: 'Sed ut perspiciatis' }, '[data-tour="emphasis"]'],
+  'Highlight': [{ p: 'Sed ut perspiciatis' }, '[data-tour="highlight"]'],
+  'Shrink': [{ p: 'Sed ut perspiciatis' }, '[data-tour="shrink"]'],
   'Colors': ['.toolbar [data-pop="highlight"]'],
   'The Card menu': ['.toolbar [data-pop="card"]'],
   'The Doc menu': ['.toolbar [data-pop="doc"]'],
@@ -123,7 +123,7 @@ want((await docNames(page)).includes('Tutorial'), 'it opened its sample document
 want(!(await page.evaluate(() => document.querySelector('.home')?.classList.contains('open'))), 'Home is out of the way while the tour runs');
 want((await stored(page)).seen === 'on', 'the seen flag is stored as soon as it starts');
 const sample0 = await page.evaluate(() => window.__falconMarkMap());
-want(sample0.startsWith('pocket: Welcome to Falcon\n') && sample0.includes('\nblock: Practice card\nnormal: Rural broadband raises small business growth\nnormal: Rivera 24 (Dana Rivera, fellow at the Center for Regional Economics, "Connected Counties," Journal of Rural Policy, March 2024)\nnormal: Counties that gained fast internet between 2015 and 2022 saw new business filings rise faster than similar counties that did not. The effect was largest for firms with fewer than ten employees, which used the connection to reach customers outside their region. These gains held after controlling for population, income and existing industry.\nhat: '),
+want(sample0.startsWith('pocket: Welcome to Falcon\n') && sample0.includes('\nblock: Practice card\nnormal: Lorem ipsum dolor sit amet, consectetur adipiscing elit\nnormal: Varius 24 (Marcus Varius, fellow at the Collegium Loremense, "Dolor Sit Amet," Journal of Ipsum Studies, March 2024)\nnormal: Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium. Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione. Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit.\nhat: '),
   'the sample is the Falcon guide, with the practice card unformatted under its block (tag line, cite line, body)');
 for (const h of ['hat: Build a speech', 'hat: Find your evidence', 'hat: Work with your team', 'tag: Each card starts with a tag', 'analytic: ', 'undertag: ']) want(sample0.includes(h), `the guide has "${h.trim()}"`);
 // a click outside the ring is held back: Settings doesn't open behind the welcome card
@@ -172,7 +172,7 @@ for (;;) {
   if (t === 'The outline') {
     const rows = await page.evaluate(() => [...document.querySelectorAll('.olp .sb-row.ol')].map((r) => r.className.match(/\bl(\d)\b/)?.[1] + ':' + r.textContent.trim()));
     want(rows.some((r) => r.startsWith('1:') && r.includes('Welcome to Falcon')) && rows.some((r) => r.startsWith('3:') && r.includes('Practice card')), `The outline: it lists the guide's headings, the practice block among them (${rows.length} rows)`);
-    want(rows.some((r) => r.startsWith('4:') && r.includes('Rural broadband')) && await depthNow(page) === '4', 'The outline: the depth is 4, so the tag made in step 4 shows under the block');
+    want(rows.some((r) => r.startsWith('4:') && r.includes('Lorem ipsum dolor')) && await depthNow(page) === '4', 'The outline: the depth is 4, so the tag made in step 4 shows under the block');
   }
   await shot(page, name);
   if (KEYS[t]) {
@@ -203,8 +203,8 @@ want(!(await page.evaluate(() => !!document.querySelector('.cf-back, [role="aler
 want(await page.evaluate(() => document.querySelector('.home')?.classList.contains('open')), 'Home is back, as it was before the tour');
 await page.waitForTimeout(1500); // the crash-recovery copy is written when the page is idle
 let s = await stored(page);
-want(!s.autosave.includes('Rivera') && !s.recents.includes('Tutorial') && !s.recents.includes('Rivera'), 'the sample is in neither crash recovery nor recents');
-want(!sampleEnd.includes('Rivera'), 'the editor holds the doc it had before, not the sample');
+want(!s.autosave.includes('Varius') && !s.recents.includes('Tutorial') && !s.recents.includes('Varius'), 'the sample is in neither crash recovery nor recents');
+want(!sampleEnd.includes('Varius'), 'the editor holds the doc it had before, not the sample');
 await ctx.close(); // writes the video
 const webm = fs.readdirSync(video).find((f) => f.endsWith('.webm'));
 if (webm) { fs.renameSync(path.join(video, webm), path.join(out, 'tour.webm')); if (SHOTS) fs.copyFileSync(path.join(out, 'tour.webm'), path.join(SHOTS, 'tour.webm')); }
@@ -292,7 +292,7 @@ await page.waitForTimeout(200);
 want(!(await page.evaluate(() => window.__falconMarkMap())).includes('edited'), 'Mod-Z in the seed still undoes the edit from before the tours');
 await page.waitForTimeout(1500);
 s = await stored(page);
-want(s.autosave.includes('seed') && !s.autosave.includes('Rivera') && !s.recents.includes('Tutorial'), 'crash recovery has the seed and not the sample; recents have no sample');
+want(s.autosave.includes('seed') && !s.autosave.includes('Varius') && !s.recents.includes('Tutorial'), 'crash recovery has the seed and not the sample; recents have no sample');
 await ctx.close();
 
 // ---------- 4. the light theme (Replay, since a stored theme isn't a fresh profile) ----------
