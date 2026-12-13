@@ -170,7 +170,7 @@ bind('App', [
   { id: 'searchCards', label: 'Search cards', key: 'Mod-Shift-k' },
   { id: 'outline', label: 'Show or hide the outline', key: 'Mod-\\' }, { id: 'find', label: 'Find', key: 'Mod-f' },
   { id: 'zoomIn', label: 'Zoom in', key: 'Mod-=' }, { id: 'zoomOut', label: 'Zoom out', key: 'Mod--' }, { id: 'zoomReset', label: 'Actual size', key: 'Mod-0' },
-  { id: 'tutorial', label: 'Replay tutorial' },
+  { id: 'tutorial', label: 'Replay tutorial' }, { id: 'guide', label: 'Open Falcon guide' },
 ]);
 bind('Files', [
   { id: 'new', label: 'New document', key: 'Mod-n' }, { id: 'newSpeech', label: 'New speech doc', key: 'Mod-Shift-n' },

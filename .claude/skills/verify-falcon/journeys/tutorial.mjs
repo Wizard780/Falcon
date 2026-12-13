@@ -45,37 +45,53 @@ const P = (n) => () => document.querySelector(`.ProseMirror > :nth-child(${n})`)
 const TARGETS = {
   'Home': ['.fstrip .sb-logo'],
   'Your open files': ['.fstrip .fs-docs'],
-  'Make a tag': [{ p: 'Rural broadband' }, '[data-tour="tag"]'],
-  'Mark the cite': [{ p: 'Rivera 24' }, '[data-tour="cite"]'],
-  'Underline': [{ p: 'Counties that gained' }, '[data-tour="underline"]'],
-  'Highlight': [{ p: 'Counties that gained' }, '[data-tour="highlight"]'],
+  'Make a tag': [{ p: 'Lorem ipsum dolor' }, '[data-tour="tag"]'],
+  'Mark the cite': [{ p: 'Varius 24' }, '[data-tour="cite"]'],
+  'Underline': [{ p: 'Sed ut perspiciatis' }, '[data-tour="underline"]'],
+  'Emphasis': [{ p: 'Sed ut perspiciatis' }, '[data-tour="emphasis"]'],
+  'Highlight': [{ p: 'Sed ut perspiciatis' }, '[data-tour="highlight"]'],
+  'Shrink': [{ p: 'Sed ut perspiciatis' }, '[data-tour="shrink"]'],
+  'Colors': ['.toolbar [data-pop="highlight"]'],
+  'The Card menu': ['.toolbar [data-pop="card"]'],
+  'The Doc menu': ['.toolbar [data-pop="doc"]'],
   'Headings': ['[data-tour="styles"]'],
   'The outline': ['.olp.shown'],
+  'Search the outline': ['.olp.shown [aria-label="Search the outline"]'],
   'Read mode': ['.tools [aria-label="Read mode"]'],
+  'The status bar': ['footer.status'],
   'Save a copy': ['.tools [aria-label="Save As…"]'],
   'The timer': ['.timer.clock'],
+  'Speech and timers': ['.st .st-body section'],
   'Your folders': ['.st .st-body section'],
   'Templates': ['.st .st-body section'],
+  'Quick cards': ['.st .st-body section'],
+  'Keybindings': ['.st .st-body section'],
+  'Bring your settings': [{ sec: 'Transfer' }],
+  'Sharing': ['.fstrip .share-b'],
   'The command center': ['.cc'],
   'Search': ['.tools [aria-label="Find"]'],
   'Send to speech': ['.tools [aria-label="Speech doc"]'],
   'Settings': ['.fstrip [aria-label="Settings"]'],
 };
-const KEYS = { 'Make a tag': 'F7', 'Mark the cite': 'F8', 'Underline': 'F9', 'Highlight': 'F11', 'The command center': `${MOD}+Shift+Space` };
-const NAMES = ['welcome', 'home', 'files', 'tag', 'cite', 'underline', 'highlight', 'headings', 'outline', 'read-mode', 'save-as', 'timer', 'command-center', 'search', 'send', 'folders', 'templates', 'settings'];
+// the Settings page each settings step opens, as its header names it
+const PAGES = { 'Speech and timers': 'Speech and timers', 'Your folders': 'File search', 'Templates': 'Templates', 'Quick cards': 'Quick cards', 'Keybindings': 'Keybindings', 'Bring your settings': 'General' };
+const KEYS = { 'Make a tag': 'F7', 'Mark the cite': 'F8', 'Underline': 'F9', 'Emphasis': 'F10', 'Highlight': 'F11', 'Shrink': `${MOD}+8`, 'The command center': `${MOD}+Shift+Space` };
+const NAMES = ['welcome', 'home', 'files', 'tag', 'cite', 'underline', 'emphasis', 'highlight', 'shrink', 'colors', 'card-menu', 'doc-menu', 'headings', 'outline', 'outline-search', 'read-mode', 'status-bar', 'search', 'command-center', 'send', 'save-as', 'timer', 'speech-settings', 'folders', 'templates', 'quick-cards', 'keybindings', 'transfer', 'sharing', 'settings'];
+const STEP_COUNT = NAMES.length;
 /** Ring boxes against the targets' boxes, and the card inside the window and off the rings. A button's ring is padded 6 px
  * (kept 4 px inside the window). A paragraph's ring, with its edge as drawn, must stay off the paragraphs before and after it
  * and still cover its own text (2 px of the line's leading aside). */
 const geometry = (page, sels) => page.evaluate((sels) => {
   const vw = innerWidth, vh = innerHeight;
   const para = (t) => [...document.querySelectorAll('.ProseMirror:not(.hm-doc) > *')].find((e) => e.textContent.startsWith(t));
-  const els = sels.map((s) => (typeof s === 'object' ? para(s.p) : document.querySelector(s)));
+  const sec = (t) => [...document.querySelectorAll('.st .st-body section')].find((e) => e.querySelector('h3')?.textContent === t);
+  const els = sels.map((s) => (typeof s === 'object' ? (s.p ? para(s.p) : sec(s.sec)) : document.querySelector(s)));
   const want = els.map((e) => e?.getBoundingClientRect())
     .map((r) => r && { left: Math.max(4, r.left - 6), top: Math.max(4, r.top - 6), right: Math.min(vw - 4, r.right + 6), bottom: Math.min(vh - 4, r.bottom + 6) });
   const rings = [...document.querySelectorAll('.tour-ring')].map((e) => e.getBoundingClientRect());
   const lines = [];
   sels.forEach((s, i) => {
-    if (typeof s !== 'object' || !els[i] || !rings[i]) return;
+    if (typeof s !== 'object' || !s.p || !els[i] || !rings[i]) return;
     const p = els[i].getBoundingClientRect(), r = rings[i], w = parseFloat(getComputedStyle(document.querySelectorAll('.tour-ring')[i]).boxShadow.match(/0px 0px 0px ([\d.]+)px/)?.[1] ?? '2');
     const edge = { left: r.left - w, top: r.top - w, right: r.right + w, bottom: r.bottom + w }; // the edge as drawn, outside the box
     const near = [els[i].previousElementSibling, els[i].nextElementSibling].filter(Boolean).map((e) => e.getBoundingClientRect());
@@ -107,7 +123,7 @@ want((await docNames(page)).includes('Tutorial'), 'it opened its sample document
 want(!(await page.evaluate(() => document.querySelector('.home')?.classList.contains('open'))), 'Home is out of the way while the tour runs');
 want((await stored(page)).seen === 'on', 'the seen flag is stored as soon as it starts');
 const sample0 = await page.evaluate(() => window.__falconMarkMap());
-want(sample0.startsWith('pocket: Welcome to Falcon\n') && sample0.includes('\nblock: Practice card\nnormal: Rural broadband raises small business growth\nnormal: Rivera 24 (Dana Rivera, fellow at the Center for Regional Economics, "Connected Counties," Journal of Rural Policy, March 2024)\nnormal: Counties that gained fast internet between 2015 and 2022 saw new business filings rise faster than similar counties that did not. The effect was largest for firms with fewer than ten employees, which used the connection to reach customers outside their region. These gains held after controlling for population, income and existing industry.\nhat: '),
+want(sample0.startsWith('pocket: Welcome to Falcon\n') && sample0.includes('\nblock: Practice card\nnormal: Lorem ipsum dolor sit amet, consectetur adipiscing elit\nnormal: Varius 24 (Marcus Varius, fellow at the Collegium Loremense, "Dolor Sit Amet," Journal of Ipsum Studies, March 2024)\nnormal: Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium. Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione. Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit.\nhat: '),
   'the sample is the Falcon guide, with the practice card unformatted under its block (tag line, cite line, body)');
 for (const h of ['hat: Build a speech', 'hat: Find your evidence', 'hat: Work with your team', 'tag: Each card starts with a tag', 'analytic: ', 'undertag: ']) want(sample0.includes(h), `the guide has "${h.trim()}"`);
 // a click outside the ring is held back: Settings doesn't open behind the welcome card
@@ -128,11 +144,25 @@ for (;;) {
     want(g.inside && g.clear && g.gap <= 100, `${t}: the card is inside the window, off the ring and beside it (${Math.round(g.gap)} px away)`);
     for (const l of g.lines) want(l.clear && l.covers && l.neighbours >= 1, `${t}: the ring around the paragraph stays off the paragraphs before and after it, and covers its own (${l.neighbours} neighbours)`);
   }
-  if (t === 'Your folders' || t === 'Templates') {
+  if (PAGES[t]) {
     const page_ = await page.evaluate(() => document.querySelector('.st .st-crumb b')?.textContent);
-    want(page_ === (t === 'Templates' ? 'Templates' : 'File search'), `${t}: Settings is open at ${page_}`);
+    want(page_ === PAGES[t], `${t}: Settings is open at ${page_}`);
   }
-  if (t === 'Settings') want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))), 'Settings: the folders and templates steps closed Settings behind them');
+  if (t === 'Bring your settings') {
+    const seen = await page.evaluate(() => { const s = [...document.querySelectorAll('.st .st-body section')].find((e) => e.querySelector('h3')?.textContent === 'Transfer'), b = document.querySelector('.st .st-body'); if (!s || !b) return false; const r = s.getBoundingClientRect(), v = b.getBoundingClientRect(); return r.top >= v.top - 1 && r.bottom <= v.bottom + 1; });
+    want(seen, 'Bring your settings: Settings scrolled the Transfer section into view');
+  }
+  if (t === 'Sharing' || t === 'Settings') want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))), `${t}: the settings steps closed Settings behind them`);
+  if (['Home', 'Your open files', 'The Card menu', 'Send to speech', 'Settings'].includes(t)) {
+    // a look step: a click on its target is held back (Home doesn't open, the menu doesn't drop, the mic doesn't take the sample)
+    const sel = TARGETS[t][0];
+    const before = await page.evaluate(() => ({ home: document.querySelector('.home')?.classList.contains('open') ?? false, pop: !!document.querySelector('.pop'), speech: !!document.querySelector('.doc-row i.spk'), st: !!document.querySelector('.st-back:not(.st-out)') }));
+    const b = await page.locator(sel).first().boundingBox();
+    if (b) await page.mouse.click(b.x + Math.min(b.width / 2, 20), b.y + Math.min(b.height / 2, 14));
+    await page.waitForTimeout(200);
+    const after = await page.evaluate(() => ({ home: document.querySelector('.home')?.classList.contains('open') ?? false, pop: !!document.querySelector('.pop'), speech: !!document.querySelector('.doc-row i.spk'), st: !!document.querySelector('.st-back:not(.st-out)') }));
+    want(JSON.stringify(before) === JSON.stringify(after) && await title(page) === t, `${t}: a click on the target does nothing while the step shows`);
+  }
   if (t === 'Read mode') {
     const b = await page.locator('.tools [aria-label="Read mode"]').boundingBox();
     await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
@@ -142,7 +172,7 @@ for (;;) {
   if (t === 'The outline') {
     const rows = await page.evaluate(() => [...document.querySelectorAll('.olp .sb-row.ol')].map((r) => r.className.match(/\bl(\d)\b/)?.[1] + ':' + r.textContent.trim()));
     want(rows.some((r) => r.startsWith('1:') && r.includes('Welcome to Falcon')) && rows.some((r) => r.startsWith('3:') && r.includes('Practice card')), `The outline: it lists the guide's headings, the practice block among them (${rows.length} rows)`);
-    want(rows.some((r) => r.startsWith('4:') && r.includes('Rural broadband')) && await depthNow(page) === '4', 'The outline: the depth is 4, so the tag made in step 4 shows under the block');
+    want(rows.some((r) => r.startsWith('4:') && r.includes('Lorem ipsum dolor')) && await depthNow(page) === '4', 'The outline: the depth is 4, so the tag made in step 4 shows under the block');
   }
   await shot(page, name);
   if (KEYS[t]) {
@@ -164,7 +194,7 @@ for (;;) {
   }
   await page.click('.tour-next');
 }
-want(n === 18, `the tour showed all 18 steps (${n})`);
+want(n === STEP_COUNT, `the tour showed all ${STEP_COUNT} steps (${n})`);
 want(await depthNow(page) === depth0, `the outline depth after the tour is the one before it (${depth0})`);
 const sampleEnd = await page.evaluate(() => window.__falconMarkMap?.());
 want(!(await touring(page)), 'Done ends the tour');
@@ -173,8 +203,8 @@ want(!(await page.evaluate(() => !!document.querySelector('.cf-back, [role="aler
 want(await page.evaluate(() => document.querySelector('.home')?.classList.contains('open')), 'Home is back, as it was before the tour');
 await page.waitForTimeout(1500); // the crash-recovery copy is written when the page is idle
 let s = await stored(page);
-want(!s.autosave.includes('Rivera') && !s.recents.includes('Tutorial') && !s.recents.includes('Rivera'), 'the sample is in neither crash recovery nor recents');
-want(!sampleEnd.includes('Rivera'), 'the editor holds the doc it had before, not the sample');
+want(!s.autosave.includes('Varius') && !s.recents.includes('Tutorial') && !s.recents.includes('Varius'), 'the sample is in neither crash recovery nor recents');
+want(!sampleEnd.includes('Varius'), 'the editor holds the doc it had before, not the sample');
 await ctx.close(); // writes the video
 const webm = fs.readdirSync(video).find((f) => f.endsWith('.webm'));
 if (webm) { fs.renameSync(path.join(video, webm), path.join(out, 'tour.webm')); if (SHOTS) fs.copyFileSync(path.join(out, 'tour.webm'), path.join(SHOTS, 'tour.webm')); }
@@ -250,7 +280,7 @@ await page.keyboard.type('Replay tutorial');
 await page.waitForTimeout(200);
 await page.keyboard.press('Enter');
 await waitTitle(page, 'Welcome to Falcon');
-for (let k = 0; k < 8; k++) { await page.click('.tour-next'); await page.waitForTimeout(80); }
+for (let k = 0; k < NAMES.indexOf('outline'); k++) { await page.click('.tour-next'); await page.waitForTimeout(80); }
 want(await waitTitle(page, 'The outline') && await depthNow(page) === '4', 'Next walks to the outline step, which shows down to tags');
 await page.click('.tour-skip');
 await page.waitForTimeout(300);
@@ -262,7 +292,7 @@ await page.waitForTimeout(200);
 want(!(await page.evaluate(() => window.__falconMarkMap())).includes('edited'), 'Mod-Z in the seed still undoes the edit from before the tours');
 await page.waitForTimeout(1500);
 s = await stored(page);
-want(s.autosave.includes('seed') && !s.autosave.includes('Rivera') && !s.recents.includes('Tutorial'), 'crash recovery has the seed and not the sample; recents have no sample');
+want(s.autosave.includes('seed') && !s.autosave.includes('Varius') && !s.recents.includes('Tutorial'), 'crash recovery has the seed and not the sample; recents have no sample');
 await ctx.close();
 
 // ---------- 4. the light theme (Replay, since a stored theme isn't a fresh profile) ----------
@@ -282,16 +312,45 @@ for (let k = 0; k < 3; k++) { await page.click('.tour-next'); await page.waitFor
 await shot(page, 'light-04');
 await page.keyboard.press('F7'); await waitTitle(page, 'Mark the cite');
 await page.keyboard.press('F8'); await waitTitle(page, 'Underline');
-await page.keyboard.press('F9'); await waitTitle(page, 'Highlight');
-await page.keyboard.press('F11'); await waitTitle(page, 'Headings');
-for (let k = 0; k < 5; k++) { await page.click('.tour-next'); await page.waitForTimeout(450); }
+await page.keyboard.press('F9'); await waitTitle(page, 'Emphasis');
+await page.keyboard.press('F10'); await waitTitle(page, 'Highlight');
+await page.keyboard.press('F11'); await waitTitle(page, 'Shrink');
+await page.keyboard.press(`${MOD}+8`); await waitTitle(page, 'Colors');
+await page.waitForTimeout(450);
+await shot(page, 'light-colors');
+for (let k = NAMES.indexOf('colors'); k < NAMES.indexOf('command-center'); k++) { await page.click('.tour-next'); await page.waitForTimeout(450); }
 await waitTitle(page, 'The command center');
 await page.waitForTimeout(450);
 await page.keyboard.press(`${MOD}+Shift+Space`);
 await page.waitForSelector('.cc');
 await page.waitForTimeout(260);
-await shot(page, 'light-10');
+await shot(page, 'light-command-center');
 want(await page.evaluate(() => document.documentElement.dataset.theme === 'light' || getComputedStyle(document.body).backgroundColor !== 'rgb(15, 15, 16)'), 'the light run is in the light theme');
+await ctx.close();
+
+// ---------- 5. the guide on its own: Settings > General > Falcon guide opens it as a file that stays ----------
+({ ctx, page } = await context());
+await page.goto(URL);
+await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.tourSeen', 'on'); });
+await page.reload();
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
+await page.keyboard.press('Escape');
+await page.click('.fstrip [aria-label="Settings"]');
+await page.waitForSelector('.st-back');
+await page.click('.st-row:has-text("Falcon guide") button');
+want(await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].some((b) => b.getAttribute('aria-label') === 'Falcon guide'), null, { timeout: 4000 }).then(() => true, () => false), 'Falcon guide in Settings opens the guide in the rail');
+await page.waitForTimeout(300);
+const g = await page.evaluate(() => window.__falconMarkMap());
+want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))) && !(await touring(page)), 'Settings closed, and no tour started');
+want(g.startsWith('pocket: Welcome to Falcon\n') && g.includes('hat: Moving around') && g.includes('hat: Cutting from articles and PDFs'), 'the open file is the whole guide');
+await shot(page, 'guide-open');
+// the command center finds it too
+await page.keyboard.press(`${MOD}+Shift+Space`);
+await page.waitForSelector('.cc');
+await page.keyboard.type('Open Falcon guide');
+await page.waitForTimeout(250);
+await page.keyboard.press('Enter');
+want(await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].filter((b) => b.getAttribute('aria-label') === 'Falcon guide').length === 2, null, { timeout: 4000 }).then(() => true, () => false), 'Open Falcon guide in the command center opens another copy');
 await ctx.close();
 
 if (errors.length) results.push(`FAIL page errors: ${errors.join(' | ')}`);

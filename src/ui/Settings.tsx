@@ -60,6 +60,8 @@ type Props = {
   highlight: string | null; onHighlight: (c: string) => void;
   /** close Settings and start the tutorial from its first step */
   onReplay: () => void;
+  /** opens the guide to Falcon (the tour's sample) as a file of its own */
+  onGuide: () => void;
   /** open the quick cards manager over Settings */
   onManageQuickCards: () => void;
 };
@@ -437,6 +439,7 @@ export function Settings(props: Props) {
           select('Open on launch', pref(P.openHome) ? 'home' : 'doc', [['home', 'Home'], ['doc', 'Last document']], (o) => setPref(P.openHome, o === 'home')) },
         tog(P.reopen, 'Restore open files', 'Reopen the files you had open when you quit. Desktop app only.'),
         { label: 'Replay tutorial', hint: 'Walk through Falcon again, step by step, in a sample file.', control: <button className="st-btn" onClick={props.onReplay}>Replay</button> },
+        { label: 'Falcon guide', hint: 'Open the guide to every part of Falcon, the file the tour runs in, to read or keep.', control: <button className="st-btn" onClick={props.onGuide}>Open</button> },
         { label: 'Workspace', hint: 'Windows: each file gets its own window (desktop app only); turning it on moves open tabs into windows. Tabs: one window, files in the rail; Shift-click one to put it beside the open file. Slots: one window with three slots side by side; opening a file asks which slot, and it goes on top of what\'s there. The button by a slot\'s name picks which of its files shows.', control:
           seg('Workspace', ([['windows', 'Windows'], ['tabs', 'Tabs'], ['slots', 'Slots']] as const).map(([o, n]) => [n, workspace() === o, () => setWorkspace(o)] as [string, boolean, () => void])) },
       ]],

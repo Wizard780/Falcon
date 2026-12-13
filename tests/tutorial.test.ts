@@ -3,7 +3,7 @@ import { EditorState, TextSelection } from 'prosemirror-state';
 import '../src/editor/keymap'; // registers the formatting bindings
 import { bindingOf, setKey, resetKey } from '../src/editor/keybinds';
 import { between, isFreshProfile, nextStep, placeCard, ringBox } from '../src/ui/Tutorial';
-import { SAMPLE, STEPS, findText, marked, sampleDoc, styleOf, type Step, type TourCtx } from '../src/ui/tutorial-steps';
+import { SAMPLE, STEPS, findText, marked, sampleDoc, someMarked, styleOf, type Step, type TourCtx } from '../src/ui/tutorial-steps';
 
 const step = (title: string, extra: Partial<Step> = {}): Step => ({ title, body: '', ...extra });
 
@@ -103,7 +103,7 @@ describe('the hands-on steps', () => {
     expect(paras[0]).toEqual({ style: 'pocket', text: 'Welcome to Falcon' });
     for (const st of ['hat', 'tag', 'undertag', 'analytic']) expect(paras.some((p) => p.style === st)).toBe(true);
     // the steps find their text by its first match: the practice lines are the only ones that hold it
-    for (const t of [SAMPLE.tag, SAMPLE.author, SAMPLE.sentence]) expect(doc.textContent.split(t).length).toBe(2);
+    for (const t of [SAMPLE.tag, SAMPLE.author, SAMPLE.sentence, SAMPLE.emph]) expect(doc.textContent.split(t).length).toBe(2);
     expect(marked(doc, SAMPLE.author, 'cite')).toBe(false);
     expect(marked(doc, 'Okafor 25', 'cite')).toBe(true); // the guide's own example card is formatted
   });
@@ -129,9 +129,30 @@ describe('the hands-on steps', () => {
     expect(byTitle('Underline').done!(ctx(s))).toBe(false);
     s = run('underline', s);
     expect(marked(s.doc, SAMPLE.sentence, 'underline')).toBe(true);
+    s = pick(s, SAMPLE.emph);
+    expect(byTitle('Emphasis').done!(ctx(s))).toBe(false);
+    s = run('emphasis', s);
+    expect(byTitle('Emphasis').done!(ctx(s))).toBe(true);
+    s = pick(s, SAMPLE.sentence);
     expect(byTitle('Highlight').done!(ctx(s))).toBe(false);
     s = run('highlight', s);
     expect(byTitle('Highlight').done!(ctx(s))).toBe(true);
+    // Shrink starts from a caret in the body, as its step leaves it
+    const r = findText(s.doc, SAMPLE.sentence)!;
+    s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, r.from)));
+    expect(byTitle('Shrink').done!(ctx(s))).toBe(false);
+    s = run('shrink', s);
+    expect(someMarked(s.doc, SAMPLE.body, 'size')).toBe(true);
+    expect(marked(s.doc, SAMPLE.sentence, 'size')).toBe(false); // the words you read stay full size
+    expect(byTitle('Shrink').done!(ctx(s))).toBe(true);
+  });
+  it('the guide names a real key everywhere, never the fallback for a command with none', () => {
+    expect(sampleDoc().textContent).not.toContain('its key');
+  });
+  it('every step has a title of its own, and look steps hold back clicks on their targets', () => {
+    expect(new Set(STEPS.map((s) => s.title)).size).toBe(STEPS.length);
+    // the outline's rows only move around the sample, so its step lets you click one
+    for (const s of STEPS) if (s.target && !s.keys && s.title !== 'The outline') expect(s.look, s.title).toBe(true);
   });
   it('the outline step shows down to tags, then puts your depth back', () => {
     const s = byTitle('The outline');
