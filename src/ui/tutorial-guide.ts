@@ -35,10 +35,10 @@ function guide(): [ParaStyle, ...Run[]][] {
   return [
     ['pocket', 'Welcome to Falcon'],
     ['normal', 'Falcon is where you cut, file and read your debate cards. Its files are ordinary Word .docx files in Verbatim\'s format, so what you make here works in Verbatim, and the other way round. The heading at the top, in a box, is a pocket: the largest heading there is.'],
-    ['normal', 'The tour opened this practice file for you. Nothing in it is saved, so edit it as much as you like. It closes when the tour ends. Each heading below covers one part of Falcon: click one in the outline on the left to jump to it.'],
+    ['normal', 'Nothing in this guide is saved unless you save it, so edit it as much as you like. The tour\'s copy closes when the tour ends, and Open Falcon guide in the command center (or Settings > General) opens it again any time. Each heading below covers one part of Falcon: click one in the outline on the left to jump to it.'],
 
     ['hat', 'Try it: cut a card'],
-    ['normal', 'The card below has no formatting yet. The tour walks you through it: make the first line a tag, mark the cite, then underline, emphasize and highlight the part you\'d read, and shrink the rest.'],
+    ['normal', 'The card below has no formatting yet. The tour walks you through it, or try it yourself: make the first line a tag, mark the cite, then underline, emphasize and highlight the part you\'d read, and shrink the rest.'],
     ['block', SAMPLE.block],
     ['normal', SAMPLE.tag],
     ['normal', SAMPLE.cite],
@@ -70,13 +70,13 @@ function guide(): [ParaStyle, ...Run[]][] {
 
     ['hat', 'The Doc and Card menus'],
     ['normal', 'The Card menu, in the tool row, works on the card at your cursor: the condense commands, Repair PDF text, Extract Card to copy what you selected into a new card with the same tag and cite, Lock Highlighting to start a fresh pass over an old one, and quick cards.'],
-    ['normal', 'The Doc menu works on the whole file. Auto-Format to Verbatim finds the tags, cites and headings in a Google Docs download or a converted PDF and styles them. Standardize Highlighting turns every highlight into your color, handy for a teammate\'s file in green. It also turns analytics into tags, removes empty headings, fixes gaps in underlining, and adds or removes links.'],
+    ['normal', 'The Doc menu works on the whole file. Auto-Format to Verbatim finds the tags, cites and headings in a Google Docs download or a converted PDF and styles them. Standardize Highlighting turns every highlight into your color, handy for a teammate\'s file in green. Its other commands turn analytics into tags, remove empty headings, fix gaps in underlining, and add or remove links.'],
     ['normal', `Doc > Insert adds a table, a picture or a footnote${k('insertFootnote')}. Pictures can also be pasted or dropped onto the page. Compare Text, in the command center, shows two texts side by side with the differences marked, to check a card against its article.`],
-    ['normal', `A quick card is a card you read every round. Select it, or put your cursor in it, and press ${kk('addQuickCard')} to save it with a shortcut. Then type ! and the shortcut anywhere, and Tab drops the card in. Settings > Quick cards lists them all.`],
+    ['normal', `A quick card is a card you read every round. Select it, or put your cursor in it, and press ${kk('addQuickCard')} to save it with a shortcut. Then type ! and the shortcut anywhere, and Tab drops the card in. Manage quick cards…, in the Card menu or Settings > Quick cards, lists them all.`],
 
     ['hat', 'The outline'],
     ['normal', `Every heading in the file shows in the outline on the left. A click on a row takes you to that heading, and a double-click folds the row away. The 1 to 4 buttons choose how many levels it shows. Dragging a row moves the heading with everything below it. Hold ${copyKey()} as you drag and Falcon copies it instead.`],
-    ['normal', `Right-click a row to select, cut, copy, delete, number or alphabetize that heading with everything under it. Shift-click or ${mod}-click rows to pick several first. The magnifier at the top filters the outline to what you type, and resting your pointer on a tag shows its card.`],
+    ['normal', `Right-click a row to select, cut, copy or delete that heading with everything under it, or to number a card. Shift-click or ${mod}-click rows to pick several, then alphabetize them. The magnifier at the top filters the outline to what you type, and resting your pointer on a tag shows its card.`],
     ['normal', `On the page, hover a card and a grip shows in the margin beside its tag: drag it to move the card, or hold ${copyKey()} to copy it. ${kk('number')} numbers the card at your cursor and ${kk('sub')} letters it under the number above. The numbers show in Falcon but aren't saved in the file.`],
 
     ['hat', 'Moving around'],
@@ -88,7 +88,7 @@ function guide(): [ParaStyle, ...Run[]][] {
     ['hat', 'Read mode and timers'],
     ['normal', `Read mode${k('read')}, the eye in the tool row, shows only what you read aloud: headings, tags, cites, analytics and highlights. While it's on, the file can't be edited, and Space drops a marker where you stopped. ${kk('marker')} drops one outside read mode too. Settings > Editor > Reading picks what read mode shows.`],
     ['normal', 'At the bottom of the window, Reader 1 and Reader 2 are how long each of your speakers would take to read the file, or just the selection. Change their reading speeds in Settings > Speech and timers.'],
-    ['normal', 'The timer in the top bar runs your speech. Click it for the timer window with both sides\' prep, and right-click any clock to reset it. Settings > Speech and timers picks your event (Policy, LD or PF) and can put a prep clock in the top bar.'],
+    ['normal', 'The timer in the top bar runs your speech. Click it for the timer window with both sides\' prep, and right-click any clock to reset it. Settings > Speech and timers picks your round (Policy, LD or PF) and can put a prep clock in the top bar.'],
 
     ['hat', 'Build a speech'],
     ['normal', `Press ${kk('sendToSpeech')} to send the card at your cursor, or what you selected, to your speech doc. The first send makes a Speech file in the rail, marked S, and each send lands below the last. The file you're in never changes, and Undo on the message takes a send back.`],
@@ -100,7 +100,7 @@ function guide(): [ParaStyle, ...Run[]][] {
     ['normal', `Find${k('find')} searches this file, and ${kk('replace')} opens it with a Replace box. Find lists headings and tags first, and ${kk('findInOrder')} goes in page order from your cursor instead.`],
     ['normal', `Search files${k('search')} finds any file by name. Pick one and choose Search blocks to list its blocks and cards, and put one into your file without opening it. Search cards${k('searchCards')} searches the tags, cites and headings of every card in your files: Enter opens the card, and ${mod}+Enter drops it into the file you're in.`],
     ['normal', 'Both read the folders you add in Settings > File search, like your team\'s Dropbox, in the desktop app. Star or pin a file there to put it at the top.'],
-    ['normal', 'A template is a set of files you open together, like an aff and its frontlines. Make one in Settings > Templates with Add files…, then open it from the command center: type t and its name.'],
+    ['normal', 'A template is a set of files you open together, like an aff and its frontlines. Make one in Settings > Templates with New template and Add files…, then open it from the command center: type t and its name.'],
     ['normal', `The command center${k('commands')} runs any command, changes settings, and goes to any heading or cite. Type ? in it to see what it takes: h and a name jumps to a heading, f to a file, q to a quick card, and typed values like "card 12", "zoom 150" or "speech 6" do what they say.`],
 
     ['hat', 'Work with your team'],

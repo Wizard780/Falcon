@@ -136,7 +136,7 @@ function sendPressed(e: KeyboardEvent) {
   return pressed(e, k) || (k !== bindingOf('sendToSpeech')?.key && norm(recordKey(e) ?? '') === norm(k)) || (!!e.getModifierState?.('AltGraph') && e.key === k)
     || (k === '`' && e.key === 'Dead' && e.code === 'Backquote' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey);
 }
-const APP_IDS = ['markSpeech', 'maxPane', 'tutorial', 'aiCite', 'reformatCites', ...Array.from({ length: 11 }, (_, i) => `aiPreset${i}`), 'search', 'searchCards', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'newSpeech', 'close', 'nextDoc', 'prevDoc', 'recentDoc', 'recentDocBack', 'speechdrop', 'sendCard', 'sendStarred', 'collab', 'live', 'liveStart', 'liveStop', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset'];
+const APP_IDS = ['markSpeech', 'maxPane', 'tutorial', 'guide', 'aiCite', 'reformatCites', ...Array.from({ length: 11 }, (_, i) => `aiPreset${i}`), 'search', 'searchCards', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'newSpeech', 'close', 'nextDoc', 'prevDoc', 'recentDoc', 'recentDocBack', 'speechdrop', 'sendCard', 'sendStarred', 'collab', 'live', 'liveStart', 'liveStop', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset'];
 
 // Above this size the JSON copy takes tens of ms and won't fit in browser storage anyway.
 const AUTOSAVE_MAX = 400_000;
@@ -1060,6 +1060,11 @@ export function App() {
     if (from.sd !== null && sdTabsRef.current.some((x) => x.key === from.sd)) setSdLit(from.sd);
     backupSoon.current();
   }, [switchTo, dropDoc]);
+  // the guide the tour runs in, as an ordinary file: it stays open after the tour, to read at your own pace
+  const openGuide = useCallback(() => {
+    setSettingsOpen(false);
+    void loadTourSteps().then((mod) => addDoc(mod.sampleDoc(), { name: 'Falcon guide' }, true));
+  }, [addDoc]);
   const tourCtx = useMemo<TourCtx>(() => ({
     view: () => (activeRef.current === tourDoc.current ? viewRef.current : null),
     ccOpen: () => ccRef.current,
@@ -1734,7 +1739,8 @@ export function App() {
     else if (id === 'liveStart') void live.start();
     else if (id === 'liveStop') live.stop();
     else if (id === 'tutorial') startTour();
-  }, [startTour, fileSave, fileOpen, fileNew, fileNewSpeech, openFind, closeDoc, cycle, recent, zoomBy, zoomTo, sendToSpeech, openSd, closeSd, openSendCard, sendStarred, live.start, live.stop]);
+    else if (id === 'guide') openGuide();
+  }, [startTour, openGuide, fileSave, fileOpen, fileNew, fileNewSpeech, openFind, closeDoc, cycle, recent, zoomBy, zoomTo, sendToSpeech, openSd, closeSd, openSendCard, sendStarred, live.start, live.stop]);
 
   // app-level shortcuts
   useEffect(() => {
@@ -2242,7 +2248,7 @@ export function App() {
       <Settings open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }} startPage={settingsPage} startQuery={settingsQuery} flash={flash}
         zoom={zoom} onZoom={setZoom} speechMin={speechMin} onSpeechMin={setSpeechMin}
         showOutline={showOutline} onShowOutline={setShowOutline} depth={depth} onDepth={setDepth}
-        highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour}
+        highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour} onGuide={openGuide}
         onManageQuickCards={() => setQcManage(true)} />
       <QuickCardsManager open={qcManage} onClose={closeQcManage} flash={flash} />
       <AddQuickCard req={qcAdd} source={meta.path || meta.name !== 'Untitled' ? `${meta.name}.docx` : ''} onClose={closeQcAdd} flash={flash} />

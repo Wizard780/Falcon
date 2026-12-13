@@ -133,7 +133,7 @@ function outline(): Step {
 export const STEPS: Step[] = [
   {
     title: 'Welcome to Falcon',
-    body: () => 'Falcon is where you cut, organize and read debate evidence. This tour walks through it one part at a time, and the guide it opened explains everything else. Esc skips it.',
+    body: () => 'Falcon is where you cut, organize and read debate evidence. This tour walks through it one part at a time, in a guide to Falcon that explains everything else. Esc skips the tour.',
   },
   {
     title: 'Home',
@@ -226,7 +226,7 @@ export const STEPS: Step[] = [
   outline(),
   {
     title: 'Search the outline',
-    body: 'The magnifier filters the outline to the headings that match what you type. Right-click any row to select, copy, delete, number or alphabetize that heading with everything under it.',
+    body: 'The magnifier filters the outline to the headings that match what you type. Right-click a row to select, copy or delete that heading with everything under it, or to number a card. Select several rows first to alphabetize them.',
     target: '.olp.shown [aria-label="Search the outline"]',
     look: true,
   },
@@ -281,7 +281,7 @@ export const STEPS: Step[] = [
   },
   {
     title: 'Speech and timers',
-    body: 'Pick your event here: Policy, LD or PF sets the speeches and prep the timer steps through. Further down, set how fast each of your speakers reads, for the read times in the status bar.',
+    body: 'Round picks Policy, LD or PF, which sets the speeches and prep the timer steps through. Further down, set how fast each of your speakers reads, for the read times in the status bar.',
     target: '.st .st-body section',
     optional: true, // Settings opens as the step starts, after the tour checks for its target
     enter: (c) => c.openSettings('speech'),
@@ -300,7 +300,7 @@ export const STEPS: Step[] = [
   },
   {
     title: 'Templates',
-    body: 'A template is a set of files you open together, like an aff and its frontlines. Make one here with Add files…, then open it from the command center: type t and its name.',
+    body: 'A template is a set of files you open together, like an aff and its frontlines. Make one here with New template and Add files…, then open it from the command center: type t and its name.',
     target: '.st .st-body section',
     optional: true,
     enter: (c) => c.openSettings('templates'),
@@ -309,7 +309,7 @@ export const STEPS: Step[] = [
   },
   {
     title: 'Quick cards',
-    body: () => `A quick card is one you read every round, saved to drop in anywhere. ${key('addQuickCard') ? `${key('addQuickCard')} saves the card at your cursor. ` : ''}Later, type ! and its shortcut, and Tab puts it in. They're all listed here.`,
+    body: () => `A quick card is one you read every round, saved to drop in anywhere. ${key('addQuickCard') ? `${key('addQuickCard')} saves the card at your cursor. ` : ''}Later, type ! and its shortcut, and Tab puts it in. Manage quick cards… here lists them all.`,
     target: '.st .st-body section',
     optional: true, // Settings opens as the step starts, after the tour checks for its target
     enter: (c) => c.openSettings('quickcards'),
@@ -343,7 +343,7 @@ export const STEPS: Step[] = [
   },
   {
     title: 'Settings',
-    body: () => `Settings${key('settings') ? ` (${key('settings')})` : ''} changes every key, the theme, the fonts and how each style looks, and replays this tour. The guide in this file covers everything else: scroll down to read it.`,
+    body: () => `Settings${key('settings') ? ` (${key('settings')})` : ''} changes every key, the theme, the fonts and how each style looks, and replays this tour. To read the guide this tour ran in at your own pace, type Open Falcon guide in the command center.`,
     target: '.fstrip [aria-label="Settings"]',
     look: true,
   },
