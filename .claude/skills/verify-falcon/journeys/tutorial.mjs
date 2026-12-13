@@ -328,6 +328,31 @@ await shot(page, 'light-command-center');
 want(await page.evaluate(() => document.documentElement.dataset.theme === 'light' || getComputedStyle(document.body).backgroundColor !== 'rgb(15, 15, 16)'), 'the light run is in the light theme');
 await ctx.close();
 
+// ---------- 5. the guide on its own: Settings > General > Falcon guide opens it as a file that stays ----------
+({ ctx, page } = await context());
+await page.goto(URL);
+await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.tourSeen', 'on'); });
+await page.reload();
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
+await page.keyboard.press('Escape');
+await page.click('.fstrip [aria-label="Settings"]');
+await page.waitForSelector('.st-back');
+await page.click('.st-row:has-text("Falcon guide") button');
+want(await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].some((b) => b.getAttribute('aria-label') === 'Falcon guide'), null, { timeout: 4000 }).then(() => true, () => false), 'Falcon guide in Settings opens the guide in the rail');
+await page.waitForTimeout(300);
+const g = await page.evaluate(() => window.__falconMarkMap());
+want(!(await page.evaluate(() => !!document.querySelector('.st-back:not(.st-out)'))) && !(await touring(page)), 'Settings closed, and no tour started');
+want(g.startsWith('pocket: Welcome to Falcon\n') && g.includes('hat: Moving around') && g.includes('hat: Cutting from articles and PDFs'), 'the open file is the whole guide');
+await shot(page, 'guide-open');
+// the command center finds it too
+await page.keyboard.press(`${MOD}+Shift+Space`);
+await page.waitForSelector('.cc');
+await page.keyboard.type('Open Falcon guide');
+await page.waitForTimeout(250);
+await page.keyboard.press('Enter');
+want(await page.waitForFunction(() => [...document.querySelectorAll('.doc-row .doc-nm')].filter((b) => b.getAttribute('aria-label') === 'Falcon guide').length === 2, null, { timeout: 4000 }).then(() => true, () => false), 'Open Falcon guide in the command center opens another copy');
+await ctx.close();
+
 if (errors.length) results.push(`FAIL page errors: ${errors.join(' | ')}`);
 const text = results.join('\n');
 fs.writeFileSync(path.join(out, 'results.txt'), text + '\n');
