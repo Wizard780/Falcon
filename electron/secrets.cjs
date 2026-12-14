@@ -8,9 +8,22 @@ const ok = (id) => typeof id === 'string' && Object.hasOwn(NAMES, id);
 
 function createSecrets({ safeStorage, dir }) {
   const file = (id) => path.join(dir, `${id}.bin`);
+  // Decrypting can prompt macOS on every request. Reuse a key only while its encrypted file is unchanged.
+  const unlocked = new Map();
   const get = (id) => {
     if (!ok(id)) return '';
-    try { return safeStorage.decryptString(fs.readFileSync(file(id))); } catch { return ''; }
+    try {
+      const encrypted = fs.readFileSync(file(id));
+      const cached = unlocked.get(id);
+      if (cached && encrypted.equals(cached.encrypted)) return cached.value;
+      const value = safeStorage.decryptString(encrypted);
+      if (value) unlocked.set(id, { encrypted, value });
+      else unlocked.delete(id);
+      return value;
+    } catch {
+      unlocked.delete(id);
+      return '';
+    }
   };
   return {
     /** Main process only. Never send this over IPC. */
@@ -23,10 +36,16 @@ function createSecrets({ safeStorage, dir }) {
       const v = typeof value === 'string' ? value.trim() : '';
       if (!ok(id) || !v || !safeStorage.isEncryptionAvailable()) return false;
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(file(id), safeStorage.encryptString(v), { mode: 0o600 });
+      const encrypted = safeStorage.encryptString(v);
+      fs.writeFileSync(file(id), encrypted, { mode: 0o600 });
+      unlocked.set(id, { encrypted, value: v });
       return true;
     },
-    remove(id) { if (ok(id)) fs.rmSync(file(id), { force: true }); },
+    remove(id) {
+      if (!ok(id)) return;
+      fs.rmSync(file(id), { force: true });
+      unlocked.delete(id);
+    },
   };
 }
 

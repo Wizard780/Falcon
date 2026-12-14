@@ -35,6 +35,58 @@ describe('a stalled Anthropic stream', () => {
 });
 
 describe('secrets', () => {
+  it('decrypts each saved provider once across prompts until Falcon quits', async () => {
+    const d = dir();
+    const saved = createSecrets({ safeStorage, dir: d });
+    saved.set('anthropic', 'a');
+    saved.set('openrouter', 'b');
+    const decryptString = vi.fn(safeStorage.decryptString);
+    const open = () => createSecrets({ safeStorage: { ...safeStorage, decryptString }, dir: d });
+    const s = open();
+    const { Client } = clientWith(done('one'), done('two'));
+    const ai = createAi({ key: s.get, Client });
+    expect(s.list()).toEqual(['anthropic', 'openrouter']);
+    expect(decryptString).not.toHaveBeenCalled();
+    expect(await ai.ask(req)).toEqual({ text: 'one' });
+    expect(s.get('openrouter')).toBe('b');
+    expect(await ai.ask(req)).toEqual({ text: 'two' });
+    expect(s.get('openrouter')).toBe('b');
+    expect(decryptString).toHaveBeenCalledTimes(2);
+    expect(open().get('anthropic')).toBe('a');
+    expect(decryptString).toHaveBeenCalledTimes(3);
+  });
+  it('uses a saved or replaced key immediately and forgets a removed key', () => {
+    const decryptString = vi.fn(safeStorage.decryptString);
+    const s = createSecrets({ safeStorage: { ...safeStorage, decryptString }, dir: dir() });
+    s.set('anthropic', 'first');
+    expect(s.get('anthropic')).toBe('first');
+    s.set('anthropic', 'second');
+    expect(s.get('anthropic')).toBe('second');
+    s.remove('anthropic');
+    expect(s.get('anthropic')).toBe('');
+    expect(decryptString).not.toHaveBeenCalled();
+  });
+  it('never reuses a key if the encrypted file changed or disappeared outside Falcon', () => {
+    const d = dir();
+    const s = createSecrets({ safeStorage, dir: d });
+    const other = createSecrets({ safeStorage, dir: d });
+    s.set('anthropic', 'old');
+    other.set('anthropic', 'new');
+    expect(s.get('anthropic')).toBe('new');
+    other.remove('anthropic');
+    expect(s.get('anthropic')).toBe('');
+  });
+  it('sends nothing on keychain denial and retries on the next prompt', async () => {
+    const d = dir();
+    createSecrets({ safeStorage, dir: d }).set('anthropic', 'a');
+    const decryptString = vi.fn(safeStorage.decryptString).mockImplementationOnce(() => { throw new Error('denied'); });
+    const s = createSecrets({ safeStorage: { ...safeStorage, decryptString }, dir: d });
+    const { Client, create } = clientWith(done('ok'));
+    const ai = createAi({ key: s.get, Client });
+    expect((await ai.ask(req)).stop).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+    expect(await ai.ask(req)).toEqual({ text: 'ok' });
+  });
   it('are kept encrypted, listed by name only, and can be removed', () => {
     const d = dir();
     const s = createSecrets({ safeStorage, dir: d });
