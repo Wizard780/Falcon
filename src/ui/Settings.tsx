@@ -12,6 +12,7 @@ import * as collab from '../collab/service';
 import { SvgIcon } from './icons';
 import { docToolSettings } from '../editor/doc-tools';
 import { cardToolSettings } from '../editor/card-tools';
+import { refFormat, refHeading, referenceHeading, referenceTemplate } from '../editor/card-tools/reference';
 import { navSettings } from '../editor/nav-keys';
 import '../editor/keymap'; // registers the editor's bindings
 import { BINDINGS, IS_MAC, keyOf, keyText } from '../editor/keybinds';
@@ -315,6 +316,18 @@ export function Settings(props: Props) {
   };
   const specRow = (spec: SettingSpec): Row => {
     const v = readSetting(spec);
+    if (spec === refFormat) {
+      const custom = v === 'custom', enabled = !!readSetting(refHeading);
+      return { label: spec.label, wide: true, search: 'custom template author year cite',
+        hint: custom ? 'Typed exactly as shown. %AUTHOR% and %YEAR% fill from the cite separately, %CITE% with the whole cite.' : undefined,
+        control: <fieldset className="st-reference" disabled={!enabled}>
+          {select(spec.label, String(v), refFormat.options, (o) => setSpec(spec, o))}
+          {custom && <input className="st-text" aria-label="Custom reference heading" spellCheck={false} maxLength={200}
+            placeholder={P.referenceTemplate.default} value={pref(P.referenceTemplate)}
+            onChange={(e) => setPref(P.referenceTemplate, e.target.value)} />}
+          <output>{enabled ? `Preview · ${referenceHeading('MAREZ ’19', referenceTemplate())}` : 'Turn on “Create Reference adds a heading” to use this format.'}</output>
+        </fieldset> };
+    }
     return { label: spec.label, hint: spec.hint, control: spec.kind === 'toggle'
       ? toggle(spec.label, v as boolean, (on) => setSpec(spec, on))
       : spec.colors ? swatches(spec.label, spec.options.map(([o, n]) => [n, spec.colors![o], v === o, () => setSpec(spec, o)]))

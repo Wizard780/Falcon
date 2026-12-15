@@ -210,6 +210,7 @@ const CM_MAP: [string, string, (get: Get) => string | undefined][] = [
   ['standardizeHighlightException', 'standardizeHighlightException', (g) => oneOf(g('standardizeHighlightException'), Object.keys(HIGHLIGHTS))],
   ['standardizeShadingException', 'standardizeShadingException', (g) => oneOf(hex(g('standardizeShadingException')), ['#FFFF00', '#00FF00', '#00FFFF', ...SHADES.map(([c]) => c)])],
   ['reference.heading', 'createReferenceIncludeHeading', (g) => bool(g('createReferenceIncludeHeading'))],
+  ['reference.format', 'createReferenceDelimiter', (g) => oneOf(g('createReferenceDelimiter'), ['[', '[[', '<', '<<', '{', '{{'])],
   ['reference.shrink', 'createReferenceShrinkPt,createReferenceShrinks', (g) => (g('createReferenceShrinks') === false ? '0' : num(g('createReferenceShrinkPt'), 0, 4))],
   ['reference.highlights', 'createReferenceHighlightMode', (g) => oneOf(g('createReferenceHighlightMode'), ['shading', 'convert', 'keep', 'remove'])],
   ...(['pocket', 'hat', 'block', 'tag', 'analytic', 'undertag'] as const).map((s): [string, string, (g: Get) => string | undefined] => {

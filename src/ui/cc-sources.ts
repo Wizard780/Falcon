@@ -281,6 +281,8 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.styleOffClears, 'Clear formatting when underline comes off', 'editor'),
     enterAfter('pocket', P.enterPocket), enterAfter('hat', P.enterHat), enterAfter('block', P.enterBlock),
     enterAfter('tag', P.enterTag), enterAfter('analytic', P.enterAnalytic), enterAfter('undertag', P.enterUndertag),
+    { id: P.referenceTemplate.key, label: 'Custom reference heading', page: 'editor', query: 'Create Reference heading format',
+      hint: 'Choose Custom to edit the template.', link: true, get: () => pref(P.referenceTemplate), set: () => {} },
     ...[...navSettings, ...docToolSettings, ...cardToolSettings].map(spec),
     // Formatting
     size(P.szPocket, 'Pocket', 18, 36, 2), size(P.szHat, 'Hat', 14, 28, 2), size(P.szBlock, 'Block', 12, 22), size(P.szTag, 'Tag', 10, 16),
