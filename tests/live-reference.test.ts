@@ -1,14 +1,23 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { TextSelection, type EditorState } from 'prosemirror-state';
 import { packDisk, packList, unpackList } from '../src/ui/recovery';
 import { undo, redo, undoDepth } from 'prosemirror-history';
 import { EditorView } from 'prosemirror-view';
-import { createReference } from '../src/editor/card-tools/reference';
+import { createReference, validReferences } from '../src/editor/card-tools/reference';
+import { P, resetPrefs, setPref } from '../src/editor/prefs';
 import { createState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
 import { docToDocx } from '../src/docx/export';
 import { docxToDoc } from '../src/docx/import';
 import { at, caret, make, run, select } from './helpers';
+
+// The cite in the heading is what shows a copy following its card, so these tests turn it on.
+beforeEach(() => {
+  localStorage.clear();
+  resetPrefs();
+  localStorage.setItem('falcon.reference.format', 'custom');
+  setPref(P.referenceTemplate, '<<%CITE% FOR REFERENCE>>');
+});
 
 async function pasteReference(mode: 'once' | 'twice' | 'split' | 'end' | 'triple' | 'plain' | 'multi' | 'same' = 'once') {
   let s = make([['tag', 'Transit'], ['normal', 'Smith 24'], ['normal', 'Trips rose 12% last year.'], ['normal', 'Paste here']]);
@@ -70,6 +79,52 @@ it('tracks a selected passage and cite, with undo, redo and manual detachment', 
   expect(s.doc.attrs.references).toEqual([]);
   s = select(s, '184');
   expect(s.apply(s.tr.insertText('9')).doc.lastChild?.textContent).toBe('Trips rose 184%!');
+});
+
+it('keeps each copy on the heading it was made with when the format setting changes', async () => {
+  let s = await pasteReference();
+  localStorage.setItem('falcon.reference.format', '[');
+  s = createState(await docxToDoc(await docToDocx(s.doc)));
+  s = select(s, '24');
+  s = s.apply(s.tr.insertText('25'));
+  expect(s.doc.child(3).textContent).toBe('<<SMITH 25 FOR REFERENCE>>');
+});
+
+it('keeps links saved before heading formats, whose heading always carried the cite', async () => {
+  let s = await pasteReference();
+  const legacy = s.doc.attrs.references.map((l: Record<string, unknown>) => ({ ...l, heading: true }));
+  expect(validReferences(s.doc, legacy)).toEqual(legacy);
+  expect(validReferences(s.doc, [{ ...legacy[0], heading: 'x'.repeat(201) }])).toEqual([]);
+  // As a live doc or an older peer hands them over: stored raw, never passed through validReferences.
+  localStorage.setItem('falcon.reference.format', '[');
+  s = s.apply(s.tr.setDocAttribute('references', legacy).setMeta('remoteReferences', legacy));
+  expect(s.doc.attrs.references[0].heading).toBe(true);
+  s = select(s, '24');
+  s = s.apply(s.tr.insertText('25'));
+  expect(s.doc.child(3).textContent).toBe('<<SMITH 25 FOR REFERENCE>>');
+});
+
+it('copies a whole card from its tag without linking the paste', async () => {
+  let html = '';
+  vi.stubGlobal('ClipboardItem', class { constructor(public data: Record<string, Blob>) {} });
+  vi.stubGlobal('navigator', { clipboard: { write: async ([item]: { data: Record<string, Blob> }[]) => {
+    html = await item.data['text/html'].text();
+  } } });
+  let s = make([['tag', 'Transit'], ['normal', 'Smith 24'], ['normal', 'Trips rose 12% last year.'], ['tag', 'Next'], ['normal', 'Paste here']]);
+  try {
+    s = run(caret(s, 'Transit'), createReference);
+    await vi.waitFor(() => expect(html).toContain('Trips rose 12% last year.'));
+  } finally { vi.unstubAllGlobals(); }
+  expect(html).not.toContain('data-falcon-reference');
+  expect(html).not.toContain('Paste here');
+  const view = new EditorView(document.createElement('div'), { state: select(s, 'Paste here') });
+  try {
+    const event = new Event('paste') as ClipboardEvent;
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => html } });
+    view.pasteHTML(html, event);
+    expect(view.state.doc.textContent).toContain('Transit');
+    expect(view.state.doc.attrs.references).toEqual([]);
+  } finally { view.destroy(); }
 });
 
 it('keeps links through a Falcon docx round trip', async () => {

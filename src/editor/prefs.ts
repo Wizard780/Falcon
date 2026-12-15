@@ -74,6 +74,7 @@ export const P = {
   // Editor
   cardLinks: def<'quiet' | 'page' | 'off'>('cardLinks', 'quiet'), // a card's cite typed in the file links to it (card-links.ts)
   outlinePreview: def('outlinePreview', true), // resting on a tag in the outline shows its card beside the pane (outline-preview.ts)
+  referenceTemplate: def('reference.template', '<<FOR REFERENCE>>'),
   spellcheck: def('spellcheck', true),
   condense: def<CondenseMode>('condense', 'integrity'),
   smallPilcrows: def('smallPilcrows', false),

@@ -106,6 +106,7 @@ describe('settings file', () => {
     expect([s('condense'), s('emphasisBox'), s('spellcheck'), s('highlight'), s('markerColor')]).toEqual(['integrity', 'on', 'on', 'cyan', '#FF0000']);
     expect(s('standardizeHighlightException')).toBe('darkGray'); // every Word highlight color is a choice now
     expect(s('standardizeShadingException')).toBe('#FFFF00');
+    expect(s('reference.format')).toBe('<<');
     expect(s('reference.shrink')).toBe('3');
     if (r.ok) expect(r.applied + r.skipped).toBeGreaterThan(100);
   });
@@ -142,6 +143,35 @@ describe('settings file', () => {
     expect([s('lowTime'), s('beep'), s('speech'), s('shading'), s('fontColor')]).toEqual(['10', 'on', '6', '#C0C0C0', '#FF0000']);
     expect([s('outlineWidth'), s('outline.searchLevel'), s('read.paras'), s('styleOffClears')]).toEqual(['318', 'all', 'on', 'off']);
     expect(r.ok && r.folders).toEqual(['/a', '/b']);
+  });
+
+  it('previews custom reference headings and remembers the template across preset changes', async () => {
+    await freshStorage();
+    const app = await mountApp();
+    await app.menu('settings');
+    await app.act(() => [...app.el.querySelectorAll<HTMLButtonElement>('.st-navb')].find((b) => b.textContent === 'Editor')!.click());
+    const format = app.el.querySelector<HTMLSelectElement>('select[aria-label="Create Reference heading format"]')!;
+    expect(format.value).toBe('<<');
+    expect([...format.options].map((o) => o.text)).toEqual(['[FOR REFERENCE]', '[[FOR REFERENCE]]', '<FOR REFERENCE>', '<<FOR REFERENCE>>', '{FOR REFERENCE}', '{{FOR REFERENCE}}', 'Custom']);
+    expect(app.el.querySelector('.st-reference output')!.textContent).toBe('Preview · <<FOR REFERENCE>>');
+    const choose = (value: string) => app.act(() => {
+      format.value = value;
+      format.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await choose('custom');
+    const input = app.el.querySelector<HTMLInputElement>('input[aria-label="Custom reference heading"]')!;
+    await app.act(() => {
+      input.value = 'For Ref: %Author% (%YEAR%)';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(app.el.querySelector('.st-reference output')!.textContent).toBe('Preview · For Ref: MAREZ (19)');
+    await choose('{');
+    expect(app.el.querySelector('.st-reference output')!.textContent).toContain('{FOR REFERENCE}');
+    await choose('custom');
+    expect(app.el.querySelector<HTMLInputElement>('.st-reference input')!.value).toBe('For Ref: %Author% (%YEAR%)');
+    await app.act(() => app.el.querySelector<HTMLButtonElement>('button[aria-label="Create Reference adds a heading"]')!.click());
+    expect(format.matches(':disabled')).toBe(true);
+    expect(app.el.querySelector('.st-reference output')!.textContent).toContain('Turn on');
   });
 
   it('imports from Settings and the open app follows: zoom, outline depth, sizes and the note', async () => {

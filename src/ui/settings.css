@@ -168,3 +168,10 @@
 .pe-area:focus-visible { box-shadow: 0 0 0 2px var(--u-tx2); }
 .cf-btns .pe-left { margin-right: auto; }
 .cf-btns .pe-save { font-weight: 600; }
+
+.st-reference { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.st-reference .st-sel select { width: 214px; }
+.st-reference .st-text { flex: 1 1 270px; min-width: 0; }
+.st-reference:disabled select { opacity: .45; cursor: default; }
+.st-reference output { font-size: 13px; color: var(--u-mut); overflow-wrap: anywhere; }
+.st-reference input + output { flex-basis: 100%; }
