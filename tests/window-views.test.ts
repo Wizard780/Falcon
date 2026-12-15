@@ -131,6 +131,19 @@ describe('far paragraphs are empty placeholders', () => {
     expect(kid(v, 100).hasAttribute('aria-hidden')).toBe(false);
   });
 
+  it('clips the hidden paragraph without hiding a styled caret inside it', () => {
+    const marks = [schema.marks.size.create({ pt: 8 }), schema.marks.underline.create(), schema.marks.bold.create()];
+    const styled = schema.nodes.paragraph.create(null, schema.text('unread text', marks));
+    const v = view(paras(120, i => i === 20 || i === 21 ? styled : p('para ' + i)));
+    caretIn(v, 20);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(kid(v, 20).classList.contains('f-read-caret')).toBe(true);
+    for (const selector of ['.f-size', '.f-underline', 'strong']) {
+      expect(getComputedStyle(kid(v, 20).querySelector(selector)!).display).not.toBe('none');
+      expect(getComputedStyle(kid(v, 21).querySelector(selector)!).display).toBe('none');
+    }
+  });
+
   it('searches only visible Read paragraphs when thousands of hidden ones have zero rects', () => {
     const v = view(paras(2100, i => p('hit ' + i, i % 100 === 0 ? 'tag' : 'normal')));
     const sc = v.dom.parentElement!;

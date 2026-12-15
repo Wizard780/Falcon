@@ -360,12 +360,14 @@ if (want('read')) {
     const v = window.__falconView, { doc, selection } = v.state;
     for (let i = 1; i < doc.childCount - 1; i++) {
       if (!v.dom.children[i].classList.contains('f-read-hidden') || !v.dom.children[i + 1].matches('h1,h2,h3,h4')) continue;
-      if (doc.child(i).content.size < 5 || !doc.child(i).content.content.every(n => n.isText && !n.marks.length)) continue;
+      if (doc.child(i).content.size < 5 || !doc.child(i).content.content.every(n => n.isText && !n.marks.some(m => m.type.name === 'link'))) continue;
       const pos = doc.resolve(0).posAtIndex(i) + 3;
       v.dispatch(v.state.tr.setSelection(selection.constructor.near(doc.resolve(pos))).scrollIntoView());
       v.focus();
       const el = v.dom.children[i];
-      return { i, pos, clipped: el.getAttribute('aria-hidden') === 'true' && el.getBoundingClientRect().height === 0 && getComputedStyle(el).display === 'block' };
+      const runs = [...el.querySelectorAll('*')];
+      const clipped = el.getAttribute('aria-hidden') === 'true' && el.getBoundingClientRect().height === 0 && getComputedStyle(el).display === 'block';
+      return { i, pos, clipped, runs: runs.length, laidOut: runs.every(r => getComputedStyle(r).display !== 'none') };
     }
   });
   if (hidden) {
@@ -376,7 +378,7 @@ if (want('read')) {
     await frame(page);
     if (await position() === hidden.pos) { await page.keyboard.press('ArrowRight'); await frame(page); }
     const after = await page.evaluate(() => window.__falconView.state.selection.$head.index(0));
-    report('read mode: native arrow leaves hidden text for the next heading', hidden.clipped && stayed && after === hidden.i + 1, { hidden, stayed, after });
+    report('read mode: native arrow leaves hidden text for the next heading', hidden.clipped && hidden.laidOut && stayed && after === hidden.i + 1, { hidden, stayed, after });
   }
   await page.evaluate(() => window.__falconView.focus());
   await page.keyboard.press(`${mod}+Shift+r`);

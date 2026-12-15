@@ -112,7 +112,7 @@ export function readDecorations(state: EditorState): DecorationSet {
 
 /** On-demand `:has()` rule for read mode only: keeping it out of static CSS avoids Blink's
  *  AffectedBySubjectHas invalidation on every styled run during normal editing and scrolling. */
-const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
+const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
 let readStyleCount = 0;
 let readStyleEl: HTMLStyleElement | null = null;
 function setReadCss(on: boolean) {

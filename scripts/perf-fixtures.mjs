@@ -49,6 +49,8 @@ save('large', paragraphs);
 // A file where most cards have no highlights, then one with long gaps between cards.
 save('tags', paragraphs.map((p, i) => i % 90 ? p.replace(/<w:(?:highlight|rStyle)[^>]*\/>/g, '') : p));
 save('sparse', paragraphs.map((p, i) => {
+  // A styled hidden caret immediately before the second visible heading.
+  if (i === 89) return '<w:p><w:r><w:rPr><w:b/><w:sz w:val="16"/></w:rPr><w:t>Unread card text</w:t></w:r></w:p>';
   if (i % 90 === 0) return tag.replace('Growth is slowing', 'Card ' + i);
   if (i % 90 === 1) return text;
   return p.replace(/<w:(?:highlight|rStyle|pStyle)[^>]*\/>/g, '');
