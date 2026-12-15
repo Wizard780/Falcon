@@ -12,6 +12,7 @@
  * - the binding stops listening while its doc is out of the editor (another tab is showing): it would write that doc
  *   into whatever the editor holds now. Shown again, it rebuilds from Loro, so nothing that came in meanwhile is lost.
  */
+import { validReferences } from '../editor/card-tools/reference';
 import { Cursor, LoroDoc, LoroList, LoroMap, LoroText, UndoManager, type Container, type LoroEventBatch } from 'loro-crdt';
 import {
   CursorEphemeralStore, LoroEphemeralCursorPlugin, LoroSyncPlugin, LoroUndoPlugin, createNodeFromLoroObj, loroSyncPluginKey,
@@ -157,7 +158,13 @@ export function repairDoc(doc: PMNode, known?: Map<PMNode, number>): PMNode {
   });
   if (!kids.length) { kids.push(schema.nodes.paragraph.create()); changed = true; }
   if (changed) repaired = true;
-  return changed ? schema.topNodeType.create(doc.attrs, kids) : doc;
+  const result = changed ? schema.topNodeType.create(doc.attrs, kids) : doc;
+  const links = result.attrs.references;
+  if (Array.isArray(links) && !links.length) return result;
+  const references = validReferences(result, links);
+  if (Array.isArray(links) && references.length === links.length) return result;
+  repaired = true;
+  return result.type.create({ references }, result.content);
 }
 /**
  * An edit that starts its own undo step in a plain doc (closeHistory: a card inserted, a send to speech; or a paste or a
@@ -353,7 +360,7 @@ function remoteTr(state: EditorState, b: Binding, event: LoroEventBatch): Transa
   }
   const node = build(b, s.mapping);
   if (!node) return null; // nothing Falcon can show came of it: the doc stays as it is
-  return state.tr.replace(0, state.doc.content.size, new Slice(Fragment.from(node), 0, 0)).setMeta(loroSyncPluginKey, { type: 'non-local-updates' });
+  return state.tr.replace(0, state.doc.content.size, new Slice(Fragment.from(node), 0, 0)).setMeta(loroSyncPluginKey, { type: 'non-local-updates' }).setMeta('remoteReferences', node.attrs.references);
 }
 
 /** A put-away tab's state brought up to Loro after a remote change (see Binding.shown), or null when nothing changed. */
@@ -408,8 +415,14 @@ export function narrowLoroReplace(state: EditorState, tr: Transaction): Transact
   const a = state.doc;
   const known = new Map<PMNode, number>();
   a.forEach((n, _o, i) => { if (!known.has(n)) known.set(n, i); });
-  const b = repairDoc(tr.doc, known); // what came from Loro, made layable: the editor's own nodes are skipped
-  const out = state.tr.setMeta(loroSyncPluginKey, meta).setMeta('addToHistory', false);
+  const links = tr.getMeta('remoteReferences') ?? tr.doc.attrs.references;
+  const b = repairDoc(tr.doc.type.create({ references: links }, tr.doc.content), known); // what came from Loro, made layable: the editor's own nodes are skipped
+  const syncTransaction = () => {
+    const t = state.tr.setMeta(loroSyncPluginKey, meta).setMeta('addToHistory', false).setMeta('remoteReferences', true);
+    if (!a.sameMarkup(b)) t.setDocAttribute('references', b.attrs.references);
+    return t;
+  };
+  const out = syncTransaction();
   try {
     for (const g of gaps(a, b, known).reverse()) { // from the end, so the positions of earlier ones still hold
       const fa = a.content.cut(g.a0, g.a1), fb = b.content.cut(g.b0, g.b1);
@@ -423,7 +436,7 @@ export function narrowLoroReplace(state: EditorState, tr: Transaction): Transact
     }
     if (out.doc.eq(b)) return out;
   } catch { /* fall through */ }
-  return state.tr.replace(0, a.content.size, new Slice(b.content, 0, 0)).setMeta(loroSyncPluginKey, meta).setMeta('addToHistory', false);
+  return syncTransaction().replace(0, a.content.size, new Slice(b.content, 0, 0));
 }
 
 /**

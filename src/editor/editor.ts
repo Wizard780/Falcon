@@ -1,3 +1,4 @@
+import { referencePlugin } from './card-tools/reference';
 import { aiCitePlugin } from './ai-cite';
 import { lineEditsPlugin } from './line-edits';
 import { repeatPlugin } from './repeat';
@@ -209,6 +210,7 @@ export function createState(doc: PMNode = emptyDoc()) {
       brush,
       pastePlugin,
       ...docToolPlugins, // before wordSelection: Cmd/Ctrl-click on a link opens it
+      referencePlugin,
       cardLinksPlugin, // before wordSelection too: a click on a card's name goes to the card
       imagePlugin,
       footnotePlugin,

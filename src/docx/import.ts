@@ -1,3 +1,4 @@
+import { validReferences } from '../editor/card-tools/reference';
 import { strFromU8, unzipSync } from 'fflate';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { HIGHLIGHTS, DEEP_TURQUOISE_UNDER, schema, type ParaStyle } from '../editor/schema';
@@ -515,13 +516,20 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
   const blocks: PMNode[] = [];
   const xml = td.decode(files['word/document.xml']);
   delete files['word/document.xml']; // the bytes aren't needed once decoded
-  parseXml(xml, (el, up) => {
+  const root = parseXml(xml, (el, up) => {
     if (up.length !== 3 || up[1] !== up[0].children[0] || up[2] !== kid(up[1], 'body')) return false;
     readBlock(el, blocks, false);
     return true;
   }, 'rPr', true);
   if (!blocks.length) blocks.push(schema.nodes.paragraph.create());
-  const doc = schema.node('doc', null, blocks);
+  let doc = schema.node('doc', null, blocks);
+  const raw = root.documentElement.getAttributeNS('urn:falcon:references', 'links');
+  if (raw) {
+    try {
+      const references = validReferences(doc, JSON.parse(raw));
+      if (references.length) doc = doc.type.create({ references }, doc.content);
+    } catch { /* malformed metadata leaves an ordinary excerpt */ }
+  }
   if (!noteSets.footnoteReference.notes.size && !noteSets.endnoteReference.notes.size) markNoFootnotes(doc);
   return doc;
 }

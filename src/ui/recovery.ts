@@ -73,9 +73,8 @@ export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
   const chunks: Uint8Array[] = [utf8.encode('[')];
   list.forEach((b, i) => {
     if (i) chunks.push(comma);
-    // The root in Falcon's schema is always a doc with block content and no attributes.
     const head = JSON.stringify(header(b, all)).slice(0, -1);
-    chunks.push(utf8.encode(head + ',"doc":{"type":"doc","content":['));
+    chunks.push(utf8.encode(head + ',"doc":{"type":"doc","attrs":' + JSON.stringify(b.doc.attrs) + ',"content":['));
     bodies[i].forEach((bytes, j) => {
       if (j) chunks.push(comma);
       chunks.push(bytes);

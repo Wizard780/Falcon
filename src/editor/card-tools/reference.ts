@@ -1,10 +1,13 @@
-import { Fragment, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { clipboardHTML } from '../clipboard-styles';
-import type { Command, EditorState } from 'prosemirror-state';
+import { isHistoryTransaction } from 'prosemirror-history';
+import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
+import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
+import { cardAt } from '../commands';
 import { LOCKED } from './edit';
-import { bodySelection, posOf } from './scope';
+import { bodySelection } from './scope';
 import { toast } from '../../ui/toast';
 
 const M = schema.marks;
@@ -36,24 +39,28 @@ function citeText(line: PMNode | null): string {
   return out.replace(/\s+/g, ' ').trim().toUpperCase();
 }
 
+function settings() {
+  return { by: Number(readSetting(refShrink)), hl: String(readSetting(refHighlights)), heading: !!readSetting(refHeading) };
+}
+
 /**
  * The "for reference" excerpt of the selected card text: a <<CITE FOR REFERENCE>> line, then the text
  * smaller and with its highlights turned into a quiet gray background, so it can be pasted as context
  * nobody mistakes for read evidence. Null when the selection isn't body text inside one card.
  */
-export function referenceNodes(state: EditorState): PMNode[] | null {
+export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, options = settings()): PMNode[] | null {
   const b = bodySelection(state);
   if (!b) return null;
   const { doc, selection: sel } = state;
-  const by = Number(readSetting(refShrink));
-  const hl = readSetting(refHighlights) as string;
+  const { by, hl, heading } = options;
   const out: PMNode[] = [];
-  if (readSetting(refHeading)) {
+  if (heading) {
     const cite = citeText(b.card.cite === null ? null : doc.child(b.card.cite));
     out.push(schema.nodes.paragraph.create(null, schema.text(`<<${cite ? `${cite} ` : ''}FOR REFERENCE>>`)));
   }
+  let start = sel.$from.start(1) + (b.first === sel.$from.index(0) ? 0 : sel.$from.parent.nodeSize);
   for (let i = b.first; i <= b.last; i++) {
-    const p = doc.child(i), start = posOf(doc, i) + 1;
+    const p = doc.child(i);
     const runs: PMNode[] = [];
     p.content.cut(Math.max(0, sel.from - start), Math.min(p.content.size, sel.to - start)).forEach((n) => {
       if (!n.isText) { runs.push(n); return; }
@@ -65,12 +72,14 @@ export function referenceNodes(state: EditorState): PMNode[] | null {
         if (color && !M.shading.isInSet(marks)) marks = M.shading.create({ color }).addToSet(marks);
       }
       if (by) {
-        const pt = M.size.isInSet(marks)?.attrs.pt ?? (M.cite.isInSet(marks) ? 13 : 11);
-        marks = M.size.create({ pt: Math.max(1, pt - by) }).addToSet(marks);
+        const natural = M.cite.isInSet(marks) ? 13 : 11;
+        const pt = Math.max(1, (M.size.isInSet(marks)?.attrs.pt ?? natural) - by);
+        marks = pt === natural ? M.size.removeFromSet(marks) : M.size.create({ pt }).addToSet(marks);
       }
       runs.push(n.mark(marks));
     });
     out.push(p.copy(Fragment.fromArray(runs)));
+    start += p.nodeSize;
   }
   return out;
 }
@@ -82,10 +91,16 @@ export function referenceHTML(nodes: PMNode[]): string {
 
 /** Create Reference: copy the excerpt to the clipboard as rich text, with plain text alongside. */
 export const createReference: Command = (state, dispatch) => {
-  const nodes = referenceNodes(state);
+  const options = settings();
+  const nodes = referenceNodes(state, options);
   if (!nodes) return false;
   if (!dispatch) return true;
-  const html = referenceHTML(nodes), plain = nodes.map((n) => n.textContent).join('\n\n');
+  const token = crypto.randomUUID();
+  const { $from, $to } = state.selection;
+  const from = $from.pos + ($from.parentOffset === $from.parent.content.size ? 2 : 0);
+  const to = $to.pos - ($to.parentOffset === 0 ? 2 : 0);
+  dispatch(state.tr.setMeta(pending, { token, from, to, ...options }));
+  const html = referenceHTML(nodes).replace('<p', `<p data-falcon-reference="${token}"`), plain = nodes.map((n) => n.textContent).join('\n\n');
   const blob = (s: string, type: string) => new Blob([s], { type });
   // a promise chain, so a missing clipboard API (an old webview) lands in the same catch
   void Promise.resolve()
@@ -94,3 +109,168 @@ export const createReference: Command = (state, dispatch) => {
     .then(() => toast.success('Copied the reference'), () => toast.error("Couldn't copy to the clipboard"));
   return true;
 };
+
+type Source = ReturnType<typeof settings> & { from: number; to: number };
+type Link = Source & { start: number; end: number };
+type Pending = Source & { token: string };
+const pending = new PluginKey<Pending | null>('reference');
+
+function excerpt(doc: PMNode, source: Source) {
+  const { from, to } = source;
+  if (from >= to || !doc.resolve(from).parent.inlineContent || !doc.resolve(to).parent.inlineContent) return null;
+  const nodes = referenceNodes({ doc, selection: TextSelection.create(doc, from, to) }, source);
+  return nodes && Fragment.fromArray(nodes);
+}
+
+function mapSource<T extends Source>(s: T, mapping: Mapping, doc: PMNode): T {
+  let from = mapping.map(s.from, -1), to = mapping.map(s.to, 1);
+  // Enter at either edge creates a new line outside the excerpt.
+  const right = mapping.map(s.from, 1), left = mapping.map(s.to, -1);
+  if (from < right && doc.resolve(from).parentOffset === doc.resolve(from).parent.content.size &&
+      doc.resolve(from).index(0) < doc.resolve(right).index(0)) from = right;
+  if (left < to && !doc.resolve(to).parentOffset && doc.resolve(left).index(0) < doc.resolve(to).index(0)) to = left;
+  return { ...s, from, to };
+}
+
+// Typing and formatting usually touch one paragraph. Structural edits take the full validation path.
+function inlineEdit(trs: readonly Transaction[], old: PMNode, doc: PMNode) {
+  let from = Infinity, to = -1;
+  for (const tr of trs) for (const step of tr.steps) {
+    if (step instanceof ReplaceStep) {
+      if (trs.length !== 1 || tr.steps.length !== 1 || step.slice.openStart || step.slice.openEnd ||
+          (step.slice.size && !step.slice.content.firstChild?.isInline)) return null;
+    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep)) return null;
+    from = Math.min(from, step.from);
+    to = Math.max(to, step.to);
+  }
+  const a = old.resolve(from);
+  if (a.depth !== 1 || !a.sameParent(old.resolve(to))) return null;
+  // Clearing or filling the first line can change which paragraph supplies the citation.
+  const index = a.index(0), line = doc.child(index);
+  if (!a.parent.content.size || !line.content.size || a.parent.rangeHasMark(0, a.parent.content.size, M.cite) ||
+      line.rangeHasMark(0, line.content.size, M.cite)) {
+    const card = cardAt(old, from);
+    if (card && (card.cite === index || card.cite !== cardAt(doc, from)?.cite)) {
+      to = a.after();
+      for (let i = index + 1; i < card.end; i++) to += old.child(i).nodeSize;
+    }
+  }
+  return { from, to };
+}
+
+function moved(link: Link, from: number, to: number, start: number, end: number): Link {
+  return link.from === from && link.to === to && link.start === start && link.end === end
+    ? link : { ...link, from, to, start, end };
+}
+
+const plainPastes = new WeakSet<Slice>();
+
+export const referencePlugin = new Plugin<Pending | null>({
+  key: pending,
+  state: {
+    init: () => null,
+    apply(tr, prev) {
+      if (tr.getMeta(pending)) return tr.getMeta(pending);
+      if (!prev || !tr.docChanged) return prev;
+      const mapped = mapSource(prev, tr.mapping, tr.doc);
+      return mapped.from < mapped.to ? mapped : null;
+    },
+  },
+  props: {
+    transformPasted(slice, _view, plain) {
+      if (plain) plainPastes.add(slice);
+      return slice;
+    },
+    handlePaste(view, event, slice) {
+      if (plainPastes.has(slice)) return false;
+      const { state } = view, copy = pending.getState(state);
+      if (!copy || state.selection.$from.depth !== 1 || state.selection.$to.depth !== 1) return false;
+      const { token, ...source } = copy;
+      if (!event.clipboardData?.getData('text/html').includes(`data-falcon-reference="${token}"`)) return false;
+      const { from, to, $from, empty } = state.selection;
+      const links: Link[] = state.doc.attrs.references;
+      if (links.some(l => source.from < l.end && source.to > l.start)) return false;
+      const after = empty && from === source.to && $from.parentOffset === $from.parent.content.size;
+      const before = empty && from === source.from && !$from.parentOffset;
+      if (!before && !after && from <= source.to && to >= source.from) return false;
+      const content = excerpt(state.doc, source);
+      if (!content) return false;
+      const tr = state.tr;
+      if (before || after) tr.insert(before ? $from.before() : $from.after(), content);
+      else tr.replaceSelection(new Slice(content, 0, 0));
+      let start = -1;
+      tr.doc.nodesBetween(Math.max(0, from - 1), tr.mapping.map(Math.min(to + 1, state.doc.content.size)), (node, pos) => {
+        if (node === content.firstChild) start = pos;
+        return false;
+      });
+      if (start < 0) return false;
+      const link = { ...mapSource(source, tr.mapping, tr.doc), start, end: start + content.size };
+      view.dispatch(tr.setMeta('newReference', link).setMeta('paste', true).setMeta('uiEvent', 'paste').scrollIntoView());
+      return true;
+    },
+  },
+  appendTransaction(trs, old, state) {
+    const links: Link[] = old.doc.attrs.references ?? [];
+    const paste = trs.findIndex(t => t.getMeta('newReference'));
+    const added: Link | undefined = trs[paste]?.getMeta('newReference');
+    if ((!links.length && !added) || !trs.some(t => t.docChanged) || trs.some(t => isHistoryTransaction(t) || t.getMeta('remoteReferences'))) return null;
+    const mapping = new Mapping();
+    for (const t of trs) mapping.appendMapping(t.mapping);
+    const edit = inlineEdit(trs, old.doc, state.doc);
+    const tr = state.tr, next: Link[] = [];
+    for (const link of links) {
+      const start = mapping.map(link.start, 1), end = mapping.map(link.end, -1);
+      if (edit && (edit.to < link.from || edit.from > link.to) && (edit.to < link.start || edit.from > link.end)) {
+        next.push(moved(link, mapping.map(link.from, -1), mapping.map(link.to, 1), start, end));
+        continue;
+      }
+      // Direct edits to the copy turn it into ordinary text.
+      if (start >= end || end > state.doc.content.size || link.end > old.doc.content.size) continue;
+      const target = state.doc.slice(start, end);
+      if (!old.doc.slice(link.start, link.end).eq(target)) continue;
+      if (link.to > old.doc.content.size) continue;
+      const source = mapSource(link, mapping, state.doc);
+      const content = excerpt(state.doc, source);
+      if (!content || (source.from < end && source.to > start)) continue;
+      // Keep unchanged runs out of the undo history when a single word changes.
+      const diff = target.content.findDiffStart(content);
+      if (diff !== null && target.content.childCount !== content.childCount) {
+        tr.replaceWith(tr.mapping.map(start), tr.mapping.map(end), content);
+      } else if (diff !== null) {
+        const { a, b } = target.content.findDiffEnd(content)!;
+        const overlap = Math.max(0, diff - a, diff - b);
+        const pos = tr.mapping.map(start);
+        tr.replace(pos + diff, pos + a + overlap, state.doc.copy(content).slice(diff, b + overlap));
+      }
+      next.push(moved(link, source.from, source.to, start, end));
+    }
+    if (added) {
+      const after = new Mapping();
+      for (const t of trs.slice(paste + 1)) after.appendMapping(t.mapping);
+      next.push({ ...mapSource(added, after, state.doc), start: after.map(added.start, 1), end: after.map(added.end, -1) });
+    }
+    const updated = tr.docChanged ? next.map(l => moved(l, tr.mapping.map(l.from, -1), tr.mapping.map(l.to, 1),
+      tr.mapping.map(l.start, -1), tr.mapping.map(l.end, 1))) : next;
+    if (updated.length !== links.length || updated.some((l, i) => l !== links[i])) tr.setDocAttribute('references', updated);
+    if (trs.every(t => t.getMeta('addToHistory') === false)) tr.setMeta('addToHistory', false);
+    return tr.docChanged ? tr : null;
+  },
+});
+
+// A different editor can move text without updating Falcon's offsets. Never replace an unrelated paragraph.
+export function validReferences(doc: PMNode, links: unknown): Link[] {
+  const valid: Link[] = [];
+  if (!Array.isArray(links)) return valid;
+  for (const item of links) {
+    if (!item || typeof item !== 'object') continue;
+    const { from, to, start, end, by, hl, heading } = item;
+    if (![from, to, start, end, by].every(Number.isSafeInteger) || by < 0 || by > 4 ||
+        typeof heading !== 'boolean' || !['shading', 'convert', 'keep', 'remove'].includes(hl) ||
+        from < 1 || from >= to || to >= doc.content.size || start < 0 || start >= end || end > doc.content.size ||
+        doc.resolve(start).depth || doc.resolve(end).depth || (from < end && to > start) ||
+        valid.some(l => (start < l.end && end > l.start) || (from < l.end && to > l.start) || (start < l.to && end > l.from))) continue;
+    const link = { from, to, start, end, by, hl, heading };
+    if (excerpt(doc, link)?.eq(doc.slice(start, end).content)) valid.push(link);
+  }
+  return valid;
+}
