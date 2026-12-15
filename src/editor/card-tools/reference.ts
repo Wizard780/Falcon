@@ -1,10 +1,11 @@
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { clipboardHTML } from '../clipboard-styles';
 import { isHistoryTransaction } from 'prosemirror-history';
-import { Mapping } from 'prosemirror-transform';
-import { Plugin, PluginKey, TextSelection, type Command, type EditorState } from 'prosemirror-state';
+import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
+import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
+import { cardAt } from '../commands';
 import { LOCKED } from './edit';
 import { bodySelection } from './scope';
 import { toast } from '../../ui/toast';
@@ -131,6 +132,37 @@ function mapSource<T extends Source>(s: T, mapping: Mapping, doc: PMNode): T {
   return { ...s, from, to };
 }
 
+// Typing and formatting usually touch one paragraph. Structural edits take the full validation path.
+function inlineEdit(trs: readonly Transaction[], old: PMNode, doc: PMNode) {
+  let from = Infinity, to = -1;
+  for (const tr of trs) for (const step of tr.steps) {
+    if (step instanceof ReplaceStep) {
+      if (trs.length !== 1 || tr.steps.length !== 1 || step.slice.openStart || step.slice.openEnd ||
+          (step.slice.size && !step.slice.content.firstChild?.isInline)) return null;
+    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep)) return null;
+    from = Math.min(from, step.from);
+    to = Math.max(to, step.to);
+  }
+  const a = old.resolve(from);
+  if (a.depth !== 1 || !a.sameParent(old.resolve(to))) return null;
+  // Clearing or filling the first line can change which paragraph supplies the citation.
+  const index = a.index(0), line = doc.child(index);
+  if (!a.parent.content.size || !line.content.size || a.parent.rangeHasMark(0, a.parent.content.size, M.cite) ||
+      line.rangeHasMark(0, line.content.size, M.cite)) {
+    const card = cardAt(old, from);
+    if (card && (card.cite === index || card.cite !== cardAt(doc, from)?.cite)) {
+      to = a.after();
+      for (let i = index + 1; i < card.end; i++) to += old.child(i).nodeSize;
+    }
+  }
+  return { from, to };
+}
+
+function moved(link: Link, from: number, to: number, start: number, end: number): Link {
+  return link.from === from && link.to === to && link.start === start && link.end === end
+    ? link : { ...link, from, to, start, end };
+}
+
 const plainPastes = new WeakSet<Slice>();
 
 export const referencePlugin = new Plugin<Pending | null>({
@@ -184,9 +216,14 @@ export const referencePlugin = new Plugin<Pending | null>({
     if ((!links.length && !added) || !trs.some(t => t.docChanged) || trs.some(t => isHistoryTransaction(t) || t.getMeta('remoteReferences'))) return null;
     const mapping = new Mapping();
     for (const t of trs) mapping.appendMapping(t.mapping);
+    const edit = inlineEdit(trs, old.doc, state.doc);
     const tr = state.tr, next: Link[] = [];
     for (const link of links) {
       const start = mapping.map(link.start, 1), end = mapping.map(link.end, -1);
+      if (edit && (edit.to < link.from || edit.from > link.to) && (edit.to < link.start || edit.from > link.end)) {
+        next.push(moved(link, mapping.map(link.from, -1), mapping.map(link.to, 1), start, end));
+        continue;
+      }
       // Direct edits to the copy turn it into ordinary text.
       if (start >= end || end > state.doc.content.size || link.end > old.doc.content.size) continue;
       const target = state.doc.slice(start, end);
@@ -195,18 +232,26 @@ export const referencePlugin = new Plugin<Pending | null>({
       const source = mapSource(link, mapping, state.doc);
       const content = excerpt(state.doc, source);
       if (!content || (source.from < end && source.to > start)) continue;
-      if (!content.eq(target.content)) {
+      // Keep unchanged runs out of the undo history when a single word changes.
+      const diff = target.content.findDiffStart(content);
+      if (diff !== null && target.content.childCount !== content.childCount) {
         tr.replaceWith(tr.mapping.map(start), tr.mapping.map(end), content);
+      } else if (diff !== null) {
+        const { a, b } = target.content.findDiffEnd(content)!;
+        const overlap = Math.max(0, diff - a, diff - b);
+        const pos = tr.mapping.map(start);
+        tr.replace(pos + diff, pos + a + overlap, state.doc.copy(content).slice(diff, b + overlap));
       }
-      next.push({ ...source, start, end });
+      next.push(moved(link, source.from, source.to, start, end));
     }
     if (added) {
       const after = new Mapping();
       for (const t of trs.slice(paste + 1)) after.appendMapping(t.mapping);
       next.push({ ...mapSource(added, after, state.doc), start: after.map(added.start, 1), end: after.map(added.end, -1) });
     }
-    const updated = next.map(l => ({ ...mapSource(l, tr.mapping, tr.doc), start: tr.mapping.map(l.start, -1), end: tr.mapping.map(l.end, 1) }));
-    if (JSON.stringify(updated) !== JSON.stringify(links)) tr.setDocAttribute('references', updated);
+    const updated = tr.docChanged ? next.map(l => moved(l, tr.mapping.map(l.from, -1), tr.mapping.map(l.to, 1),
+      tr.mapping.map(l.start, -1), tr.mapping.map(l.end, 1))) : next;
+    if (updated.length !== links.length || updated.some((l, i) => l !== links[i])) tr.setDocAttribute('references', updated);
     if (trs.every(t => t.getMeta('addToHistory') === false)) tr.setMeta('addToHistory', false);
     return tr.docChanged ? tr : null;
   },

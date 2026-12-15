@@ -143,3 +143,45 @@ it('preserves links after adjacent tables with 14pt text shrunk to the normal 11
   const reopened = select(createState(await docxToDoc(await docToDocx(s.doc))), '12');
   expect(reopened.apply(reopened.tr.insertText('23')).doc.lastChild?.textContent).toBe('Trips rose 23%');
 });
+
+it('shifts links without formatting an unrelated excerpt again', async () => {
+  const s = await pasteReference();
+  const size = vi.spyOn(schema.marks.size, 'create');
+  try {
+    const shifted = s.apply(s.tr.insertText('New ', 1));
+    expect(size).not.toHaveBeenCalled();
+    const edit = select(shifted, '12');
+    expect(edit.apply(edit.tr.insertText('99')).doc.lastChild?.textContent).toBe('Trips rose 99%');
+    expect(size).toHaveBeenCalled();
+  } finally { size.mockRestore(); }
+});
+
+it('keeps a repeated character edit small in history and restores both copies on undo', async () => {
+  const s = caret(await pasteReference('twice'), 'Trips rose 12% last', 2);
+  const { state, transactions } = s.applyTransaction(s.tr.insertText('rr'));
+  expect(state.doc.child(1).textContent).toBe('Trrrips rose 12%');
+  expect(state.doc.lastChild?.textContent).toBe('Trrrips rose 12%');
+  const ranges: number[] = [];
+  for (const tr of transactions) for (const map of tr.mapping.maps) {
+    map.forEach((from, to) => ranges.push(to - from));
+  }
+  expect(ranges).toEqual([0, 0, 0]);
+  expect(run(state, undo).doc.eq(s.doc)).toBe(true);
+});
+
+it('refreshes both copies on a split and join inside the excerpt', async () => {
+  const s = caret(await pasteReference('twice'), 'Trips rose 12% last', 6);
+  const split = s.apply(s.tr.split(s.selection.from));
+  expect(split.doc.child(1).textContent).toBe('Trips ');
+  expect(split.doc.lastChild?.textContent).toBe('rose 12%');
+  const joined = split.apply(split.tr.join(at(split, 'rose 12% last') - 1));
+  expect(joined.doc.eq(s.doc)).toBe(true);
+});
+
+it('keeps the citation current when filling an empty line above it', async () => {
+  const s = await pasteReference();
+  const line = at(s, 'Smith') - 1;
+  const inserted = s.apply(s.tr.insert(line, schema.node('paragraph')));
+  const changed = inserted.apply(inserted.tr.insertText('New source', line + 1));
+  expect(changed.doc.child(4).textContent).toBe('<<FOR REFERENCE>>');
+});
