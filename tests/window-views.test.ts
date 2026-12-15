@@ -173,6 +173,22 @@ describe('far paragraphs are empty placeholders', () => {
     expect(press('ArrowRight', true)).toBe(true);
     expect(v.state.selection.anchor).toBe(starts[1] + 11);
     expect(v.state.selection.head).toBe(starts[1599] + 6);
+    expect(press('ArrowLeft', true)).toBe(true);
+    expect(v.state.selection.empty).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1] + 11);
+    // Extend an existing selection over the gap, including one made before
+    // entering Read mode whose moving end is now hidden.
+    const anchor = starts[1] + 8;
+    for (const head of [starts[1] + 11, starts[800] + 3]) {
+      v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, anchor, head)));
+      expect(press('ArrowRight', true)).toBe(true);
+      expect(v.state.selection.anchor).toBe(anchor);
+      expect(v.state.selection.head).toBe(starts[1599] + 6);
+      expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+      expect(press('ArrowLeft', true)).toBe(true);
+      expect(v.state.selection.anchor).toBe(anchor);
+      expect(v.state.selection.head).toBe(starts[1] + 11);
+    }
     v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1599] + 6)));
     expect(press('ArrowLeft')).toBe(true);
     expect(v.state.selection.head).toBe(starts[1] + 11);
@@ -182,6 +198,21 @@ describe('far paragraphs are empty placeholders', () => {
     expect(press('ArrowRight', true)).toBe(false);
     expect(v.state.selection.empty).toBe(true);
     expect(v.state.selection.head).toBe(starts[1599] + 6);
+  });
+
+  it('stops horizontal arrows at the only visible paragraph between unread stretches', () => {
+    const doc = paras(1300, i => i === 650 ? p('Only', 'tag') : p('hidden'));
+    const v = view(doc), start = startsOf(doc)[650] + 1;
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const head = key === 'ArrowLeft' ? start : start + 4;
+      for (const shiftKey of [false, true]) {
+        v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, shiftKey ? start + 2 : head, head)));
+        const before = v.state;
+        expect(moveReadCaret(v, new KeyboardEvent('keydown', { key, shiftKey }))).toBe(true);
+        expect(v.state).toBe(before);
+      }
+    }
   });
 
   it('enters the correct table cell across a hidden stretch and stops at the document ends', () => {

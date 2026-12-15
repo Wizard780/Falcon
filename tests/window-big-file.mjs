@@ -361,6 +361,9 @@ if (want('read')) {
     for (let i = 1; i < doc.childCount - 1; i++) {
       if (!v.dom.children[i].classList.contains('f-read-hidden') || !v.dom.children[i + 1].matches('h1,h2,h3,h4')) continue;
       if (doc.child(i).content.size < 5 || !doc.child(i).content.content.every(n => n.isText && !n.marks.some(m => m.type.name === 'link'))) continue;
+      let prev = i - 1;
+      while (prev >= 0 && v.dom.children[prev].classList.contains('f-read-hidden')) prev--;
+      if (prev < 0 || !doc.child(prev).isTextblock) continue;
       const pos = doc.resolve(0).posAtIndex(i) + 3;
       v.dispatch(v.state.tr.setSelection(selection.constructor.near(doc.resolve(pos))).scrollIntoView());
       v.focus();
@@ -378,6 +381,19 @@ if (want('read')) {
     await frame(page);
     const after = await page.evaluate(() => window.__falconView.state.selection.$head.index(0));
     report('read mode: one arrow leaves hidden text for the next heading', hidden.clipped && hidden.laidOut && stayed && after === hidden.i + 1, { hidden, stayed, after });
+    const anchor = await position();
+    await page.keyboard.press('Shift+ArrowLeft');
+    await frame(page);
+    const extended = await page.evaluate(() => {
+      const v = window.__falconView, { anchor, $head } = v.state.selection;
+      const i = $head.index(0);
+      return { anchor, i, visible: !v.dom.children[i].classList.contains('f-read-hidden') };
+    });
+    await page.keyboard.press('Shift+ArrowRight');
+    await frame(page);
+    const back = await position();
+    report('read mode: Shift crosses an unread gap and reverses at the same anchor',
+      extended.anchor === anchor && extended.visible && extended.i < hidden.i && back === anchor, { anchor, extended, back });
   }
   await page.evaluate(() => window.__falconView.focus());
   await page.keyboard.press(`${mod}+Shift+r`);

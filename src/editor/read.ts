@@ -100,13 +100,12 @@ export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
   const { state } = view, read = readKey.getState(state);
   if (!read?.visible || !/^(Arrow|Home|End|Page)/.test(ev.key)) return false;
   const { selection: sel, doc } = state;
-  if (!(sel instanceof TextSelection) || sel.$head.depth !== 1 || !sel.$head.sameParent(sel.$anchor)) return false;
+  if (!(sel instanceof TextSelection) || sel.$head.depth !== 1) return false;
   const i = sel.$head.index(0), rank = visibleRank(read.visible, i);
   const hidden = read.visible[rank] !== i;
   const plain = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.startsWith('Arrow');
   const forward = /Right$|Down$|^End$/.test(ev.key);
   const next = read.visible[forward ? (hidden ? rank : rank + 1) : rank - 1];
-  if (next === undefined) return hidden;
 
   // A visible paragraph can still have hidden words at either end.
   const edge = (index: number, start: boolean) => {
@@ -115,20 +114,21 @@ export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
     return doc.resolve(pos).posAtIndex(start ? shown.indexOf(true) : shown.lastIndexOf(true) + 1);
   };
   if (!hidden) {
-    // Otherwise let the browser handle word motion, visual lines and adjacent blocks.
-    if (!plain || !sel.empty || sel.$head.textOffset || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return false;
-    if (Math.abs(next - i) === 1 || sel.head !== edge(i, !forward)) return false;
+    // Let native word and line motion keep the browser's platform shortcuts and x position.
+    if (!plain || (!sel.empty && !ev.shiftKey) || sel.$head.textOffset || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return false;
+    if (next === i + (forward ? 1 : -1) || sel.head !== edge(i, !forward)) return false;
   }
+  if (next === undefined) return true;
   const node = doc.child(next);
   const boundary = startsOf(doc)[next] + (forward ? 0 : node.nodeSize);
   const target = node.isTextblock ? doc.resolve(edge(next, forward))
     : Selection.findFrom(doc.resolve(boundary), forward ? 1 : -1, true)?.$head; // first or last table cell
   if (!target) return false;
-  const anchor = ev.shiftKey && !hidden ? sel.$anchor : target;
-  view.dispatch(state.tr.setSelection(new TextSelection(anchor, target)).scrollIntoView());
-  // Shift and word/line shortcuts from hidden text start at the readable edge.
-  // Keeping an invisible anchor would select the whole hidden stretch.
-  return !hidden || (plain && !ev.shiftKey);
+  // Preserve an existing selection across paragraphs. For a caret or Find hit
+  // entirely inside hidden text, start a new Shift selection at the readable edge.
+  const extend = ev.shiftKey && (!hidden || !sel.$head.sameParent(sel.$anchor));
+  view.dispatch(state.tr.setSelection(new TextSelection(extend ? sel.$anchor : target, target)).scrollIntoView());
+  return !hidden || (plain && (!ev.shiftKey || extend));
 }
 
 /** Only drawn paragraphs need word-level spans. A hidden stretch between
