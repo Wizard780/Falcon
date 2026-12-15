@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { TextSelection } from 'prosemirror-state';
+import { TextSelection, type EditorState } from 'prosemirror-state';
 import { packDisk, packList, unpackList } from '../src/ui/recovery';
 import { undo, redo, undoDepth } from 'prosemirror-history';
 import { EditorView } from 'prosemirror-view';
@@ -14,15 +14,19 @@ async function pasteReference(mode: 'once' | 'twice' | 'split' | 'end' | 'triple
   let s = make([['tag', 'Transit'], ['normal', 'Smith 24'], ['normal', 'Trips rose 12% last year.'], ['normal', 'Paste here']]);
   s = select(s, 'Smith 24');
   s = s.apply(s.tr.addMark(s.selection.from, s.selection.to, schema.marks.cite.create()));
+  if (mode === 'multi') s = s.apply(s.tr.insert(at(s, 'Paste here') - 1, schema.node('paragraph', null, schema.text('Next line'))));
+  s = select(s, mode === 'split' || mode === 'same' ? 'Trips rose 12% last year.' : 'Trips rose 12%', mode === 'multi' ? 'Next line' : undefined);
+  if (mode === 'triple') s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.selection.from, at(s, 'Paste here'))));
+  return pasteSelected(s, mode);
+}
+
+async function pasteSelected(s: EditorState, mode = 'once') {
   let html = '';
   vi.stubGlobal('ClipboardItem', class { constructor(public data: Record<string, Blob>) {} });
   vi.stubGlobal('navigator', { clipboard: { write: async ([item]: { data: Record<string, Blob> }[]) => {
     html = await item.data['text/html'].text();
   } } });
   try {
-    if (mode === 'multi') s = s.apply(s.tr.insert(at(s, 'Paste here') - 1, schema.node('paragraph', null, schema.text('Next line'))));
-    s = select(s, mode === 'split' || mode === 'same' ? 'Trips rose 12% last year.' : 'Trips rose 12%', mode === 'multi' ? 'Next line' : undefined);
-    if (mode === 'triple') s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.selection.from, at(s, 'Paste here'))));
     s = run(s, createReference);
     await vi.waitFor(() => expect(html).toContain('data-falcon-reference'));
   } finally { vi.unstubAllGlobals(); }
@@ -41,7 +45,7 @@ async function pasteReference(mode: 'once' | 'twice' | 'split' | 'end' | 'triple
       return view.state;
     }
     view.pasteHTML(html, event);
-    expect(view.state.doc.attrs.references).toHaveLength(1);
+    expect(view.state.doc.attrs.references).toHaveLength(s.doc.attrs.references.length + 1);
     if (mode === 'twice') {
       view.updateState(caret(view.state, 'Transit'));
       view.pasteHTML(html, event);
@@ -184,4 +188,34 @@ it('keeps the citation current when filling an empty line above it', async () =>
   const inserted = s.apply(s.tr.insert(line, schema.node('paragraph')));
   const changed = inserted.apply(inserted.tr.insertText('New source', line + 1));
   expect(changed.doc.child(4).textContent).toBe('<<FOR REFERENCE>>');
+});
+
+it('isolates identical cards and citations when either original changes, even after reopening', async () => {
+  let s = await pasteReference();
+  const second = make([['tag', 'Transit'], ['normal', 'Smith 24'], ['normal', 'Trips rose 12% last year.'], ['normal', 'Paste here']]);
+  const offset = s.doc.content.size;
+  s = s.apply(s.tr.insert(offset, second.doc.content));
+  const cite = offset + at(second, 'Smith');
+  s = s.apply(s.tr.addMark(cite, cite + 8, schema.marks.cite.create()));
+  const start = offset + at(second, 'Trips');
+  s = await pasteSelected(s.apply(s.tr.setSelection(TextSelection.create(s.doc, start, start + 'Trips rose 12%'.length))));
+  s = createState(await docxToDoc(await docToDocx(s.doc)));
+  expect(s.doc.attrs.references).toHaveLength(2);
+  const untouched = s.doc.content.content.slice(5);
+  s = select(s, '12');
+  s = s.apply(s.tr.insertText('125'));
+  s = select(s, 'Trips');
+  s = s.apply(s.tr.addMark(s.selection.from, s.selection.to, schema.marks.highlight.create({ color: 'cyan' })));
+  s = select(s, '24');
+  s = s.apply(s.tr.insertText('2026'));
+  expect(s.doc.child(3).textContent).toBe('<<SMITH 2026 FOR REFERENCE>>');
+  expect(s.doc.child(4).textContent).toBe('Trips rose 125%');
+  expect(schema.marks.shading.isInSet(s.doc.child(4).firstChild!.marks)).toBeTruthy();
+  untouched.forEach((node, i) => expect(s.doc.child(5 + i)).toBe(node));
+
+  const first = s.doc.content.content.slice(0, 5);
+  const pos = s.doc.attrs.references[1].from + 'Trips rose '.length;
+  s = s.apply(s.tr.insertText('9', pos, pos + 2));
+  expect(s.doc.lastChild?.textContent).toBe('Trips rose 9%');
+  first.forEach((node, i) => expect(s.doc.child(i)).toBe(node));
 });
