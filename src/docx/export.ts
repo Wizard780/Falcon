@@ -268,14 +268,29 @@ function tableXml(table: PMNode, part: Part): string {
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
 
-const DOC_HEAD = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${NS}><w:body>`;
+function docHead(doc: PMNode) {
+  let links = doc.attrs.references;
+  if (links?.length) {
+    // Word needs an empty paragraph between adjacent tables. Count it in the saved positions.
+    const gaps: number[] = [];
+    doc.forEach((node, pos, i) => {
+      if (i && node.type.name === 'table' && doc.child(i - 1).type.name === 'table') gaps.push(pos);
+    });
+    const shift = (pos: number) => pos + 2 * gaps.filter(gap => gap < pos).length;
+    if (gaps.length) links = links.map((l: Record<string, number>) => ({
+      ...l, from: shift(l.from), to: shift(l.to), start: shift(l.start), end: shift(l.end),
+    }));
+  }
+  const extra = links?.length ? ` xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:f="urn:falcon:references" mc:Ignorable="f" f:links="${esc(JSON.stringify(links))}"` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${NS}${extra}><w:body>`;
+}
 const DOC_TAIL = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>';
 
 export function documentXml(doc: PMNode, part: Part = newPart()): string {
   const nKids = doc.childCount;
   const body = new Array<string>(nKids + 2);
   let k = 0;
-  body[k++] = DOC_HEAD;
+  body[k++] = docHead(doc);
   let prevTable = false;
   for (let i = 0; i < nKids; i++) {
     const n = doc.child(i);
@@ -296,7 +311,7 @@ export function documentXml(doc: PMNode, part: Part = newPart()): string {
  *  and the encoded Uint8Array transfers zero-copy to the zip worker (avoiding a 10-30 MB string structured clone). */
 async function documentXmlBytesAsync(doc: PMNode, part: Part): Promise<Uint8Array> {
   const nKids = doc.childCount;
-  const chunks: Uint8Array[] = [te.encode(DOC_HEAD)];
+  const chunks: Uint8Array[] = [te.encode(docHead(doc))];
   const gap = te.encode('<w:p/>'), tail = te.encode(DOC_TAIL);
   let total = chunks[0].length + tail.length;
   let prevTable = false;

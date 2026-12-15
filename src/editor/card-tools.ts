@@ -19,7 +19,7 @@ export const CARD_TOOLS: ToolSection[] = [
     { id: 'repairPdf', label: 'Repair PDF text', run: editing(repairPdf), hint: 'Join words a PDF broke across lines, fix ﬁ and ﬂ, and take out page headers and page numbers' },
   ] },
   { title: 'Excerpt', items: [
-    { id: 'createReference', label: 'Create Reference', run: createReference, hint: 'Copy the selected text as a <<CITE FOR REFERENCE>> excerpt' },
+    { id: 'createReference', label: 'Create Reference', run: createReference, hint: 'Paste in this document to keep the excerpt linked. Editing the copy unlinks it.' },
     { id: 'extractUndertag', label: 'Extract Undertag', run: extractUndertag, hint: 'Copy the selected text into a new undertag under the tag' },
     { id: 'extractCard', label: 'Extract Card', run: extractCard, key: 'Alt-Shift-F8', hint: 'Copy the selected text into a new card below, with this tag and cite' },
   ] },

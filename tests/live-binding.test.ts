@@ -601,3 +601,24 @@ describe('a large block file', () => {
     expect(Math.max(start, middle, end)).toBeLessThan(150); // ~4 ms here: headroom for slow CI machines
   }, 120_000);
 });
+
+it('syncs linked excerpts and their positions across edits and Loro undo', async () => {
+  const tag = P('tag', 'Transit'), cite = P('normal', 'Smith'), body = P('normal', 'Trips rose');
+  const from = tag.nodeSize + cite.nodeSize + 1, to = from + body.content.size;
+  const start = to + 1, end = start + body.nodeSize;
+  const references = [{ from, to, start, end, by: 0, hl: 'keep', heading: false }];
+  const { A, B } = await pair(schema.node('doc', { references }, [tag, cite, body, P('normal', 'Trips rose')]));
+  caret(A, 'rose', 4);
+  type(A, '!');
+  await flush(A, B);
+  expect(B.view.state.doc.lastChild?.textContent).toBe('Trips rose!');
+  expect(B.view.state.doc.attrs.references[0]?.to).toBe(to + 1);
+  run(A, undo);
+  await tick(10);
+  await flush(A, B);
+  expect(B.view.state.doc.attrs.references).toEqual(references);
+  caret(B, 'rose', 4);
+  type(B, '?');
+  await flush(A, B);
+  expect(A.view.state.doc.lastChild?.textContent).toBe('Trips rose?');
+});

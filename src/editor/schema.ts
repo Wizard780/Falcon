@@ -229,7 +229,7 @@ export function colWidths(table: PMNode): (number | null)[] {
 
 export const schema = new Schema({
   nodes: {
-    doc: { content: 'block+' },
+    doc: { content: 'block+', attrs: { references: { default: [] } } },
     paragraph,
     ...tables,
     text: { group: 'inline' },
