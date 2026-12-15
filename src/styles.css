@@ -566,6 +566,7 @@ button.b:active { transform: scale(.97); }
    In read mode it stays a block even where its paragraph would run into the one above, or its height would count for nothing */
 .f-page-text > .f-far { box-sizing: border-box; content-visibility: visible; }
 .f-page-text > .f-far.f-read-flow { display: block; }
+.f-page-text > .f-far.f-folded { display: none; }
 
 /* nothing typed, clicked or scrolled for a few seconds (src/ui/quiet.ts): the caret stays shown without blinking,
    so an idle window draws no frames. Only where a caret can be: the caret's paragraph, the footnote editor, text boxes. */
@@ -580,6 +581,10 @@ button.b:active { transform: scale(.97); }
 
 /* read mode: only what gets read aloud */
 .f-read .f-read-hidden { display: none; }
+.f-read:not(.f-read-nav) > .f-read-hidden.f-read-caret {
+  display: block; position: absolute; width: 0; height: 0; margin: 0 !important;
+  white-space: pre; overflow: clip; opacity: 0; pointer-events: none;
+}
 .f-read .f-read-gap { display: inline; font-size: 0; }
 .f-read .f-read-gap::after { content: ' '; font-size: 11pt; }
 .f-read p.f-read-flow { display: inline; }

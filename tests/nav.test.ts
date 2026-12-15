@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { EditorState } from 'prosemirror-state';
-import { undo } from 'prosemirror-history';
+import { AllSelection, EditorState } from 'prosemirror-state';
+import { redo, undo } from 'prosemirror-history';
 import { make, caret, select, run } from './helpers';
 import { alphabetize, canDrop, deleteSections, gotoStyle, moveSections, sectionAt, sectionsSlice, selectSections, topSections } from '../src/editor/nav/sections';
-import { compute, letters, numberMarks, numberingKey, outlineNumbers, toggleRestart, toggleRole, setNavScope } from '../src/editor/nav/numbering';
+import { compute, letters, numberMarks, outlineNumbers, toggleRestart, toggleRole, setNavScope } from '../src/editor/nav/numbering';
+import { windowKey } from '../src/editor/window';
 import { falconKeys as navKeys } from '../src/editor/keymap';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import { buildOutline, searchOutline } from '../src/editor/outline';
@@ -42,6 +43,30 @@ describe('sections', () => {
     expect(canDrop(s.doc, card, pos(s, 'b3'))).toBe(false); // body text, not a boundary
   });
 
+  it('indexes whole sections through tables and the document end without treating cell text as headings', () => {
+    const s = make([['tag', 'Card 10'], ['tag', 'Card 2'], ['normal', 'last']]);
+    const cell = schema.node('table_cell', null, s.doc.firstChild!);
+    const table = schema.node('table', null, schema.node('table_row', null, cell));
+    const at = pos(s, 'Card 2'), nested = at + 3;
+    const withTable = s.apply(s.tr.insert(at, table));
+    const { doc } = withTable, second = pos(withTable, 'Card 2');
+    expect(doc.nodeAt(nested)).toBe(doc.firstChild);
+    expect(sectionAt(doc, nested)).toBeNull();
+    expect(sectionAt(doc, 1)).toBeNull();
+    expect(sectionAt(doc, doc.content.size)).toBeNull();
+    expect(canDrop(doc, topSections(doc, [second]), nested)).toBe(false);
+    const heads = [second, nested, 0, second];
+    expect(sectionsSlice(doc, heads).content.eq(doc.content)).toBe(true);
+    const sorted = apply(withTable, alphabetize(withTable, heads));
+    expect(sorted.doc.content.content.map(n => n.textContent)).toEqual(['Card 2', 'last', 'Card 10', 'Card 10', '']);
+    expect(sorted.doc.child(3)).toBe(table); // the editor adds an empty paragraph after a trailing table
+    const all = withTable.apply(withTable.tr.setSelection(new AllSelection(doc)));
+    expect([...numberMarks(run(all, toggleRole('number'))).keys()]).toEqual([0, second]);
+    setNavScope(() => [nested, 1, second, doc.content.size]);
+    try { expect([...numberMarks(run(all, toggleRole('number'))).keys()]).toEqual([second]); }
+    finally { setNavScope(() => []); }
+  });
+
   it('moves a card into another block, carrying its body', () => {
     const s = make(DOC);
     const n = apply(s, moveSections(s, [pos(s, 'T1')], pos(s, 'A4')));
@@ -77,6 +102,41 @@ describe('sections', () => {
     const n = s.apply(deleteSections(s, [pos(s, 'T1'), pos(s, 'B2')])!);
     expect(lines(n)).toBe('B1 T2 b2 H B3 T5');
     expect(lines(run(n, undo))).toBe(lines(s));
+  });
+
+  it('cuts contiguous cards once, keeping an insertion between selected cards intact', () => {
+    const s = make(DOC);
+    const heads = ['T1', 'T2', 'T3', 'A4'].map(t => pos(s, t));
+    const cut = deleteSections(s, heads)!;
+    expect(cut.steps).toHaveLength(2);
+    expect(lines(s.apply(cut))).toBe('B1 B2 H B3 T5');
+    const move = moveSections(s, heads, pos(s, 'T2'))!;
+    const n = s.apply(move);
+    expect(lines(n)).toBe('B1 T1 b1 T2 b2 T3 b3 A4 B2 H B3 T5');
+    expect(n.selection.from).toBe(pos(n, 'T1') + 1);
+    const back = run(n, undo);
+    expect(back.doc.eq(s.doc)).toBe(true);
+    expect(run(back, redo).doc.eq(n.doc)).toBe(true);
+  });
+
+  it('moves a numbered range with two native steps and restores the numbers after a full cut', () => {
+    let s = make(Array.from({ length: 200 }, (_, i) => ['tag', String(i)] as [ParaStyle, string]));
+    s = run(s.apply(s.tr.setSelection(new AllSelection(s.doc))), toggleRole('number'));
+    const heads = [...numberMarks(s).keys()];
+    const tr = moveSections(s, heads.slice(1, 199), 0)!;
+    expect(tr.steps).toHaveLength(2);
+    const moved = s.apply(tr);
+    expect(moved.doc.firstChild!.textContent).toBe('1');
+    expect(moved.doc.child(198).textContent).toBe('0');
+    expect(numberMarks(moved).size).toBe(200);
+    const restored = run(moved, undo);
+    expect(restored.doc.eq(s.doc)).toBe(true);
+    const cut = deleteSections(restored, heads)!;
+    expect(cut.steps).toHaveLength(1);
+    const empty = restored.apply(cut);
+    expect(empty.doc.childCount).toBe(1);
+    expect(numberMarks(empty).size).toBe(0);
+    expect(numberMarks(run(empty, undo))).toEqual(numberMarks(s));
   });
 
   it('deleting everything leaves one empty paragraph', () => {
@@ -194,7 +254,8 @@ describe('numbering', () => {
     let s = run(select(make(NUM), 'T1', 'T6'), toggleRole('number'));
     s = run(caret(s, 'B2'), toggleRestart);
     expect(labels(s)).toBe(',1.,2.,3.,4.,,5.,6.');
-    s = s.apply(s.tr.setMeta(numberingKey, { win: [pos(s, 'T5'), s.doc.content.size] }));
+    s = caret(s, 'T1');
+    s = s.apply(s.tr.setMeta(windowKey, { from: 6, to: 8 }));
     expect(labels(s)).toBe(',1.,2.,3.,4.,,5.,6.');
   });
 

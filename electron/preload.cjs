@@ -1,8 +1,6 @@
 // The only bridge between the page and the OS. The page gets these functions and nothing else.
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
-const utf8 = new TextEncoder(); // the crash-recovery copy goes to the main process as bytes (see falcon:recovery-write)
-
 contextBridge.exposeInMainWorld('falcon', {
   platform: process.platform,
   // let go of what the page no longer uses (a full GC, Blink's caches): the page asks once it's quiet after a file opens, closes or swaps in
@@ -121,5 +119,5 @@ contextBridge.exposeInMainWorld('falcon', {
   },
   speechAsk: (kind, payload) => ipcRenderer.invoke('falcon:speech-ask', kind, payload),
   // crash recovery for docs too big for localStorage: read once as the page starts, written on every backup
-  recovery: { read: () => ipcRenderer.sendSync('falcon:recovery-read'), write: (text) => ipcRenderer.send('falcon:recovery-write', utf8.encode(String(text))), orphans: () => ipcRenderer.sendSync('falcon:recovery-orphans') },
+  recovery: { read: () => ipcRenderer.sendSync('falcon:recovery-read'), write: (bytes) => ipcRenderer.send('falcon:recovery-write', bytes), orphans: () => ipcRenderer.sendSync('falcon:recovery-orphans') },
 });

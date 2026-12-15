@@ -3,7 +3,7 @@ import { TextSelection } from 'prosemirror-state';
 import { falconKeys as K } from '../src/editor/keymap';
 import { condenseText, insertPlainText } from '../src/editor/commands';
 import { cleanPastedHTML } from '../src/editor/paste';
-import { readKey, toggleMarker, toggleRead } from '../src/editor/read';
+import { readDecorations, toggleMarker, toggleRead } from '../src/editor/read';
 import { P, pref, resetPrefs, setPref } from '../src/editor/prefs';
 import { caret, make, map, run, select } from './helpers';
 import { createState } from '../src/editor/editor';
@@ -134,7 +134,7 @@ describe('read mode settings', () => {
     return run(select(s, 'shaded'), K['Mod-F11']);
   };
   const classes = (s: ReturnType<typeof make>, want: string) => {
-    const decos = readKey.getState(s)!.decos.find();
+    const decos = readDecorations(s).find();
     return decos.filter((d) => String((d as unknown as { type: { attrs: { class: string } } }).type.attrs.class).split(' ').includes(want)).map((d) => s.doc.textBetween(d.from, d.to, '|')).sort();
   };
   it('defaults: undertags hidden, paragraphs flow, only cite-marked words of the cite', () => {

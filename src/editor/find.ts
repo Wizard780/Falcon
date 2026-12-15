@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } 
 import { closeHistory } from 'prosemirror-history';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { isReading } from './read';
+import { drawnBlocks, startsOf, topSet } from './window';
 
 /** Where a match sits: 0 pocket/hat/block, 1 tag, 2 analytic, 3 undertag, 4 cite line, 5 anything else. */
 type Match = { from: number; to: number; cat: number };
@@ -11,7 +12,7 @@ type Match = { from: number; to: number; cat: number };
  * `index` the place in it. Both orders start at the cursor and wrap; grouped puts headings first,
  * then tags, analytics, undertags, cites, then card text, like CardMirror.
  */
-type FindState = { query: string; matches: Match[]; order: number[]; index: number; anchor: number; grouped: boolean; decos: DecorationSet };
+type FindState = { query: string; matches: Match[]; order: number[]; index: number; anchor: number; grouped: boolean };
 type Meta = { query?: string; index?: number; anchor?: number; grouped?: boolean };
 
 export const findKey = new PluginKey<FindState>('find');
@@ -71,7 +72,6 @@ function search(doc: PMNode, query: string): Match[] {
   return out;
 }
 
-type Span = { from: number; to: number };
 const current = (st: FindState | undefined) => (st && st.index >= 0 ? st.matches[st.order[st.index]] : undefined);
 
 /** Sort key: [category (grouped only), before the cursor?, position]. */
@@ -85,84 +85,47 @@ function sortOrder(matches: Match[], anchor: number, grouped: boolean): number[]
   return buckets.flat();
 }
 const clamp = (index: number, n: number) => (n ? Math.min(Math.max(index, 0), n - 1) : -1);
-const deco = (m: Span, cur: boolean) => Decoration.inline(m.from, m.to, { class: cur ? 'f-find f-find-cur' : 'f-find' });
-
-function build(doc: PMNode, query: string, index: number, anchor: number, grouped: boolean): FindState {
-  const matches = search(doc, query);
-  const order = sortOrder(matches, anchor, grouped);
-  const i = clamp(index, matches.length);
-  const cur = i >= 0 ? order[i] : -1;
-  const decos = DecorationSet.create(doc, matches.map((m, k) => deco(m, k === cur)));
-  return { query, matches, order, index: i, anchor, grouped, decos };
-}
-
-/** The textblocks an edit touched, whole, in the new doc, in document order. */
-function touchedBlocks(tr: Transaction): Span[] {
-  const out = new Map<number, Span>();
-  tr.mapping.maps.forEach((map, i) => {
-    const rest = tr.mapping.slice(i + 1);
-    map.forEach((_a, _b, from, to) => {
-      tr.doc.nodesBetween(rest.map(from, -1), rest.map(to, 1), (n, pos) => {
-        if (!n.isTextblock) return true;
-        out.set(pos, { from: pos, to: pos + n.nodeSize });
-        return false;
-      });
-    });
-  });
-  return [...out.values()].sort((x, y) => x.from - y.from);
-}
-
-/** Move the current-match highlight from `was` (when a match is still there) to `now`. */
-function moveCurrent(decos: DecorationSet, doc: PMNode, was: Span | undefined, now: Match | undefined) {
-  const exact = (r: Span | undefined) => (r ? decos.find(r.from, r.to).filter((d) => d.from === r.from && d.to === r.to) : []);
-  const old = exact(was).filter((d) => !now || d.from !== now.from || d.to !== now.to);
-  return decos.remove([...old, ...exact(now)]).add(doc, [...old.map((d) => deco(d, false)), ...(now ? [deco(now, true)] : [])]);
-}
-
-/**
- * Building the highlights costs every match times every paragraph (ProseMirror's DecorationSet.create), too
- * slow to redo per keystroke in a long document. So an edit carries the old highlights over and redoes only
- * the lines it touched, and stepping only moves the current one. Carrying them over costs a pass over the
- * highlighted lines per step, so an edit with many steps (Replace All) builds them afresh instead.
- */
-const MAX_PATCH_STEPS = 100;
-
-function patch(prev: FindState, tr: Transaction, index: number, anchor: number, grouped: boolean): FindState {
-  let { matches, order, decos } = prev;
-  if (tr.docChanged) {
-    matches = search(tr.doc, prev.query);
-    const blocks = touchedBlocks(tr);
-    let k = 0;
-    const redrawn = matches.filter((m) => {
-      while (k < blocks.length && blocks[k].to <= m.from) k++;
-      return k < blocks.length && m.from > blocks[k].from;
-    });
-    decos = decos.map(tr.mapping, tr.doc);
-    decos = decos.remove(blocks.flatMap((r) => decos.find(r.from, r.to))).add(tr.doc, redrawn.map((m) => deco(m, false)));
+/** Match counts, grouping and replacement cover the whole document. Only the paragraphs the
+ *  editor draws need spans. Seek once per drawn block, including a far match before it scrolls in. */
+function highlights(state: EditorState) {
+  const f = findKey.getState(state);
+  if (!f?.matches.length) return DecorationSet.empty;
+  const { doc } = state, starts = startsOf(doc);
+  const cur = current(f), blocks = [];
+  for (const i of drawnBlocks(state)) {
+    const pos = starts[i], node = doc.child(i), base = pos + 1, end = base + node.content.size;
+    let lo = 0, hi = f.matches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (f.matches[mid].from < base) lo = mid + 1; else hi = mid;
+    }
+    const inline: Decoration[] = [];
+    for (let k = lo; k < f.matches.length && f.matches[k].from < end; k++) {
+      const m = f.matches[k];
+      inline.push(Decoration.inline(m.from - base, m.to - base, { class: m === cur ? 'f-find f-find-cur' : 'f-find' }));
+    }
+    if (inline.length) blocks.push({ pos, node, inline });
   }
-  if (tr.docChanged || anchor !== prev.anchor || grouped !== prev.grouped) order = sortOrder(matches, anchor, grouped);
-  const i = clamp(index, matches.length);
-  const was = current(prev);
-  const mapped = was && { from: tr.mapping.map(was.from, 1), to: tr.mapping.map(was.to, -1) };
-  decos = moveCurrent(decos, tr.doc, mapped, i >= 0 ? matches[order[i]] : undefined);
-  return { query: prev.query, matches, order, index: i, anchor, grouped, decos };
+  return topSet([], blocks);
 }
 
 export const findPlugin = new Plugin<FindState>({
   key: findKey,
   state: {
-    init: () => ({ query: '', matches: [], order: [], index: -1, anchor: 0, grouped: true, decos: DecorationSet.empty }),
+    init: () => ({ query: '', matches: [], order: [], index: -1, anchor: 0, grouped: true }),
     apply(tr: Transaction, prev: FindState) {
       const meta = tr.getMeta(findKey) as Meta | undefined;
       const query = meta?.query ?? prev.query;
       if (!meta && !(tr.docChanged && query)) return prev;
       const anchor = meta?.anchor ?? (tr.docChanged ? tr.mapping.map(prev.anchor) : prev.anchor);
-      const index = meta?.index ?? prev.index, grouped = meta?.grouped ?? prev.grouped;
-      if (query !== prev.query || !query || tr.steps.length > MAX_PATCH_STEPS) return build(tr.doc, query, index, anchor, grouped);
-      return patch(prev, tr, index, anchor, grouped);
+      const grouped = meta?.grouped ?? prev.grouped;
+      const matches = tr.docChanged || query !== prev.query ? search(tr.doc, query) : prev.matches;
+      const order = matches === prev.matches && anchor === prev.anchor && grouped === prev.grouped
+        ? prev.order : sortOrder(matches, anchor, grouped);
+      return { query, matches, order, index: clamp(meta?.index ?? prev.index, matches.length), anchor, grouped };
     },
   },
-  props: { decorations: (state) => findKey.getState(state)?.decos },
+  props: { decorations: highlights },
 });
 
 /** Set the query and select the first match (the order starts at the cursor). `grouped` keeps the last choice when left out. */
@@ -227,7 +190,8 @@ export function replaceAll(view: EditorView, text: string): number {
   const st = findKey.getState(view.state);
   if (!st || !st.matches.length || isReading(view.state)) return 0;
   const tr = closeHistory(view.state.tr);
-  for (const m of [...st.matches].reverse()) {
+  for (let i = st.matches.length - 1; i >= 0; i--) {
+    const m = st.matches[i];
     if (text) tr.insertText(text, m.from, m.to); else tr.delete(m.from, m.to);
   }
   const before = view.state.doc;

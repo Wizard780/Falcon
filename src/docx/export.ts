@@ -189,7 +189,8 @@ function footnoteRun(node: PMNode, part: Part): string {
 }
 
 /** Cached XML for paragraphs that don't depend on Part relationships (no links, images, or footnotes). */
-const paraXmlCache = new WeakMap<PMNode, string>();
+const paraXmlCache = new WeakMap<PMNode, string | Uint8Array>();
+const td = new TextDecoder();
 
 function runsXml(para: PMNode, part: Part): { xml: string; pure: boolean } {
   let runs = '';
@@ -220,7 +221,7 @@ function runsXml(para: PMNode, part: Part): { xml: string; pure: boolean } {
 
 export function paragraphXml(para: PMNode, part: Part = newPart()): string {
   const cached = paraXmlCache.get(para);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return typeof cached === 'string' ? cached : td.decode(cached);
   const ps = PSTYLE[para.attrs.style as string];
   const indent = para.attrs.indent;
   const ppr = (ps ? `<w:pStyle w:val="${ps}"/>` : '') + (indent ? `<w:ind w:left="${indent * 720}"/>` : '');
@@ -295,41 +296,39 @@ export function documentXml(doc: PMNode, part: Part = newPart()): string {
  *  and the encoded Uint8Array transfers zero-copy to the zip worker (avoiding a 10-30 MB string structured clone). */
 async function documentXmlBytesAsync(doc: PMNode, part: Part): Promise<Uint8Array> {
   const nKids = doc.childCount;
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let batch = DOC_HEAD;
+  const chunks: Uint8Array[] = [te.encode(DOC_HEAD)];
+  const gap = te.encode('<w:p/>'), tail = te.encode(DOC_TAIL);
+  let total = chunks[0].length + tail.length;
   let prevTable = false;
   let sliceStart = performance.now();
-  const flush = () => {
-    if (!batch) return;
-    const u8 = te.encode(batch);
-    chunks.push(u8);
-    total += u8.byteLength;
-    batch = '';
-  };
   for (let i = 0; i < nKids; i++) {
-    const n = doc.child(i);
-    const isTable = n.type.name === 'table';
-    if (isTable && prevTable) batch += '<w:p/>';
-    batch += isTable ? tableXml(n, part) : paragraphXml(n, part);
+    const n = doc.child(i), isTable = n.type.name === 'table';
+    if (isTable && prevTable) { chunks.push(gap); total += gap.length; }
+    const cached = paraXmlCache.get(n);
+    let bytes: Uint8Array;
+    if (cached instanceof Uint8Array) bytes = cached;
+    else {
+      bytes = te.encode(isTable ? tableXml(n, part) : paragraphXml(n, part));
+      // Only pure paragraphs enter the cache. Keep bytes instead of a second
+      // copy as XML. Tables and relationships are rebuilt with the current IDs.
+      if (paraXmlCache.has(n)) paraXmlCache.set(n, bytes);
+    }
+    chunks.push(bytes);
+    total += bytes.length;
     prevTable = isTable;
-    if (batch.length >= 262_144) flush();
     if ((i & 127) === 127 && performance.now() - sliceStart > 4) {
-      flush();
       await new Promise<void>((r) => setTimeout(r, 0));
       sliceStart = performance.now();
     }
   }
-  if (prevTable) batch += '<w:p/>';
-  batch += DOC_TAIL;
-  flush();
-  if (chunks.length === 1) return chunks[0];
+  if (prevTable) { chunks.push(gap); total += gap.length; }
+  chunks.push(tail);
   const out = new Uint8Array(total);
   let off = 0;
   for (let i = 0; i < chunks.length; i++) {
     out.set(chunks[i], off);
     off += chunks[i].byteLength;
-    if ((i & 31) === 31 && performance.now() - sliceStart > 4) {
+    if ((i & 255) === 255 && performance.now() - sliceStart > 4) {
       await new Promise<void>((r) => setTimeout(r, 0));
       sliceStart = performance.now();
     }
@@ -351,7 +350,11 @@ const contentTypes = (exts: string[], notes: boolean) => `<?xml version="1.0" en
 const RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
 
-export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
+export function docToDocx(doc: PMNode): Promise<Uint8Array> {
+  return packageDoc(doc, typeof Worker !== 'undefined');
+}
+
+async function packageDoc(doc: PMNode, worker: boolean): Promise<Uint8Array> {
   let hasNotes = false;
   if (!hasNoFootnotes(doc)) {
     doc.descendants((n) => { if (n.type.name === 'footnote') hasNotes = true; return !hasNotes; });
@@ -359,7 +362,7 @@ export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
   // rId1 is styles.xml; with footnotes, rId2 and rId3 are footnotes.xml and settings.xml
   const pkg = new Package();
   const part = new Part(hasNotes ? 4 : 2, pkg);
-  const useWorker = typeof Worker !== 'undefined' && doc.childCount >= 400;
+  const useWorker = worker && doc.childCount >= 400;
   const docPart: string | Uint8Array = useWorker ? await documentXmlBytesAsync(doc, part) : documentXml(doc, part);
   const docLen = typeof docPart === 'string' ? docPart.length : docPart.byteLength;
   const fixed = `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/>${hasNotes ? `<Relationship Id="rId2" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : ''}`;
@@ -376,16 +379,17 @@ export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
     ...pkg.files,
   };
   // Pack medium/large files in one persistent worker so the window never freezes while saving
-  if (docLen >= ASYNC_ZIP_MIN && typeof Worker !== 'undefined') {
-    const packed = await inWorker(files).catch(() => null);
-    if (packed) return packed;
+  if (worker && docLen >= ASYNC_ZIP_MIN) {
+    // Transfer detaches the XML and image buffers, including on a worker error.
+    // Retry once from the immutable document, with fresh bytes.
+    return inWorker(files).catch(() => packageDoc(doc, false));
   }
   const bytes: Zippable = {};
   for (const [name, v] of Object.entries(files)) {
     const raw = typeof v === 'string' ? te.encode(v) : v;
     bytes[name] = [raw, { level: STORED.test(name) ? 0 : 1 }];
   }
-  return zipSync(bytes);
+  return zipSync(bytes, { mtime: Date.now() });
 }
 
 let zipWorkerPromise: Promise<Worker> | null = null;
@@ -402,8 +406,9 @@ function getZipWorker(): Promise<Worker> {
       if (e.data.error || !e.data.out) job.reject(new Error(e.data.error ?? 'zip failed'));
       else job.resolve(e.data.out);
     };
-    w.onerror = (e) => {
-      const err = new Error(e.message || 'zip worker error');
+    w.onerror = w.onmessageerror = (e: ErrorEvent | MessageEvent) => {
+      const err = new Error(('message' in e && e.message) || 'zip worker error');
+      w.onerror = w.onmessageerror = null;
       for (const job of zipJobs.values()) job.reject(err);
       zipJobs.clear();
       w.terminate();
@@ -417,17 +422,22 @@ function getZipWorker(): Promise<Worker> {
 }
 
 async function inWorker(files: Record<string, string | Uint8Array>): Promise<Uint8Array> {
-  const w = await getZipWorker();
+  const pending = getZipWorker();
+  const w = await pending;
+  // Another save might have terminated the worker while we waited. Sending
+  // to a terminated worker silently drops the message, leaving this save stuck.
+  if (pending !== zipWorkerPromise) throw new Error('zip worker stopped');
   const id = ++zipJobId;
   return await new Promise<Uint8Array>((resolve, reject) => {
-    zipJobs.set(id, { resolve, reject });
     const transfer: Transferable[] = [];
     for (const v of Object.values(files)) {
       if (v instanceof Uint8Array && v.byteOffset === 0 && v.byteLength === v.buffer.byteLength) {
         transfer.push(v.buffer);
       }
     }
-    w.postMessage({ id, files }, transfer);
+    zipJobs.set(id, { resolve, reject });
+    try { w.postMessage({ id, files }, transfer); }
+    catch (err) { zipJobs.delete(id); reject(err); }
   });
 }
 const ASYNC_ZIP_MIN = 250_000;

@@ -1,5 +1,5 @@
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
-import { buildOutline } from '../editor/outline';
+import { outlineOf } from '../editor/outline';
 import { schema } from '../editor/schema';
 import { readJson, safeSet } from './storage';
 // the most Settings lets Home show (Recent files is typed, 1 to this); Home shows the first `Recent files` of them
@@ -50,7 +50,7 @@ const same = (a: Recent, b: { name: string; path?: string }) => (a.path && b.pat
 
 /** Put a file at the top of the recents, with its card count and blocks read from the doc. */
 export function noteRecent(list: Recent[], doc: PMNode, file: { name: string; path?: string }): Recent[] {
-  const items = buildOutline(doc);
+  const items = outlineOf(doc);
   const parts = file.path?.split(/[\\/]/) ?? [];
   const entry: Recent = {
     name: file.name,

@@ -28,7 +28,7 @@ import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
 import { footnotePlugin } from './footnotes';
-import { NEAR, WINDOW_META, topSet, windowPlugin } from './window';
+import { NEAR, WINDOW_META, liveBlocks, startsOf, topSet, windowPlugin } from './window';
 import { smartQuotesPlugin } from './quotes';
 import { cardLinksPlugin } from './card-links';
 import { quickCardsPlugin } from './quick-cards/ghost';
@@ -86,17 +86,10 @@ function buildSelectionClasses(doc: PMNode, sel: EditorState['selection']): SelC
   const nKids = doc.childCount;
   if (!nKids) return { decos: DecorationSet.empty };
   const decos: Decoration[] = [];
-  const live = new Set<number>([0, doc.content.size - doc.lastChild!.nodeSize]);
-  for (const $p of [sel.$anchor, sel.$head]) {
-    if ($p.depth < 1) continue;
-    const i = $p.index(0), at = $p.before(1);
-    live.add(at);
-    if (i > 0) live.add(at - doc.child(i - 1).nodeSize);
-    if (i + 1 < nKids) live.add($p.after(1));
-  }
-  for (const pos of live) {
-    const n = doc.nodeAt(pos);
-    if (n) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-live' }, NEAR));
+  const starts = startsOf(doc);
+  for (const i of liveBlocks(doc, sel)) {
+    const pos = starts[i];
+    decos.push(Decoration.node(pos, pos + doc.child(i).nodeSize, { class: 'f-live' }, NEAR));
   }
   // Compute current card (tag/analytic + its body) in O(card size) directly from $head.before(1)
   const $h = sel.$head;

@@ -5,13 +5,15 @@ import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAround } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
-import { startsOf } from './window';
+import { drawnBlocks, startsOf, topSet, type BlockHighlights } from './window';
 
 /**
  * Read mode: only what gets read aloud stays visible (headings, tags, analytics, cites, highlighted
  * text, and red reading markers), and the keyboard is locked so nothing can be edited by accident.
  */
-export const readKey = new PluginKey<{ on: boolean; decos: DecorationSet }>('read');
+type ReadState = { on: false; visible?: undefined }
+  | { on: true; nodes: Decoration[]; runs: (boolean[] | undefined)[]; visible?: number[] };
+export const readKey = new PluginKey<ReadState>('read');
 
 // markers are red unless Settings picks another color; red ones still count after a change
 export const isMarker = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]) =>
@@ -56,26 +58,56 @@ export function readView(doc: PMNode): ReadPara[] {
   return out;
 }
 
-/**
- * Every text run gets a class: f-read-shown, or f-read-hidden (plus f-read-gap when it sits between two
- * shown runs, so the reader sees one space instead of glued words); flowing paragraphs get f-read-flow.
- */
-function hideUnread(doc: PMNode): DecorationSet {
-  const decos: Decoration[] = [];
+/** Hidden and flowing paragraphs affect the whole page's layout, even off screen. */
+function hideUnread(doc: PMNode): ReadState {
+  const visible: number[] = [];
+  const nodes: Decoration[] = [], runs: (boolean[] | undefined)[] = [];
   const view = readView(doc);
   doc.forEach((para, pos, idx) => {
     const { heading, shown, flow } = view[idx];
+    if (!heading && !shown.some(Boolean)) { nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-hidden' })); return; }
+    visible.push(idx);
     if (heading) return;
-    if (!shown.some(Boolean)) { decos.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-hidden' })); return; }
-    if (flow) decos.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-flow' }));
+    if (flow) nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-flow' }));
+    runs[idx] = shown;
+  });
+  return { on: true, nodes, runs, visible: visible.length === doc.childCount ? undefined : visible };
+}
+
+/** A caret or Find selection wholly inside one paragraph that disappears in Read mode. */
+export function hiddenReadSelection(state: EditorState) {
+  const read = readKey.getState(state);
+  if (!read?.visible || !(state.selection instanceof TextSelection)) return null;
+  const { $anchor, $head } = state.selection;
+  return $head.depth === 1 && $head.sameParent($anchor) && !read.runs[$head.index(0)] && !levelOf($head.parent) ? $head : null;
+}
+
+/** Only drawn paragraphs need word-level spans. A hidden stretch between
+ *  two shown runs gets one space so their words don't run together. */
+export function readDecorations(state: EditorState): DecorationSet {
+  const read = readKey.getState(state);
+  if (!read?.on) return DecorationSet.empty;
+  const starts = startsOf(state.doc), blocks: BlockHighlights[] = [];
+  for (const idx of drawnBlocks(state)) {
+    const shown = read.runs[idx];
+    if (!shown) continue;
+    const para = state.doc.child(idx), pos = starts[idx];
+    const inline: Decoration[] = [];
     const lastShown = shown.lastIndexOf(true);
     para.forEach((n, off, i) => {
-      const from = pos + 1 + off, to = from + n.nodeSize;
-      if (shown[i]) decos.push(Decoration.inline(from, to, { class: 'f-read-shown' }));
-      else decos.push(Decoration.inline(from, to, { class: i > 0 && shown[i - 1] && i < lastShown ? 'f-read-hidden f-read-gap' : 'f-read-hidden' }));
+      const gap = i > 0 && shown[i - 1] && i < lastShown;
+      const cls = shown[i] ? 'f-read-shown' : gap ? 'f-read-hidden f-read-gap' : 'f-read-hidden';
+      inline.push(Decoration.inline(off, off + n.nodeSize, { class: cls }));
     });
-  });
-  return DecorationSet.create(doc, decos);
+    blocks.push({ pos, node: para, inline });
+  }
+  const nodes = read.nodes.slice(), caret = hiddenReadSelection(state);
+  // With the native caret in display:none, Blink walks the hidden text on each scroll.
+  // Give that one paragraph a clipped box without exposing links or embedded controls.
+  if (caret && caret.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
+    nodes.push(Decoration.node(caret.before(), caret.after(), { class: 'f-read-caret', 'aria-hidden': 'true' }));
+  }
+  return topSet(nodes, blocks);
 }
 
 /** On-demand `:has()` rule for read mode only: keeping it out of static CSS avoids Blink's
@@ -97,15 +129,15 @@ function setReadCss(on: boolean) {
   }
 }
 
-export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
+export const readPlugin = new Plugin<ReadState>({
   key: readKey,
   state: {
-    init: () => ({ on: false, decos: DecorationSet.empty }),
+    init: () => ({ on: false }),
     apply(tr, prev) {
       const meta = tr.getMeta(readKey) as boolean | undefined;
       const on = meta ?? prev.on;
-      if (!on) return prev.on ? { on: false, decos: DecorationSet.empty } : prev;
-      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return { on, decos: hideUnread(tr.doc) };
+      if (!on) return prev.on ? { on: false } : prev;
+      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return hideUnread(tr.doc);
       return prev;
     },
   },
@@ -123,7 +155,7 @@ export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
     };
   },
   props: {
-    decorations: (state) => readKey.getState(state)?.decos,
+    decorations: readDecorations,
     attributes: (state): Record<string, string> => (readKey.getState(state)?.on ? { class: 'f-read' } : {}),
     // the keyboard is locked: reading, moving, copying and finding still work; typing does nothing
     handleKeyDown(view, ev) {
@@ -131,7 +163,16 @@ export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
       const mod = ev.metaKey || ev.ctrlKey;
       if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
       if (pressed(ev, keyOf('read')) || pressed(ev, keyOf('marker'))) return false; // read mode and marker, at the keys Settings has: handled by the keymap
-      if (/^(Arrow|Page|Home|End|Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
+      if (/^(Arrow|Page|Home|End)/.test(ev.key)) {
+        // Native movement must skip hidden words, including the clipped caret paragraph.
+        if (hiddenReadSelection(view.state)) {
+          const dom = view.dom;
+          dom.classList.add('f-read-nav');
+          requestAnimationFrame(() => dom.classList.remove('f-read-nav'));
+        }
+        return false;
+      }
+      if (/^(Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
       if (mod && /^[ac]$/i.test(ev.key)) return false; // select all, copy (Find is the app's: it never gets here)
       return true;
     },

@@ -69,8 +69,8 @@ export type FalconBridge = {
   /** The theme changed: the window's own background (shown before the page paints) and native menus follow it.
    *  system: the theme is System, so native stays on the OS setting (forcing it would freeze prefers-color-scheme). */
   setTheme?: (bg: string, dark: boolean, system: boolean) => void;
-  /** Crash recovery for docs too big for localStorage: the desktop app keeps them in a file. `write('')` clears it. */
-  recovery?: { read: () => string; write: (text: string) => void; orphans?: () => string[] };
+  /** Crash recovery for docs too big for localStorage: the desktop app keeps them in a file. `write(new Uint8Array())` clears it. */
+  recovery?: { read: () => string; write: (bytes: Uint8Array) => void; orphans?: () => string[] };
   /** This window's place among the app's windows, and what it opens with (read once, before the first render). */
   windowStart?: () => WindowStart;
   /** Show `path` in the window that has it, or with `alone` open a new window. False: this page opens it itself. */

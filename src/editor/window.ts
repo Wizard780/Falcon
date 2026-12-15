@@ -1,8 +1,8 @@
-import { Plugin, PluginKey, type Transaction } from 'prosemirror-state';
+import { Plugin, PluginKey, type EditorState, type Transaction } from 'prosemirror-state';
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeViewConstructor } from 'prosemirror-view';
 import { GapCursor } from 'prosemirror-gapcursor';
-import { isReading } from './read';
+import { isReading, readKey } from './read';
 
 /**
  * The paragraphs near the screen, drawn; the rest skipped (styles.css: `content-visibility: hidden`
@@ -18,10 +18,11 @@ import { isReading } from './read';
  * every style recalc, GC and tab switch walked them. Paragraphs holding pictures or footnotes, and
  * tables, are built as before and skipped by content-visibility alone.
  */
-type Win = { from: number; to: number; decos: DecorationSet };
+type Win = { from: number; to: number; first: number; drawn: number[]; decos: DecorationSet };
 export const windowKey = new PluginKey<Win>('window');
 const FIRST = 80; // drawn before the first measure: the top of a just-opened file
-const STEP = 24;
+const STEP = 48;
+const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
 
 /** Spec of the decorations that make a paragraph drawn for real: f-near here, f-live (the selection's paragraphs) in editor.ts. */
@@ -32,7 +33,7 @@ const isNear = (decos: readonly Decoration[]) => decos.some((d) => d.spec.near);
  *  node: an unchanged paragraph keeps its node across edits and tab switches, so a file switched back to
  *  comes back at the same heights and its scroll position lands on the same text. Estimates are kept
  *  too, for the same reason. */
-const heights = new WeakMap<PMNode, { h: number; w: number }>();
+const heights = new WeakMap<PMNode, { h: number; w: number; gap?: number; after?: string }>();
 /** Each view's page width at its last measure (read there: reading layout while building would force it per paragraph). */
 const widths = new WeakMap<EditorView, number>();
 /** Per paragraph style: one line's height (px), and height × page width per character. Fitted to five real
@@ -73,14 +74,106 @@ function remember(view: EditorView, from: number, to: number, keep: { from: numb
   if (isReading(view.state)) return; // read mode hides most text and runs paragraphs together: its heights aren't the page's
   const doc = view.state.doc, kids = topKids(view), w = widths.get(view)!;
   // the page's CSS zoom, exactly: rect / offsetHeight is off by up to half a pixel in the whole page's height, and that
-  // error in 24 stored heights moves everything below a fraction of a pixel, which redraws every tile on screen
+  // error over a group moves everything below a fraction of a pixel, which redraws every tile on screen
   const z = (view.dom as { currentCSSZoom?: number }).currentCSSZoom ?? (view.dom.getBoundingClientRect().height / (view.dom.offsetHeight || 1) || 1);
+  let last = -2, bottom = 0;
   for (let i = from; i < Math.min(to, doc.childCount); i++) {
     if (i >= keep.from && i < keep.to) continue;
     const el = kids[i] as HTMLElement, n = doc.child(i);
     if (n.type.name !== 'paragraph' || el.classList.contains('f-far')) continue;
-    heights.set(n, { h: el.getBoundingClientRect().height / z, w });
+    // A group includes the actual gaps between headings, including collapsed margins.
+    const r = el.getBoundingClientRect();
+    const after = i > 0 ? doc.child(i - 1).attrs.style : undefined;
+    heights.set(n, { h: r.height / z, w, gap: last === i - 1 ? (r.top - bottom) / z : undefined, after });
+    last = i;
+    bottom = r.bottom;
   }
+}
+
+/** Keep a DOM node per paragraph for ProseMirror, but let a run of empty placeholders share
+ *  one layout box. Otherwise the browser lays out thousands of boxes on every key. Only the
+ *  groups containing rebuilt node views need updating when the viewport or selection moves. */
+type Placeholder = { height: number; lead: HTMLElement; offset: number; total: number };
+const placeholders = new WeakMap<Element, Placeholder>();
+const dirty = new WeakMap<EditorView, Set<number>>();
+const templates = new Map<string, HTMLElement>();
+// Estimated top and bottom margins, before we measure a gap. Adjacent margins collapse.
+const margins: Record<string, [number, number]> = { tag: [12, 2.4], analytic: [12, 2.4], block: [16, 8], hat: [20, 8], pocket: [16, 9.6] };
+
+function placeholder(node: PMNode, view: EditorView): NodeView {
+  const style = node.attrs.style;
+  let el = node.attrs.indent ? undefined : templates.get(style)?.cloneNode(false) as HTMLElement | undefined;
+  if (!el) {
+    el = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node)).dom as HTMLElement;
+    el.classList.add('f-far', 'f-folded');
+    if (!node.attrs.indent && Object.hasOwn(EST, style)) templates.set(style, el.cloneNode(false) as HTMLElement);
+  }
+  const height = heightOf(node, view), grouped = view.state.doc.childCount >= GROUP_MIN;
+  // ProseMirror can reuse this same DOM node when crossing the grouping threshold.
+  if (!grouped) { el.classList.remove('f-folded'); el.style.height = height + 'px'; }
+  placeholders.set(el, { height, lead: el, offset: 0, total: grouped ? 0 : height });
+  return { dom: el, update: (n, d) => n === node && !isNear(d) };
+}
+
+/** Begin and end on body text so margins at the edges still collapse in the browser. A
+ *  picture, table, drawn paragraph or hidden Read paragraph ends the run. */
+function groupPlaceholders(view: EditorView, prev?: EditorState) {
+  const doc = view.state.doc, n = doc.childCount, pending = dirty.get(view)!;
+  if (n < GROUP_MIN && prev && prev.doc.childCount < GROUP_MIN) return;
+  const all = !prev || prev.doc.childCount !== n || readKey.getState(view.state) !== readKey.getState(prev);
+  if (!all && prev.doc !== doc) {
+    // A move can shift the DOM even across runs of identical shared paragraph nodes.
+    // Rebuild every group between the changed ends, including the runs in between.
+    let a = 0, b = n;
+    while (a < b && doc.child(a) === prev.doc.child(a)) a++;
+    while (b > a && doc.child(b - 1) === prev.doc.child(b - 1)) b--;
+    for (let i = a - a % STEP; i < b; i += STEP) pending.add(i);
+  }
+  if (!all && !pending.size) return;
+  const kids = topKids(view), reading = isReading(view.state);
+  const body = (i: number) => !margins[doc.child(i).attrs.style];
+  const available = (i: number) => placeholders.has(kids[i]) && !(reading && kids[i].classList.contains('f-read-hidden'));
+  const group = (start: number) => {
+    const end = Math.min(start + STEP, n);
+    for (let i = start; i < end; i++) {
+      const lead = kids[i] as HTMLElement, first = placeholders.get(lead);
+      if (!first) continue;
+      let last = i;
+      if (n >= GROUP_MIN && body(i) && available(i)) {
+        for (let j = i + 1; j < end && available(j); j++) if (body(j)) last = j;
+      }
+      let total = first.height;
+      first.lead = lead;
+      first.offset = 0;
+      for (let j = i + 1; j <= last; j++) {
+        const el = kids[j], p = placeholders.get(el)!;
+        if (p.total) el.classList.add('f-folded');
+        p.total = 0;
+        p.lead = lead;
+        const node = doc.child(j), after = doc.child(j - 1).attrs.style, known = heights.get(node);
+        const gap = known?.after === after ? known?.gap : undefined;
+        p.offset = total + (gap ?? Math.max(margins[after]?.[1] ?? 0, margins[node.attrs.style]?.[0] ?? 0));
+        total = p.offset + p.height;
+      }
+      if (!first.total) lead.classList.remove('f-folded');
+      if (first.total !== total) lead.style.height = total + 'px';
+      first.total = total;
+      i = last;
+    }
+  };
+  if (all) { for (let i = 0; i < n; i += STEP) group(i); }
+  else pending.forEach(group);
+  pending.clear();
+}
+
+/** Client coordinates of a single paragraph, even inside a group at non-default zoom. */
+export function blockRect(el: Element) {
+  const p = placeholders.get(el);
+  if (!p || p.total === p.height) return el.getBoundingClientRect();
+  const lead = placeholders.get(p.lead);
+  if (!lead?.total) return el.getBoundingClientRect();
+  const r = p.lead.getBoundingClientRect(), scale = r.height / lead.total;
+  return { top: r.top + p.offset * scale, bottom: r.top + (p.offset + p.height) * scale };
 }
 
 /** Top-level children's start positions, per doc: a paragraph view has to know it isn't in a table cell. */
@@ -95,14 +188,16 @@ export function startsOf(doc: PMNode): Uint32Array {
   }
   return s;
 }
-function topLevel(doc: PMNode, pos: number, node: PMNode): boolean {
+/** Index of a top-level child starting exactly at pos. Positions inside text or cells return -1. */
+export function topIndex(doc: PMNode, pos: number): number {
   const s = startsOf(doc);
   let lo = 0, hi = s.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (s[mid] < pos) lo = mid + 1; else if (s[mid] > pos) hi = mid - 1; else return doc.child(mid) === node;
+    if (s[mid] === pos) return mid;
+    if (s[mid] < pos) lo = mid + 1; else hi = mid - 1;
   }
-  return false;
+  return -1;
 }
 
 const plain = (node: PMNode) => { let ok = true; node.forEach((c) => { if (!c.isText) ok = false; }); return ok; };
@@ -112,9 +207,13 @@ const plain = (node: PMNode) => { let ok = true; node.forEach((c) => { if (!c.is
 const paragraphView: NodeViewConstructor = (node, view, getPos, decos) => {
   const pos = getPos();
   // cell paragraphs draw the default way: null falls back to toDOM
-  if (pos === undefined || !topLevel(view.state.doc, pos, node)) return null as unknown as NodeView;
+  const idx = pos === undefined ? -1 : topIndex(view.state.doc, pos);
+  if (idx < 0 || view.state.doc.child(idx) !== node) return null as unknown as NodeView;
+  if (view.state.doc.childCount >= GROUP_MIN) dirty.get(view)?.add(idx - idx % STEP);
+  const near = isNear(decos);
+  if (!near && plain(node)) return placeholder(node, view);
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
-  if (isNear(decos)) {
+  if (near) {
     let cur = node;
     return { dom, contentDOM, update: (n, d) => isNear(d) && n.sameMarkup(cur) && ((cur = n), true) };
   }
@@ -122,40 +221,88 @@ const paragraphView: NodeViewConstructor = (node, view, getPos, decos) => {
   el.style.height = `${heightOf(node, view)}px`;
   // one holding pictures, footnotes or breaks is built as before and skipped by content-visibility alone, at the
   // height it drew at: it's a new element, which the browser has no remembered size for (it would be 1.3em)
-  if (!plain(node)) { el.style.boxSizing = 'border-box'; return { dom, contentDOM, update: (n, d) => n === node && !isNear(d) }; }
-  el.classList.add('f-far');
-  return { dom, update: (n, d) => n === node && !isNear(d) };
+  el.style.boxSizing = 'border-box';
+  return { dom, contentDOM, update: (n, d) => n === node && !isNear(d) };
 };
 
-/** A set of node decorations on top-level paragraphs only. On every redraw ProseMirror asks each set, for each top-level
- *  child, for the decorations inside it, and a DecorationSet answers by scanning all of its own: 15k children times
- *  ~70 near marks a key. A node decoration is never inside its node, so here the answer is always none. */
-class TopSet extends (DecorationSet as unknown as new (local: Decoration[], children: never[]) => DecorationSet) {
-  forChild() { return DecorationSet.empty; }
-}
-/** `decos`: node decorations, each exactly on one top-level child (as DecorationSet.create would check). */
-export const topSet = (decos: Decoration[]): DecorationSet =>
-  decos.length ? new TopSet(decos.sort((x, y) => x.from - y.from || x.to - y.to), []) : DecorationSet.empty;
-
-function decorate(doc: PMNode, from: number, to: number): DecorationSet {
-  const decos: Decoration[] = [];
-  const end = Math.min(to, doc.childCount);
-  if (from >= end) return DecorationSet.empty;
-  const s = startsOf(doc);
-  let pos = s[from];
-  for (let i = from; i < end; i++) {
-    const n = doc.child(i);
-    decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
-    pos += n.nodeSize;
+/** A top-level node decoration never belongs inside a child. For Read and Find, which also
+ *  decorate text, index the child sets instead of scanning every decoration for every paragraph.
+ *  Keep ProseMirror's sorted [start, end, set] triples for find(), equality and mapping. */
+type Children = (number | DecorationSet)[];
+class TopSet extends (DecorationSet as unknown as new (local: Decoration[], children: Children) => DecorationSet) {
+  declare readonly children: Children;
+  forChild(offset: number) {
+    const children = this.children;
+    let lo = 0, hi = children.length / 3;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1, pos = children[mid * 3] as number;
+      if (pos === offset) return children[mid * 3 + 2] as DecorationSet;
+      if (pos < offset) lo = mid + 1; else hi = mid;
+    }
+    return DecorationSet.empty;
   }
-  return topSet(decos);
+}
+export type BlockHighlights = { pos: number; node: PMNode; inline: Decoration[] };
+/** Each node decoration covers exactly one top-level child. Supply blocks in document order, with child-local spans. */
+export function topSet(decos: Decoration[], blocks?: BlockHighlights[]): DecorationSet {
+  const children: Children = [];
+  if (blocks) for (const { pos, node, inline } of blocks) {
+    const set = DecorationSet.create(node, inline);
+    if (set !== DecorationSet.empty) children.push(pos, pos + node.nodeSize, set);
+  }
+  return decos.length || children.length ? new TopSet(decos.sort((x, y) => x.from - y.from || x.to - y.to), children) : DecorationSet.empty;
 }
 
-/** Typing maps the marks along (the next measure squares the range up), then re-marks the paragraphs
- *  the edit touched: mapping drops the mark from a paragraph Enter splits or Backspace joins (its edge
- *  moves), and the next measure finds the range unchanged, so it stayed skipped (blank) once the caret
- *  left it. Not decorate(): it marks by index, so paragraphs added above the screen would move the marks off it. */
-function remark(tr: Transaction, v: Win): Win {
+/** In addition to the viewport, always draw the ends and each selection endpoint with its neighbours. */
+export function liveBlocks(doc: PMNode, sel: EditorState['selection']): Set<number> {
+  if (!doc.childCount) return new Set();
+  const live = new Set([0, doc.childCount - 1]);
+  for (const $p of [sel.$anchor, sel.$head]) {
+    if (!$p.depth) continue;
+    const i = $p.index(0);
+    live.add(i);
+    if (i > 0) live.add(i - 1);
+    if (i + 1 < doc.childCount) live.add(i + 1);
+  }
+  return live;
+}
+
+/** Top-level blocks that need inline decorations, in document order. */
+export function drawnBlocks(state: EditorState): number[] {
+  const { doc, selection } = state, win = windowKey.getState(state);
+  if (!win) return Array.from({ length: doc.childCount }, (_, i) => i);
+  const drawn = liveBlocks(doc, selection);
+  win.drawn.forEach(i => drawn.add(i));
+  return [...drawn].sort((a, b) => a - b);
+}
+
+/** Read can hide thousands of paragraphs between two headings. Draw only its visible
+ *  blocks within the window, even when the document indices span the entire file. */
+function decorate(state: EditorState, from: number, to: number): Win {
+  const { doc } = state, visible = readKey.getState(state)?.visible;
+  const drawn: number[] = [], decos: Decoration[] = [], starts = startsOf(doc);
+  let first = from; // index into the visible list, even if the range contains only hidden paragraphs
+  if (visible) {
+    let lo = 0, hi = visible.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (visible[mid] < from) lo = mid + 1; else hi = mid;
+    }
+    first = lo;
+    for (let i = lo; i < visible.length && visible[i] < to; i++) drawn.push(visible[i]);
+  } else {
+    for (let i = from; i < Math.min(to, doc.childCount); i++) drawn.push(i);
+  }
+  for (const i of drawn) {
+    const pos = starts[i];
+    decos.push(Decoration.node(pos, pos + doc.child(i).nodeSize, { class: 'f-near' }, NEAR));
+  }
+  return { from, to, first, drawn, decos: topSet(decos) };
+}
+
+/** Move the window edges through the edit, then rebuild only the few dozen marks in that
+ *  range. Mapping and validating each old decoration resolves positions across the whole doc. */
+function remark(tr: Transaction, v: Win) {
   const doc = tr.doc, old = tr.before, oldN = old.childCount, n = doc.childCount;
   // the range moves with the edit, as the marks do: kept by index, a paragraph pasted or split above it would push the
   // marks past its end and leave its first paragraph unmarked, a paragraph deleted above it the last one. The measure
@@ -169,40 +316,14 @@ function remark(tr: Transaction, v: Win): Win {
   const from = Math.min(edge(v.from, -1), n), size = v.to - v.from;
   let to = Math.max(from, edge(v.to, 1));
   // a replace over the range (a file reloaded from disk, a long paste) would stretch it over everything inserted and
-  // build all of that for real: keep its size (the measure re-aims it). Growing by more than 64 means more than 64
-  // paragraphs were touched, so marks() rebuilds them by index and they still match the range
+  // build all of that for real: keep its size (the measure re-aims it).
   if (to - from > size + 64) to = from + size;
-  return { from, to, decos: marks(tr, v, from, to) };
-}
-function marks(tr: Transaction, v: Win, from: number, to: number): DecorationSet {
-  const doc = tr.doc;
-  let decos = v.decos.map(tr.mapping, doc);
-  let lo = Infinity, hi = -Infinity;
-  tr.mapping.maps.forEach((m, i) => m.forEach((_a, _b, start, end) => {
-    const rest = tr.mapping.slice(i + 1);
-    lo = Math.min(lo, rest.map(start, -1));
-    hi = Math.max(hi, rest.map(end, 1));
-  }));
-  if (lo > hi || !doc.childCount) return topSet(decos.find());
-  const a = doc.resolve(Math.min(lo, doc.content.size)).index(0);
-  const b = Math.min(doc.resolve(Math.min(hi, doc.content.size)).index(0), doc.childCount - 1);
-  // a wide edit (replace all, a long paste): each find/remove below scans every mark, so rebuild once
-  if (b - a > 64) return decorate(doc, from, to);
-  let pos = doc.resolve(Math.min(lo, doc.content.size)).posAtIndex(a, 0);
-  const add: Decoration[] = [];
-  for (let i = a; i <= b; i++) {
-    const n = doc.child(i);
-    // find() also returns the neighbours' marks that only touch this paragraph's edges
-    decos = decos.remove(decos.find(pos, pos + n.nodeSize).filter((d) => d.from < pos + n.nodeSize && d.to > pos));
-    if (i >= from && i < to) add.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-near' }, NEAR));
-    pos += n.nodeSize;
-  }
-  return topSet((add.length ? decos.add(doc, add) : decos).find());
+  return { from, to };
 }
 
-/** The top-level child range near the screen, or null when it can't be measured (not laid out): [a, b) unsnapped,
- *  [from, to) snapped. `top` is the first child starting on screen, the one kept in place when the range changes. */
-function nearRange(view: EditorView, sc: HTMLElement): { a: number; b: number; from: number; to: number; top: number } | null {
+/** Next range of top-level children, or null when the current range fits or the page isn't laid out.
+ *  `top` is the first child starting on screen, kept in place when the range changes. */
+function nearRange(view: EditorView, sc: HTMLElement) {
   const doc = view.state.doc, n = doc.childCount;
   const kids = topKids(view);
   // the footnote list is a widget after the last paragraph; anything else extra and we can't index by DOM
@@ -210,33 +331,54 @@ function nearRange(view: EditorView, sc: HTMLElement): { a: number; b: number; f
   const box = sc.getBoundingClientRect();
   if (!box.height) return null;
   const top = box.top - box.height * MARGIN, bottom = box.bottom + box.height * MARGIN;
+  // Hidden Read paragraphs have zero rects, out of order among the drawn ones.
+  const visible = readKey.getState(view.state)?.visible, count = visible?.length ?? n;
+  if (!count) return null;
+  const block = (i: number) => visible ? visible[i] ?? n : Math.min(i, n);
   // first child whose bottom is below `top`, first child whose top is below `bottom`
   const search = (y: number, edge: 'top' | 'bottom') => {
-    let lo = 0, hi = n;
+    let lo = 0, hi = count;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      const r = (kids[mid] as HTMLElement).getBoundingClientRect();
+      const r = blockRect(kids[block(mid)]);
       if ((edge === 'bottom' ? r.bottom : r.top) < y) lo = mid + 1; else hi = mid;
     }
     return lo;
   };
-  const a = search(top, 'bottom'), b = Math.min(n, search(bottom, 'top') + 1);
-  return { a, b, from: Math.max(0, Math.floor(a / STEP) * STEP), to: Math.min(n, Math.ceil(b / STEP) * STEP), top: Math.min(search(box.top, 'top'), n - 1) };
+  const a = search(top, 'bottom'), end = search(bottom, 'top'), b = Math.min(count, end + 1);
+  // In Read mode a single line can cross thousands of hidden paragraphs. Count only visible ones
+  // when deciding how far to overscan and when to redraw. Move each edge independently so the
+  // browser needn't repaint the screen between two groups of changed paragraphs.
+  const cur = windowKey.getState(view.state)!;
+  const step = visible ? Math.min(STEP, Math.max(1, end - a)) : STEP;
+  const keep = (slack: number) => slack >= 0 && slack < 2 * step;
+  const left = keep(a - cur.first), right = keep(cur.first + cur.drawn.length - b);
+  if (left && right) return null;
+  const from = left ? cur.from : block(Math.floor(a / step) * step);
+  // Past the last visible row, the left edge can jump over a hidden tail to n
+  // even though the old right edge already covered every visible row.
+  return {
+    from,
+    to: right ? Math.max(from, cur.to) : block(Math.ceil(b / step) * step),
+    top: block(Math.min(search(box.top, 'top'), count - 1)),
+  };
 }
 
 /** Start of the top-level child at height `y` (client px): the first one whose bottom is below it, as the browser's own
  *  hit test picks in the gap between two (where text would land, the outline wants only the paragraph). The end of the
- *  doc below the last one. A few rects, not posAtCoords's hit test. Null when children can't be indexed by DOM, or in
- *  read mode, which hides paragraphs (no box: the rects stop being in order) and runs others inline. */
+ *  doc below the last one. Search visible blocks only. A native caret hit test in Read mode can
+ *  walk thousands of hidden paragraphs. Null when children can't be indexed by DOM. */
 export function topChildAt(view: EditorView, y: number): number | null {
   const doc = view.state.doc, n = doc.childCount, kids = topKids(view);
-  if (kids.length < n || isReading(view.state)) return null;
-  let lo = 0, hi = n;
+  if (kids.length < n) return null;
+  const visible = readKey.getState(view.state)?.visible;
+  let lo = 0, hi = visible?.length ?? n;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (kids[mid].getBoundingClientRect().bottom <= y) lo = mid + 1; else hi = mid;
+    if (blockRect(kids[visible ? visible[mid] : mid]).bottom <= y) lo = mid + 1; else hi = mid;
   }
-  return lo >= n ? doc.content.size : startsOf(doc)[lo];
+  const i = visible ? visible[lo] ?? n : lo;
+  return i >= n ? doc.content.size : startsOf(doc)[i];
 }
 
 export const WINDOW_META = 'falcon-window';
@@ -253,15 +395,21 @@ export function drawNear(view: EditorView) { measures.get(view)?.(); }
 export const windowPlugin = new Plugin<Win>({
   key: windowKey,
   state: {
-    init: (_, state) => ({ from: 0, to: FIRST, decos: decorate(state.doc, 0, FIRST) }),
-    apply(tr, v) {
+    init: (_, state) => decorate(state, 0, FIRST),
+    apply(tr, v, prev, state) {
       const w = tr.getMeta(windowKey) as { from: number; to: number } | undefined;
-      if (w) return { ...w, decos: decorate(tr.doc, w.from, w.to) };
-      return tr.docChanged ? remark(tr, v) : v;
+      if (w) return decorate(state, w.from, w.to);
+      const before = readKey.getState(prev)?.visible, after = readKey.getState(state)?.visible;
+      if (before === after && !tr.docChanged) return v;
+      const { from, to } = tr.docChanged ? remark(tr, v) : v;
+      // Don't build a sparse Read window's entire contents when leaving Read.
+      return decorate(state, from, before && !after ? Math.min(to, from + FIRST) : to);
     },
   },
   props: { decorations: (state) => windowKey.getState(state)!.decos, nodeViews: { paragraph: paragraphView } },
   view(view) {
+    dirty.set(view, new Set());
+    groupPlaceholders(view);
     let raf = 0;
     const measure = () => {
       cancelAnimationFrame(raf);
@@ -273,21 +421,16 @@ export const windowPlugin = new Plugin<Win>({
       // rather than on the next frame: a screen that came up short of drawn paragraphs fills in before it's shown blank
       for (let k = 0; k < 3; k++) {
         const r = nearRange(view, sc);
+        if (!r) return;
         const cur = windowKey.getState(view.state)!;
-        // The range stays while it covers what's near and isn't two steps too wide at either end; each end moves on its
-        // own, one redraw (every redraw walks all 15k paragraphs) when it runs out or gets too wide. Not both ends in one
-        // frame: on a 15k-paragraph file that rasters ~40% more tiles, as if what the frame redraws became one box from
-        // the text dropped above the screen to the text added below it, the screen included
-        const keep = (slack: number) => slack >= 0 && slack < 2 * STEP;
-        if (!r || (keep(r.a - cur.from) && keep(cur.to - r.b))) return;
-        const next = { from: keep(r.a - cur.from) ? cur.from : r.from, to: keep(cur.to - r.b) ? cur.to : r.to };
+        const next = { from: r.from, to: r.to };
         remember(view, cur.from, cur.to, next);
-        const y = topKids(view)[r.top].getBoundingClientRect().top;
+        const y = blockRect(topKids(view)[r.top]).top;
         view.dispatch(view.state.tr.setMeta(windowKey, next).setMeta(WINDOW_META, true).setMeta('addToHistory', false));
         // paragraphs above the screen just changed from estimates to real heights: keep the text on screen where it was.
         // By index, since the anchor itself may have been a placeholder that got replaced (a scrollbar drag)
         const now = topKids(view)[r.top];
-        const d = now ? now.getBoundingClientRect().top - y : 0;
+        const d = now ? blockRect(now).top - y : 0;
         if (Math.abs(d) >= 1) sc.scrollTop += d;
       }
     };
@@ -303,8 +446,11 @@ export const windowPlugin = new Plugin<Win>({
     return {
       // ResizeObserver already triggers `soon()` when typing wraps lines and changes page height;
       // only force a re-measure here when the block count changed (Enter/Backspace/paste/doc swap) or without ResizeObserver
-      update(v, prev) { if (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount)) soon(); },
-      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true }); },
+      update(v, prev) {
+        groupPlaceholders(v, prev);
+        if (readKey.getState(v.state) !== readKey.getState(prev) || (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount))) soon();
+      },
+      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true }); },
     };
   },
 });
