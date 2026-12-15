@@ -581,7 +581,7 @@ button.b:active { transform: scale(.97); }
 
 /* read mode: only what gets read aloud */
 .f-read .f-read-hidden { display: none; }
-.f-read:not(.f-read-nav) > .f-read-hidden.f-read-caret {
+.f-read > .f-read-hidden.f-read-caret {
   display: block; position: absolute; width: 0; height: 0; margin: 0 !important;
   white-space: pre; overflow: clip; opacity: 0; pointer-events: none;
 }

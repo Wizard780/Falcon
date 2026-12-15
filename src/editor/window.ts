@@ -2,7 +2,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from 'prosemirr
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeViewConstructor } from 'prosemirror-view';
 import { GapCursor } from 'prosemirror-gapcursor';
-import { isReading, readKey } from './read';
+import { isReading, readKey, visibleRank } from './read';
 
 /**
  * The paragraphs near the screen, drawn; the rest skipped (styles.css: `content-visibility: hidden`
@@ -283,13 +283,8 @@ function decorate(state: EditorState, from: number, to: number): Win {
   const drawn: number[] = [], decos: Decoration[] = [], starts = startsOf(doc);
   let first = from; // index into the visible list, even if the range contains only hidden paragraphs
   if (visible) {
-    let lo = 0, hi = visible.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (visible[mid] < from) lo = mid + 1; else hi = mid;
-    }
-    first = lo;
-    for (let i = lo; i < visible.length && visible[i] < to; i++) drawn.push(visible[i]);
+    first = visibleRank(visible, from);
+    for (let i = first; i < visible.length && visible[i] < to; i++) drawn.push(visible[i]);
   } else {
     for (let i = from; i < Math.min(to, doc.childCount); i++) drawn.push(i);
   }

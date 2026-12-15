@@ -7,7 +7,7 @@ import { createState, createView, swapState } from '../src/editor/editor';
 import { blockRect, drawNear, startsOf, topChildAt, windowKey } from '../src/editor/window';
 import { findKey, findInfo } from '../src/editor/find';
 import { numberingKey, outlineNumbers, type NumMark } from '../src/editor/nav/numbering';
-import { readDecorations, readKey, toggleMarker } from '../src/editor/read';
+import { moveReadCaret, readDecorations, readKey, toggleMarker } from '../src/editor/read';
 import { PREFS_META } from '../src/editor/prefs';
 import { schema } from '../src/editor/schema';
 
@@ -106,7 +106,7 @@ describe('far paragraphs are empty placeholders', () => {
     expect(parseFloat(kid(v, 500).style.height)).toBe(19);
   });
 
-  it('clips a hidden caret or Find hit, excluding links, multi-paragraph selections and markers', () => {
+  it('clips only hidden text endpoints, excluding links and markers', () => {
     const link = schema.marks.link.create({ href: 'https://example.com' });
     const linked = schema.nodes.paragraph.create(null, schema.text('link', [link]));
     const v = view(paras(140, i => i === 99 ? linked : p('para ' + i, i === 95 ? 'tag' : 'normal')));
@@ -122,8 +122,11 @@ describe('far paragraphs are empty placeholders', () => {
     expect(kid(v, 100).hasAttribute('aria-hidden')).toBe(false);
     v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, original + 1)));
     expect(v.dom.querySelector('.f-read-caret')).toBe(kid(v, 100));
-    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, startsOf(v.state.doc)[101] + 1)));
-    expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+    const starts = startsOf(v.state.doc);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, starts[110] + 1)));
+    expect([...v.dom.querySelectorAll('.f-read-caret')]).toEqual([kid(v, 100), kid(v, 110)]);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, starts[95] + 1)));
+    expect([...v.dom.querySelectorAll('.f-read-caret')]).toEqual([kid(v, 100)]);
     caretIn(v, 100);
     expect(toggleMarker(v.state, v.dispatch)).toBe(true);
     expect(v.state.doc.child(100).textContent).toMatch(/^ Marked/);
@@ -142,6 +145,80 @@ describe('far paragraphs are empty placeholders', () => {
       expect(getComputedStyle(kid(v, 20).querySelector(selector)!).display).not.toBe('none');
       expect(getComputedStyle(kid(v, 21).querySelector(selector)!).display).toBe('none');
     }
+  });
+
+  it('moves a hidden Read caret straight to the next or previous readable text', () => {
+    const highlight = schema.marks.highlight.create();
+    const part = schema.nodes.paragraph.create(null, [
+      schema.text('omit '), schema.text('shown', [highlight]), schema.text(' omit'),
+    ]);
+    const doc = paras(1600, i => i === 0 ? p('Card', 'tag') : i === 1 || i === 1599 ? part : p('hidden'));
+    const v = view(doc), starts = startsOf(doc);
+    v.setProps({ handleScrollToSelection: () => true });
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    const press = (key: string, shiftKey = false) => moveReadCaret(v, new KeyboardEvent('keydown', { key, shiftKey }));
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) {
+      caretIn(v, 800);
+      const forward = key === 'ArrowRight' || key === 'ArrowDown';
+      expect(press(key)).toBe(true);
+      expect(v.state.selection.head).toBe(forward ? starts[1599] + 6 : starts[1] + 11);
+      expect(v.state.selection.empty).toBe(true);
+      expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+    }
+    // Native motion still handles the inside of a shown word and visual lines.
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1] + 8)));
+    expect(press('ArrowRight')).toBeFalsy();
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1] + 11)));
+    expect(press('ArrowDown')).toBeFalsy();
+    expect(press('ArrowRight', true)).toBe(true);
+    expect(v.state.selection.anchor).toBe(starts[1] + 11);
+    expect(v.state.selection.head).toBe(starts[1599] + 6);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1599] + 6)));
+    expect(press('ArrowLeft')).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1] + 11);
+    // Native Shift movement continues from a visible edge rather than
+    // starting a selection that includes hundreds of hidden paragraphs.
+    caretIn(v, 800);
+    expect(press('ArrowRight', true)).toBe(false);
+    expect(v.state.selection.empty).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1599] + 6);
+  });
+
+  it('enters the correct table cell across a hidden stretch and stops at the document ends', () => {
+    const v = view(schema.nodes.doc.create(null, [p('before'), table('a'), p('between'), table('z'), p('after')]));
+    const press = (key: string) => moveReadCaret(v, new KeyboardEvent('keydown', { key }));
+    v.setProps({ handleScrollToSelection: () => true });
+    expect(press('ArrowRight')).toBe(false);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    caretIn(v, 2);
+    expect(press('ArrowRight')).toBe(true);
+    expect(v.state.selection.$head.parent.textContent).toBe('z');
+    expect(v.state.selection.$head.parentOffset).toBe(0);
+    caretIn(v, 2);
+    expect(press('ArrowLeft')).toBe(true);
+    expect(v.state.selection.$head.parent.textContent).toBe('ab');
+    expect(v.state.selection.$head.parentOffset).toBe(2);
+    caretIn(v, 4);
+    const before = v.state;
+    expect(press('ArrowDown')).toBe(true);
+    expect(v.state).toBe(before);
+  });
+
+  it('draws the current card bar only on drawn blocks, including when scrolling without moving the caret', () => {
+    const v = view(paras(1600, i => p('row ' + i, i === 0 || i === 1500 ? 'tag' : 'normal')));
+    const marked = (i: number) => kid(v, i).classList.contains('f-cur-card');
+    expect(marked(0)).toBe(true);
+    expect(marked(500)).toBe(false);
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 500, to: 550 }));
+    expect(marked(500)).toBe(true);
+    expect(marked(50)).toBe(false);
+    expect(marked(0)).toBe(true);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(marked(500)).toBe(false);
+    expect(marked(1500)).toBe(false);
+    caretIn(v, 1500);
+    expect(marked(0)).toBe(false);
+    expect(marked(1500)).toBe(true);
   });
 
   it('searches only visible Read paragraphs when thousands of hidden ones have zero rects', () => {

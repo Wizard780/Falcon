@@ -1,6 +1,6 @@
-import type { Node as PMNode } from 'prosemirror-model';
+import type { Node as PMNode, ResolvedPos } from 'prosemirror-model';
 import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState } from 'prosemirror-state';
-import { Decoration, DecorationSet } from 'prosemirror-view';
+import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAround } from './commands';
 import { P, PREFS_META, pref } from './prefs';
@@ -74,12 +74,61 @@ function hideUnread(doc: PMNode): ReadState {
   return { on: true, nodes, runs, visible: visible.length === doc.childCount ? undefined : visible };
 }
 
-/** A caret or Find selection wholly inside one paragraph that disappears in Read mode. */
+function hiddenText(read: ReadState | undefined, pos: ResolvedPos) {
+  return !!read?.visible && pos.depth === 1 && !read.runs[pos.index(0)] && !levelOf(pos.parent);
+}
+
+/** The selection's moving end is in a paragraph that disappears in Read mode. */
 export function hiddenReadSelection(state: EditorState) {
-  const read = readKey.getState(state);
-  if (!read?.visible || !(state.selection instanceof TextSelection)) return null;
-  const { $anchor, $head } = state.selection;
-  return $head.depth === 1 && $head.sameParent($anchor) && !read.runs[$head.index(0)] && !levelOf($head.parent) ? $head : null;
+  return state.selection instanceof TextSelection && hiddenText(readKey.getState(state), state.selection.$head);
+}
+
+/** First visible block at or after a document index, as a rank in the Read list. */
+export function visibleRank(visible: number[], index: number) {
+  let lo = 0, hi = visible.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (visible[mid] < index) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/** Called after the keymaps so bound commands like Next Heading keep their own
+ *  behavior. Native arrows can walk thousands of display:none paragraphs, then
+ *  leave the caret stuck. Cross those gaps using the same list as the viewport. */
+export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
+  const { state } = view, read = readKey.getState(state);
+  if (!read?.visible || !/^(Arrow|Home|End|Page)/.test(ev.key)) return false;
+  const { selection: sel, doc } = state;
+  if (!(sel instanceof TextSelection) || sel.$head.depth !== 1 || !sel.$head.sameParent(sel.$anchor)) return false;
+  const i = sel.$head.index(0), rank = visibleRank(read.visible, i);
+  const hidden = read.visible[rank] !== i;
+  const plain = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.startsWith('Arrow');
+  const forward = /Right$|Down$|^End$/.test(ev.key);
+  const next = read.visible[forward ? (hidden ? rank : rank + 1) : rank - 1];
+  if (next === undefined) return hidden;
+
+  // A visible paragraph can still have hidden words at either end.
+  const edge = (index: number, start: boolean) => {
+    const shown = read.runs[index], pos = startsOf(doc)[index] + 1;
+    if (!shown) return start ? pos : pos + doc.child(index).content.size;
+    return doc.resolve(pos).posAtIndex(start ? shown.indexOf(true) : shown.lastIndexOf(true) + 1);
+  };
+  if (!hidden) {
+    // Otherwise let the browser handle word motion, visual lines and adjacent blocks.
+    if (!plain || !sel.empty || sel.$head.textOffset || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return false;
+    if (Math.abs(next - i) === 1 || sel.head !== edge(i, !forward)) return false;
+  }
+  const node = doc.child(next);
+  const boundary = startsOf(doc)[next] + (forward ? 0 : node.nodeSize);
+  const target = node.isTextblock ? doc.resolve(edge(next, forward))
+    : Selection.findFrom(doc.resolve(boundary), forward ? 1 : -1, true)?.$head; // first or last table cell
+  if (!target) return false;
+  const anchor = ev.shiftKey && !hidden ? sel.$anchor : target;
+  view.dispatch(state.tr.setSelection(new TextSelection(anchor, target)).scrollIntoView());
+  // Shift and word/line shortcuts from hidden text start at the readable edge.
+  // Keeping an invisible anchor would select the whole hidden stretch.
+  return !hidden || (plain && !ev.shiftKey);
 }
 
 /** Only drawn paragraphs need word-level spans. A hidden stretch between
@@ -101,11 +150,16 @@ export function readDecorations(state: EditorState): DecorationSet {
     });
     blocks.push({ pos, node: para, inline });
   }
-  const nodes = read.nodes.slice(), caret = hiddenReadSelection(state);
-  // With the native caret in display:none, Blink walks the hidden text on each scroll.
-  // Give that one paragraph a clipped box without exposing links or embedded controls.
-  if (caret && caret.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
-    nodes.push(Decoration.node(caret.before(), caret.after(), { class: 'f-read-caret', 'aria-hidden': 'true' }));
+  const nodes = read.nodes.slice();
+  // Blink walks the hidden text on every scroll if either selection endpoint
+  // is display:none. Clip just those paragraphs, never links or embedded controls.
+  if (read.visible && state.selection instanceof TextSelection) {
+    const { $head, $anchor } = state.selection;
+    for (const p of $head.sameParent($anchor) ? [$head] : [$head, $anchor]) {
+      if (hiddenText(read, p) && p.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
+        nodes.push(Decoration.node(p.before(), p.after(), { class: 'f-read-caret', 'aria-hidden': 'true' }));
+      }
+    }
   }
   return topSet(nodes, blocks);
 }
@@ -163,16 +217,7 @@ export const readPlugin = new Plugin<ReadState>({
       const mod = ev.metaKey || ev.ctrlKey;
       if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
       if (pressed(ev, keyOf('read')) || pressed(ev, keyOf('marker'))) return false; // read mode and marker, at the keys Settings has: handled by the keymap
-      if (/^(Arrow|Page|Home|End)/.test(ev.key)) {
-        // Native movement must skip hidden words, including the clipped caret paragraph.
-        if (hiddenReadSelection(view.state)) {
-          const dom = view.dom;
-          dom.classList.add('f-read-nav');
-          requestAnimationFrame(() => dom.classList.remove('f-read-nav'));
-        }
-        return false;
-      }
-      if (/^(Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
+      if (/^(Arrow|Page|Home|End|Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
       if (mod && /^[ac]$/i.test(ev.key)) return false; // select all, copy (Find is the app's: it never gets here)
       return true;
     },

@@ -376,9 +376,8 @@ if (want('read')) {
     const stayed = await position() === hidden.pos;
     await page.keyboard.press('ArrowRight');
     await frame(page);
-    if (await position() === hidden.pos) { await page.keyboard.press('ArrowRight'); await frame(page); }
     const after = await page.evaluate(() => window.__falconView.state.selection.$head.index(0));
-    report('read mode: native arrow leaves hidden text for the next heading', hidden.clipped && hidden.laidOut && stayed && after === hidden.i + 1, { hidden, stayed, after });
+    report('read mode: one arrow leaves hidden text for the next heading', hidden.clipped && hidden.laidOut && stayed && after === hidden.i + 1, { hidden, stayed, after });
   }
   await page.evaluate(() => window.__falconView.focus());
   await page.keyboard.press(`${mod}+Shift+r`);
