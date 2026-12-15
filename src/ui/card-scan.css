@@ -1,0 +1,63 @@
+/* The same scan sits below the search field or, while typing, below the results. */
+#pk-cards:empty { padding: 0; }
+.cs-scan { flex: none; --find: #ae99ff; --read: #53d6fb; --save: #50dfa9; }
+:root[data-chrome="light"] .cs-scan { --find: #7452d6; --read: #007893; --save: #008058; }
+:is(.cs-scan, .cs-card)[data-step="0"] { --scan: var(--find); }
+:is(.cs-scan, .cs-card)[data-step="1"] { --scan: var(--read); }
+:is(.cs-scan, .cs-card)[data-step="2"] { --scan: var(--save); }
+.cs-deck { position: relative; isolation: isolate; margin: 11px 12px 0; transition: height .38s var(--u-ease); }
+.cs-deck:empty { margin-top: 0; transition-duration: .16s; }
+.cs-card { position: absolute; inset: 0 0 auto; height: 124px; padding: 0 13px; border-radius: 12px; overflow: hidden;
+  background: var(--u-panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 10%, transparent), 0 2px 6px #0002;
+  transform-origin: center top; transition: translate .38s var(--u-ease), scale .38s var(--u-ease); }
+.cs-head, .cs-detail, .cs-summary { display: flex; align-items: center; gap: 9px; }
+.cs-head { position: relative; height: 37px; font-size: 14px; font-weight: 500; }
+.cs-head span, .cs-summary span { margin-left: auto; white-space: nowrap; font: 12px var(--mono); }
+.cs-head i { width: 12px; height: 12px; margin-right: 2px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--scan) 22%, transparent);
+  border-right-color: var(--scan); animation: cs-spin .8s linear infinite; }
+.cs-meter { padding: 4px; border-radius: 8px; background: var(--u-well); box-shadow: inset 0 0 0 1px var(--u-line); }
+.cs-meter canvas { display: block; width: 100%; height: 42px; border-radius: 4px; color: var(--scan); }
+.cs-detail { height: 36px; justify-content: space-between; font: 12px var(--mono); color: var(--u-tx2); }
+.cs-detail span { color: var(--scan); }
+.cs-card[data-state="waiting"] { background: var(--u-deep); }
+.cs-card[data-state="past"] { color: var(--u-tx2); background: var(--u-card); animation: cs-lift .45s; }
+.cs-card[data-state="past"] .cs-head { height: 31px; font-size: 13px; font-weight: 400; }
+.cs-card[data-state="past"]::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--scan), transparent);
+  animation: cs-sweep .5s linear both; }
+.cs-card[data-state="front"]:not(:first-child) { animation: cs-deal .42s var(--u-ease); }
+.cs-body, .cs-summary { animation: cs-appear .3s var(--u-ease); }
+.cs-summary { padding: 16px 18px 0; font-size: 14px; }
+.cs-summary svg { padding: 1px; border-radius: 50%; background: var(--save); color: var(--u-panel); stroke-width: 2; }
+.cs-hint { color: var(--u-tx2); padding: 13px 18px 15px; font-size: 13px; }
+.cs-scan[data-typing] .cs-summary { padding: 0 16px; min-height: 42px; border-top: 1px solid var(--u-line); font-size: 12px; color: var(--u-tx2); }
+.cs-summary .cs-meter { margin-left: auto; width: 100px; min-width: 0; padding: 0; box-shadow: none; background: none; }
+.cs-summary .cs-meter canvas { height: 15px; border-radius: 2px; }
+.cs-summary span { margin-left: 0; }
+@keyframes cs-spin { to { transform: rotate(360deg); } }
+@keyframes cs-sweep {
+  from { transform: translateX(-100%); opacity: .15; }
+  50% { opacity: .24; }
+  to { transform: translateX(100%); opacity: 0; }
+}
+@keyframes cs-lift {
+  28% { transform: perspective(780px) rotateX(9deg) translateY(-7px) scale(1.045); }
+  65% { transform: perspective(780px) rotateX(4deg) translateY(-4px) scale(1.015); }
+}
+@keyframes cs-deal {
+  from { opacity: 0; transform: perspective(780px) translateY(15px) rotateX(-11deg) scale(.96); }
+  65% { transform: perspective(780px) translateY(-2px) rotateX(2deg); }
+}
+@keyframes cs-appear { from { opacity: 0; transform: translateY(6px); filter: blur(4px); } }
+@media (max-width: 440px) {
+  .cs-deck { margin-inline: 8px; }
+  .cs-card { padding-inline: 10px; }
+  .cs-head { gap: 6px; font-size: 13px; }
+  .cs-detail, .cs-head span, .cs-summary span { font-size: 11px; }
+  .cs-summary, .cs-hint { font-size: 12px; padding-inline: 14px; }
+}
+@media (max-width: 360px) { .cs-head svg { display: none; } }
+.reduce-motion .cs-card[data-state="past"]::before { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .cs-scan *, .cs-card::before { animation: none !important; transition: none !important; }
+  .cs-card[data-state="past"]::before { display: none; }
+}

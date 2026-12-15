@@ -44,7 +44,7 @@ export function clock(el: HTMLElement): () => void {
       const cell = mx.children[i] as HTMLElement, old = cell.firstElementChild as SVGElement;
       cell.insertAdjacentHTML('beforeend', glyph(ch));
       const nu = cell.lastElementChild as SVGElement;
-      if (reduced()) { old.remove(); return; }
+      if (typeof old.animate !== 'function' || reduced()) { old.remove(); return; }
       const o: KeyframeAnimationOptions = { duration: 320, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' };
       old.animate([{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(-72%)', opacity: 0 }], o).finished.then(() => old.remove());
       nu.animate([{ transform: 'translateY(72%)', opacity: 0.45 }, { transform: 'translateY(0)', opacity: 1 }], o);

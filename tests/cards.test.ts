@@ -190,7 +190,10 @@ describe('createCardIndex', () => {
 
     // a file that changed is read again
     fs.writeFileSync(b, Buffer.from(await docToDocx(make([['tag', 'Neg card'], ['normal', 'Ortiz 23']]).doc)));
-    await idx.scan();
+    const rescan = idx.scan();
+    expect(idx.status()).toMatchObject({ scanning: true, done: 0, total: 0, cards: 3 });
+    await rescan;
+    expect(idx.status()).toMatchObject({ scanning: false, done: 2, total: 2 });
     expect((await idx.search('ortiz')).hits.map((x: { file: string }) => x.file)).toEqual(['Neg']);
 
     // hidden files and folders drop out of the search, and come back

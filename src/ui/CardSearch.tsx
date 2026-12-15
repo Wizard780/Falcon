@@ -4,9 +4,8 @@ import { keyText } from '../editor/keybinds';
 import { shortCite } from './card-search';
 import { loadHidden } from './starred';
 import { SvgIcon } from './icons';
+import { CardScan } from './CardScan';
 import './palette.css';
-
-const n = (x: number) => x.toLocaleString('en-US');
 
 /** Search cards: every card in the folders allowed in Settings, by tag, cite, heading or file name. */
 export function CardSearch(props: {
@@ -30,6 +29,8 @@ export function CardSearch(props: {
     setQuery('');
     setHits([]);
     setAt(0);
+    setStatus(null);
+    setFolders(null);
     inputRef.current?.focus();
     let live = true;
     void bridge.indexFolders?.().then((f) => live && setFolders(f.length), () => {});
@@ -61,12 +62,11 @@ export function CardSearch(props: {
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (query) { setQuery(''); setAt(0); } else props.onClose(); }
   };
 
-  const reading = status?.scanning && status.total ? `Reading files: ${n(status.done)} of ${n(status.total)}` : null;
-  let empty: string;
+  const typing = !!query.trim();
+  let empty = '';
   if (!bridge.searchCards) empty = 'Search cards reads the folders you pick in Settings, in the desktop app.';
   else if (folders === 0) empty = 'Add the folders your files are in, and every card in them shows up here.';
-  else if (!query) empty = status ? `${reading ?? `${n(status.cards)} cards in ${n(status.files)} files`}. Type words from a tag, cite, heading or file name.` : '';
-  else empty = reading ? `No cards match “${query.trim()}” yet. ${reading}.` : `No cards match “${query.trim()}”.`;
+  else if (typing) empty = `No cards match “${query.trim()}”${scanning ? ' yet' : ''}.`;
 
   return (
     <div className="pk-back" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
@@ -91,10 +91,11 @@ export function CardSearch(props: {
           ))}
           {!hits.length && empty && <p className="pk-none">{empty}</p>}
         </div>
+        {bridge.searchCards && folders !== 0 && status && <CardScan status={status} typing={typing} />}
         {bridge.searchCards && folders === 0 ? (
           <button className="pk-foot" onClick={() => { props.onClose(); props.onSettings(); }}>Add folders in Settings</button>
         ) : hits.length > 0 && (
-          <p className="pk-keys">Enter opens the file at the card · {keyText('Mod-Enter')} puts the card in this document{reading ? ` · ${reading}` : ''}</p>
+          <p className="pk-keys">Enter opens the file at the card · {keyText('Mod-Enter')} puts the card in this document</p>
         )}
       </div>
     </div>
