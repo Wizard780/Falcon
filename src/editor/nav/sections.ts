@@ -86,7 +86,10 @@ export function moveSections(state: EditorState, heads: number[], gap: number, c
   // dropped at its own edge (several adjacent sections included): nothing moves
   const together = secs.every((s, i) => i === 0 || secs[i - 1].to === s.from);
   if (!copy && together && (gap === secs[0].from || gap === secs[secs.length - 1].to)) return null;
-  const tr = state.tr.insert(gap, sectionsContent(doc, secs));
+  const content = sectionsContent(doc, secs);
+  // Numbering uses heading identity to follow moves and undo. A copied heading
+  // needs its own identity even though its text and body can stay shared.
+  const tr = state.tr.insert(gap, copy ? content.content.map(n => levelOf(n) ? n.type.create(n.attrs, n.content, n.marks) : n) : content);
   if (!copy) {
     for (const s of cuts(secs, gap)) tr.delete(tr.mapping.map(s.from, 1), tr.mapping.map(s.to, -1));
   }

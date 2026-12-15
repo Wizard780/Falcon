@@ -78,11 +78,15 @@ function numberDecorations(state: EditorState) {
   return topSet(decos);
 }
 
+// Typing changes a node but preserves its mark. Undoing a move can bring back
+// the earlier node. Only match it if that same mark is moving now.
+const moved = new WeakMap<PMNode, NumMark>();
+
 /** Carry each mark to where its heading went. A moved heading (cut out and put back in) is the same
  *  node object, so it's found again by identity; a restyled one by its level and text. */
 function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode) {
   const out = new Map<number, NumMark>();
-  const lost = new Map<PMNode, NumMark>();
+  const lost = new Map<NumMark, PMNode>();
   const doc = tr.doc;
   for (const [pos, m] of marks) {
     const r = tr.mapping.mapResult(pos, 1);
@@ -91,14 +95,22 @@ function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode) {
     if (oldIndex < 0) continue;
     const old = oldDoc.child(oldIndex), index = topIndex(doc, r.pos);
     const node = index < 0 ? null : doc.child(index);
-    if (node && levelOf(node) === levelOf(old) && node.textContent === old.textContent) out.set(r.pos, m);
-    else lost.set(old, m);
+    // A restyle replaces the wrapper but leaves the start of its content in
+    // place. A cut can leave another heading with exactly the same title here.
+    if (node && tr.mapping.map(pos + 1, -1) === r.pos + 1 && levelOf(node) === levelOf(old) && node.textContent === old.textContent) out.set(r.pos, m);
+    else { lost.set(m, old); moved.set(old, m); }
   }
-  const refound = new Set<PMNode>();
-  if (lost.size) doc.forEach((n, p) => { const m = lost.get(n); if (m && !out.has(p)) { out.set(p, m); refound.add(n); } });
+  if (lost.size) {
+    // Copies can share a node. Only a newly inserted occurrence is a move.
+    const back = tr.mapping.invert();
+    doc.forEach((n, p) => {
+      const m = moved.get(n);
+      if (m && lost.has(m) && !out.has(p) && back.mapResult(p, 1).deleted) { out.set(p, m); lost.delete(m); }
+    });
+  }
   // what's still missing was deleted: remember it by node, so undo brings the number back (a moved
   // heading isn't remembered, or undoing the move would bring back a number removed since)
-  for (const [n, m] of lost) if (!refound.has(n)) ghosts.set(n, m);
+  for (const [m, n] of lost) ghosts.set(n, m);
   revive(tr, out);
   return out;
 }

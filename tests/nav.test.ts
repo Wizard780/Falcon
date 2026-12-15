@@ -242,6 +242,58 @@ describe('numbering', () => {
     expect(numberMarks(s).size).toBe(3);
   });
 
+  it.each([false, true])('keeps a number with its card beside an identical title (shared node: %s)', (shared) => {
+    const a = run(make([['tag', 'Same'], ['tag', 'Last']]), toggleRole('number'));
+    const first = a.doc.firstChild!;
+    const copy = shared ? first : schema.nodeFromJSON(first.toJSON());
+    const s = a.apply(a.tr.insert(first.nodeSize, copy).setMeta('addToHistory', false));
+    expect(labels(s)).toBe('1.,,');
+    const moved = apply(s, moveSections(s, [0], s.doc.content.size));
+    expect(labels(moved)).toBe(',,1.');
+    expect(labels(run(moved, undo))).toBe('1.,,');
+    const cut = apply(s, deleteSections(s, [0]));
+    expect(numberMarks(cut).size).toBe(0);
+    expect(labels(run(cut, undo))).toBe('1.,,');
+  });
+
+  it('keeps separate roles when two copies are moved and restored together', () => {
+    const a = run(make([['tag', 'A'], ['tag', 'B']]), toggleRole('number'));
+    const copy = moveSections(a, [0], pos(a, 'B'), true)!;
+    const s = run(a.apply(copy.setMeta('addToHistory', false)), toggleRole('sub'));
+    expect(labels(s)).toBe('1.,a.,');
+    const heads = [0, s.doc.firstChild!.nodeSize];
+    const moved = apply(s, moveSections(s, heads, s.doc.content.size));
+    expect(labels(moved)).toBe(',1.,a.');
+    expect(labels(run(moved, undo))).toBe('1.,a.,');
+    const cut = apply(s, deleteSections(s, heads));
+    expect(labels(run(cut, undo))).toBe('1.,a.,');
+  });
+
+  it('tracks a moved number across an outside title edit without reviving a cleared number', () => {
+    const a = run(make([['tag', 'A'], ['tag', 'B']]), toggleRole('number'));
+    const moved = apply(a, moveSections(a, [0], a.doc.content.size));
+    const edit = moved.tr.insertText('new ', pos(moved, 'A') + 1).setMeta('addToHistory', false);
+    const edited = moved.apply(edit);
+    expect(labels(edited)).toBe(',1.');
+    const back = run(edited, undo);
+    expect(labels(back)).toBe('1.,');
+    expect(labels(run(back, redo))).toBe(',1.');
+    const cleared = run(caret(edited, 'new A'), toggleRole('number'));
+    expect(numberMarks(run(cleared, undo)).size).toBe(0);
+  });
+
+  it('keeps a deleted number for the heading, even if its text is inserted into a table first', () => {
+    const a = run(make([['tag', 'A'], ['normal', 'body'], ['tag', 'B']]), toggleRole('number'));
+    const title = a.doc.firstChild!;
+    const cell = schema.node('table_cell', null, a.doc.child(1));
+    const table = schema.node('table', null, schema.node('table_row', null, cell));
+    const cut = apply(a, deleteSections(a, [0]));
+    const nested = cut.apply(cut.tr.insert(0, table).insert(3, title));
+    expect(nested.doc.nodeAt(3)).toBe(title);
+    expect(numberMarks(nested).size).toBe(0);
+    expect(labels(nested.apply(nested.tr.insert(0, title)))).toBe('1.,');
+  });
+
   it('acts on the outline selection when there is one', () => {
     let s = caret(make(NUM), 'T1');
     setNavScope(() => [pos(s, 'T5'), pos(s, 'T6'), pos(s, 'B2')]);
