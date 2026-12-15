@@ -729,7 +729,7 @@ export function App() {
     if (maxRef.current !== null && maxRef.current !== id) setMax(null);
     if (viewRef.current !== p.view) {
       const old = viewRef.current;
-      if (old && !old.isDestroyed && findInfo(old.state)) clearFind(old); // find belongs to the file it searched
+      if (old && !old.isDestroyed && findInfo(old.state)?.query) clearFind(old); // find belongs to the file it searched
       setFindOpen(false);
       stopScroll();
       viewRef.current = p.view;
@@ -2205,7 +2205,7 @@ export function App() {
         const stack = slotsOn ? slots.find((x) => x[0] === id) : undefined, name = tidy(d.meta.name || 'Untitled');
         return createPortal(<>{stack && stack.length > 1 && <SlotStack files={stack.map((x) => ({ id: x, name: tidy(docs.find((y) => y.id === x)?.meta.name || 'Untitled') }))} onPick={switchTo} onClose={closeDoc} />}
           <span className="nm">{name}</span>{d.dirty && <i className="dot" aria-label="unsaved" />}{id === speechId && <i className="spk" aria-hidden="true">S</i>}
-          {panes.current.size > 1 && <button className="pane-max" aria-pressed={maxed === id} title={titled(maxed === id ? 'Back to side by side' : 'Full screen this file', 'maxPane', maxed === id ? 'show the split again' : 'hide the other files for now')} aria-label={maxed === id ? 'Back to side by side' : `Full screen ${name}`} onClick={() => { setMax(maxed === id ? null : id); focusPane(id); }}><SvgIcon name={maxed === id ? 'shrink' : 'expand'} /></button>}
+          {panes.current.size > 1 && <button className="pane-max" aria-pressed={maxed === id} title={titled(maxed === id ? 'Back to side by side' : 'Full screen this file', 'maxPane', maxed === id ? 'show the split again' : 'hide the other files for now')} aria-label={maxed === id ? 'Back to side by side' : `Full screen ${name}`} onClick={() => { focusPane(id); setMax(maxed === id ? null : id); }}><SvgIcon name={maxed === id ? 'shrink' : 'expand'} /></button>}
           {stack ? <button className="pane-x" title={titled('Close', 'close', 'close this file')} aria-label={`Close ${name}`} onClick={() => closeDoc(id)}><SvgIcon name="x" /></button>
             : <button className="pane-x" title="Take out of the split (the file stays open)" aria-label={`Take ${name} out of the split`} onClick={() => leave(id)}><SvgIcon name="x" /></button>}</>, p.head, String(id));
       })}

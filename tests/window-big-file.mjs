@@ -431,6 +431,24 @@ if (want('split')) {
     return dom.children[i].getBoundingClientRect().top - dom.closest('.f-scroll').getBoundingClientRect().top;
   }, [anchor, bi]);
   const before = await offset();
+  // A button activation without mousedown can maximize the other pane while
+  // the big one still has focus. Its anchor must survive even if Find closes.
+  const viewport = page.viewportSize();
+  const otherMax = page.locator('.split .pane').nth(1 - bi).locator('.pane-max');
+  for (const find of [false, true]) {
+    if (find) {
+      await page.keyboard.press('ControlOrMeta+f');
+      await page.locator('.findbar input').first().fill('nonexistent-text-for-pane-resize');
+    }
+    await otherMax.evaluate(button => button.click());
+    await page.setViewportSize({ ...viewport, width: find ? viewport.width : 960 });
+    await settleScroll(page);
+    await otherMax.evaluate(button => button.click());
+    await settleScroll(page, bi);
+    const resized = await offset();
+    report('split: resizing while hidden keeps the large pane in place', Math.abs(before - resized) <= 2, { find, anchor, before, resized });
+    await row(big).locator('.doc-nm').click();
+  }
   await row(small).locator('.doc-nm').click({ modifiers: ['Shift'] });
   await page.waitForFunction(() => !document.querySelector('.split .pane'));
   await settleScroll(page);
