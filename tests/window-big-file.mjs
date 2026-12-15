@@ -21,7 +21,7 @@ async function start(dist, opts = {}) {
   await page.waitForFunction(() => window.__falconView);
   if (await page.locator('.home.open').count()) await page.keyboard.press('Escape');
   await page.waitForTimeout(800);
-  const open = async (f) => { let c = null; for (let i = 0; i < 5 && !c; i++) { await page.evaluate(() => window.__falconView.focus()); c = await Promise.all([page.waitForEvent('filechooser', { timeout: 4000 }), page.keyboard.press('Meta+o')]).then(([x]) => x, () => null); } const n = basename(f).replace(/\.docx$/, ''); await c.setFiles(f); await page.waitForFunction((n) => document.querySelector(`.doc-nm[aria-label="${n}"]`) && window.__falconView.state.doc.childCount > 20, n); await page.waitForTimeout(1200); };
+  const open = async (f) => { let c = null; for (let i = 0; i < 5 && !c; i++) { await page.evaluate(() => window.__falconView.focus()); c = await Promise.all([page.waitForEvent('filechooser', { timeout: 4000 }), page.keyboard.press('ControlOrMeta+o')]).then(([x]) => x, () => null); } const n = basename(f.name ?? f).replace(/\.docx$/, ''); await c.setFiles(f); await page.waitForFunction((n) => document.querySelector(`.doc-nm[aria-label="${n}"]`) && window.__falconView.state.doc.childCount > 20, n); await page.waitForTimeout(1200); };
   return { browser, ctx, page, open, close: async () => { await browser.close(); server.close(); } };
 }
 const frame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
@@ -62,7 +62,15 @@ async function boot(opts) {
   });
   return s;
 }
-const settleScroll = (page) => page.evaluate(async () => { const sc = window.__falconView.dom.closest('.f-scroll'); let last = -1, still = 0; for (let i = 0; i < 300 && still < 10; i++) { await new Promise((r) => requestAnimationFrame(r)); if (Math.abs(sc.scrollTop - last) < 0.5) still++; else still = 0; last = sc.scrollTop; } });
+const settleScroll = (page, paneIndex = -1) => page.evaluate(async index => {
+  const sc = index < 0 ? window.__falconView.dom.closest('.f-scroll') : document.querySelectorAll('.split .pane .f-scroll')[index];
+  let last = -1, still = 0;
+  for (let i = 0; i < 300 && still < 10; i++) {
+    await new Promise(r => requestAnimationFrame(r));
+    if (Math.abs(sc.scrollTop - last) < 0.5) still++; else still = 0;
+    last = sc.scrollTop;
+  }
+}, paneIndex);
 
 const s = await boot();
 const { page } = s;
@@ -99,10 +107,10 @@ if (want('edge')) {
   const dom = await page.evaluate((i) => [1, 2, 3].map((k) => window.__falconView.dom.children[i + k - 1].textContent.slice(-12)), setup.i);
   const scr = await page.evaluate(() => window.__screen());
   report('edge: type + Enter at the window end', okModel && dom[1] === 'NEWP' && dom[2] === 'NEWQ' && !scr.bad.length, { setup: { i: setup.i, from: setup.from, to: setup.to }, after: after.map((x) => String(x).slice(-12)), dom, bad: scr.bad });
-  // Backspace at the start of the first paragraph past the window: joins it to the one above
+  // The first pair of body paragraphs past the window. Backspace deliberately protects card headings.
   const j = await page.evaluate(() => {
     const v = window.__falconView, doc = v.state.doc, w = window.__win();
-    let i = w.to; while (i < doc.childCount - 1 && !(doc.child(i).type.name === 'paragraph' && doc.child(i - 1).type.name === 'paragraph' && doc.child(i).textContent.length > 3)) i++;
+    let i = w.to; while (i < doc.childCount - 1 && !(doc.child(i).type.name === 'paragraph' && doc.child(i - 1).type.name === 'paragraph' && doc.child(i).attrs.style === 'normal' && doc.child(i - 1).attrs.style === 'normal' && doc.child(i).textContent.length > 3)) i++;
     let pos = 0; for (let k = 0; k < i; k++) pos += doc.child(k).nodeSize;
     const S = v.state.selection.constructor;
     v.dispatch(v.state.tr.setSelection(S.near(doc.resolve(pos + 1))));
@@ -152,11 +160,13 @@ if (want('caret')) {
       return { i, head: v.state.selection.head };
     });
     await settleScroll(page);
-    // the first press only brings the caret back on screen (the same in the baseline build); the second moves it
+    // Chromium sometimes consumes the first press just to reveal the caret. Test one move.
     await page.keyboard.press(key); await frame(page); await settleScroll(page);
-    await page.keyboard.press(key); await frame(page); await settleScroll(page);
+    if (await page.evaluate(() => window.__falconView.state.selection.head) === b.head) {
+      await page.keyboard.press(key); await frame(page); await settleScroll(page);
+    }
     const a = await page.evaluate(() => { const v = window.__falconView; return { head: v.state.selection.head, anchor: v.state.selection.anchor, i: v.state.doc.resolve(v.state.selection.head).index(0), scr: window.__screen().bad }; });
-    report(`caret: ${key} after scrolling away`, Math.abs(a.i - b.i) <= 1 && a.head !== b.head && Math.abs(a.head - b.head) < 400 && !a.scr.length, { before: b, after: a });
+    report(`caret: ${key} after scrolling away`, Math.abs(a.i - b.i) <= 1 && (key === 'ArrowUp' ? a.head < b.head : a.head > b.head) && (!key.startsWith('Shift') || a.anchor === b.head) && Math.abs(a.head - b.head) < 400 && !a.scr.length, { before: b, after: a });
   }
   // Mod-Down / Mod-Up (mac: to the doc's end / start)
   await page.evaluate(() => { window.__falconView.dom.closest('.f-scroll').scrollTop += 5000; });
@@ -170,22 +180,37 @@ if (want('caret')) {
   report('caret: move to the doc start (Mod-Up)', st.head === 1 && !st.scr.bad.length, st);
 }
 
-if (want('outline')) {
-  const t = await page.evaluate(() => { const rows = [...document.querySelectorAll('.sb-row[data-i]')]; return { rows: rows.length, label: rows[rows.length - 1].textContent }; });
-  await page.locator('.sb-row[data-i]').last().click();
+// The outline is virtualized. Scroll to the actual end or middle and keep the row's
+// identity across redraws. Its label excludes the neighboring cite and card count.
+async function clickHeading(fraction) {
+  const row = await page.evaluate(async (f) => {
+    const sc = document.querySelector('.sb-list').closest('.sb-scroll');
+    sc.scrollTo({ top: f * (sc.scrollHeight - sc.clientHeight), behavior: 'instant' });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const box = sc.getBoundingClientRect();
+    const rows = [...sc.querySelectorAll('.sb-row[data-i]')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= box.top && r.bottom <= box.bottom;
+    });
+    const el = f === 1 ? rows.at(-1) : rows[Math.floor(rows.length / 2)];
+    return { i: el.dataset.i, label: el.querySelector('.nm').textContent };
+  }, fraction);
+  await page.locator(`.sb-row[data-i="${row.i}"]`).click();
   await settleScroll(page);
+  return row.label;
+}
+
+if (want('outline')) {
+  const label = await clickHeading(1);
   const r = await page.evaluate(() => {
     const v = window.__falconView, doc = v.state.doc, sc = window.__falconView.dom.closest('.f-scroll');
     const last = doc.resolve(v.state.selection.head).index(0); // the outline puts the caret in the heading it jumps to
     const el = v.dom.children[last], r = el.getBoundingClientRect(), box = sc.getBoundingClientRect();
     return { last, text: doc.child(last).textContent.slice(0, 40), off: r.top - box.top, far: el.classList.contains('f-far'), atEnd: sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 1, scr: window.__screen() };
   });
-  report('outline: jump to the last heading lands', !r.far && (Math.abs(r.off - 16) < 4 || (r.atEnd && r.off >= 0 && r.off < 900)) && !r.scr.bad.length, { ...t, ...r, scr: r.scr.bad });
+  report('outline: jump to the last heading lands', label.slice(0, 10) === r.text.slice(0, 10) && !r.far && (Math.abs(r.off - 16) < 4 || (r.atEnd && r.off >= 0 && r.off < 900)) && !r.scr.bad.length, { label, ...r, scr: r.scr.bad });
   // a heading in the middle
-  const mi = await page.evaluate(() => Math.floor(document.querySelectorAll('.sb-row[data-i]').length * 0.6));
-  const mid = await page.locator('.sb-row[data-i]').nth(mi).textContent();
-  await page.locator('.sb-row[data-i]').nth(mi).click();
-  await settleScroll(page);
+  const mid = await clickHeading(0.6);
   const m = await page.evaluate(() => { const t = window.__top(); return { t, scr: window.__screen() }; });
   report('outline: jump to a middle heading lands at 16px', m.t.off >= 12 && m.t.off <= 20 && mid.slice(0, 10) === m.t.text.slice(0, 10) && !m.scr.bad.length, { mid, ...m.t, bad: m.scr.bad });
 }
@@ -327,20 +352,57 @@ if (want('read')) {
     return { on, h0, h1: sc.scrollHeight, frames, bad: bad.length };
   });
   report('read mode: scroll to the bottom, nothing blank', r.on && !r.bad, r);
-  const ri = await page.evaluate(() => Math.floor(document.querySelectorAll('.sb-row[data-i]').length * 0.7));
-  const rows = await page.locator('.sb-row[data-i]').nth(ri).textContent();
-  await page.locator('.sb-row[data-i]').nth(ri).click();
-  await settleScroll(page);
+  const rows = await clickHeading(0.7);
   const m = await page.evaluate(() => ({ t: window.__top(), scr: window.__screen() }));
   report('read mode: outline jump lands', m.t.off >= 10 && m.t.off <= 22 && rows.slice(0, 10) === m.t.text.slice(0, 10) && !m.scr.bad.length, { rows, t: m.t, bad: m.scr.bad });
+  // The sparse and tags fixtures hide whole paragraphs before a visible heading.
+  const hidden = await page.evaluate(() => {
+    const v = window.__falconView, { doc, selection } = v.state;
+    for (let i = 1; i < doc.childCount - 1; i++) {
+      if (!v.dom.children[i].classList.contains('f-read-hidden') || !v.dom.children[i + 1].matches('h1,h2,h3,h4')) continue;
+      if (doc.child(i).content.size < 5 || !doc.child(i).content.content.every(n => n.isText && !n.marks.some(m => m.type.name === 'link'))) continue;
+      let prev = i - 1;
+      while (prev >= 0 && v.dom.children[prev].classList.contains('f-read-hidden')) prev--;
+      if (prev < 0 || !doc.child(prev).isTextblock) continue;
+      const pos = doc.resolve(0).posAtIndex(i) + 3;
+      v.dispatch(v.state.tr.setSelection(selection.constructor.near(doc.resolve(pos))).scrollIntoView());
+      v.focus();
+      const el = v.dom.children[i];
+      const runs = [...el.querySelectorAll('*')];
+      const clipped = el.getAttribute('aria-hidden') === 'true' && el.getBoundingClientRect().height === 0 && getComputedStyle(el).display === 'block';
+      return { i, pos, clipped, runs: runs.length, laidOut: runs.every(r => getComputedStyle(r).display !== 'none') };
+    }
+  });
+  if (hidden) {
+    await settleScroll(page);
+    const position = () => page.evaluate(() => window.__falconView.state.selection.head);
+    const stayed = await position() === hidden.pos;
+    await page.keyboard.press('ArrowRight');
+    await frame(page);
+    const after = await page.evaluate(() => window.__falconView.state.selection.$head.index(0));
+    report('read mode: one arrow leaves hidden text for the next heading', hidden.clipped && hidden.laidOut && stayed && after === hidden.i + 1, { hidden, stayed, after });
+    const anchor = await position();
+    await page.keyboard.press('Shift+ArrowLeft');
+    await frame(page);
+    const extended = await page.evaluate(() => {
+      const v = window.__falconView, { anchor, $head } = v.state.selection;
+      const i = $head.index(0);
+      return { anchor, i, visible: !v.dom.children[i].classList.contains('f-read-hidden') };
+    });
+    await page.keyboard.press('Shift+ArrowRight');
+    await frame(page);
+    const back = await position();
+    report('read mode: Shift crosses an unread gap and reverses at the same anchor',
+      extended.anchor === anchor && extended.visible && extended.i < hidden.i && back === anchor, { anchor, extended, back });
+  }
   await page.evaluate(() => window.__falconView.focus());
   await page.keyboard.press(`${mod}+Shift+r`);
   await page.waitForTimeout(300);
 }
 
 if (want('split')) {
-  // two files side by side: the big one in a narrower pane, a view of its own
-  await s.open(SMALL);
+  // two files side by side: reuse the file opened during the tab check
+  if (!want('tabs')) await s.open(SMALL);
   const row = (n) => page.locator('.fs-docs .doc-row', { has: page.locator(`.doc-nm[aria-label="${n}"]`) });
   const big = basename(BIG).replace(/\.docx$/, ''), small = basename(SMALL).replace(/\.docx$/, '');
   await row(big).locator('.doc-nm').click();
@@ -349,10 +411,10 @@ if (want('split')) {
   await page.waitForTimeout(800);
   const panes = await page.$$eval('.split .pane', (ps) => ps.map((p) => ({ name: p.querySelector('.pane-h .nm')?.textContent, w: Math.round(p.getBoundingClientRect().width), kids: p.querySelector('.ProseMirror').childElementCount })));
   const bi = panes.findIndex((p) => p.name === big);
-  const pm = page.locator('.split .pane').nth(bi).locator('.ProseMirror');
-  const bb = await pm.boundingBox();
-  await page.mouse.click(bb.x + 40, bb.y + 40);
-  await page.waitForTimeout(300);
+  // The editor's first paragraph can be thousands of pixels above its pane.
+  const pane = page.locator('.split .pane').nth(bi);
+  await pane.locator('.f-scroll').click({ position: { x: 50, y: 90 } });
+  await page.waitForFunction((i) => document.querySelectorAll('.split .pane')[i].contains(window.__falconView.dom), bi);
   const r = await page.evaluate(async () => {
     const v = window.__falconView, sc = v.dom.closest('.f-scroll'); sc.scrollTop = 0;
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -364,10 +426,83 @@ if (want('split')) {
     }
     return { count: v.state.doc.childCount, width: v.dom.clientWidth, frames, bad: bad.length, sample: bad.slice(0, 3) };
   });
-  report('split: the big file in a pane scrolls with nothing blank', panes.length === 2 && r.count > 15000 && !r.bad, { panes, ...r });
+  report('split: the big file in a pane scrolls with nothing blank', panes.length === 2 && r.count >= 15000 && !r.bad, { panes, ...r });
   // and the other pane (the small file) still shows its own text
   const other = await page.locator('.split .pane').nth(1 - bi).locator('.ProseMirror').evaluate((el) => ({ kids: el.childElementCount, far: el.querySelectorAll('.f-far').length, text: el.textContent.length }));
   report('split: the other pane is drawn', other.kids > 100 && other.text > 1000, other);
+  await page.evaluate(() => {
+    const sc = window.__falconView.dom.closest('.f-scroll');
+    sc.scrollTop = sc.scrollHeight * 0.36;
+  });
+  await settleScroll(page);
+  const anchor = await page.evaluate(() => {
+    const v = window.__falconView, sc = v.dom.closest('.f-scroll'), i = window.__top().i + 2;
+    sc.scrollTop += v.dom.children[i].getBoundingClientRect().top - sc.getBoundingClientRect().top + 4;
+    return i;
+  });
+  await settleScroll(page);
+  const offset = () => page.evaluate(([i, bi]) => {
+    const dom = document.querySelectorAll('.split .pane .ProseMirror')[bi] ?? window.__falconView.dom;
+    return dom.children[i].getBoundingClientRect().top - dom.closest('.f-scroll').getBoundingClientRect().top;
+  }, [anchor, bi]);
+  const before = await offset();
+  // A button activation without mousedown can maximize the other pane while
+  // the big one still has focus. Its anchor must survive even if Find closes.
+  const viewport = page.viewportSize();
+  const otherMax = page.locator('.split .pane').nth(1 - bi).locator('.pane-max');
+  for (const find of [false, true]) {
+    if (find) {
+      await page.keyboard.press('ControlOrMeta+f');
+      await page.locator('.findbar input').first().fill('nonexistent-text-for-pane-resize');
+    }
+    await otherMax.evaluate(button => button.click());
+    await page.setViewportSize({ ...viewport, width: find ? viewport.width : 960 });
+    await settleScroll(page);
+    await otherMax.evaluate(button => button.click());
+    await settleScroll(page, bi);
+    const resized = await offset();
+    report('split: resizing while hidden keeps the large pane in place', Math.abs(before - resized) <= 2, { find, anchor, before, resized });
+    await row(big).locator('.doc-nm').click();
+  }
+  await row(small).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => !document.querySelector('.split .pane'));
+  await settleScroll(page);
+  const after = await offset();
+  report('split: returning to the full page keeps the same paragraph in place', Math.abs(before - after) <= 2, { anchor, before, after });
+  await row(small).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await pane.locator('.pane-max').waitFor();
+  await settleScroll(page, bi);
+  const entered = await offset();
+  await pane.locator('.pane-max').click();
+  await settleScroll(page);
+  const maximized = await offset();
+  await row(small).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => !document.querySelector('.split .pane'));
+  await settleScroll(page);
+  const restored = await offset();
+  report('split: entering, maximizing and leaving keeps the same paragraph', [entered, maximized, restored].every((y) => Math.abs(y - after) <= 2), { anchor, after, entered, maximized, restored });
+  // Keep the large pane mounted as a third column arrives and leaves, then
+  // close the hidden second file completely (a different path from unjoining).
+  const third = 'Another file';
+  await s.open({ name: third + '.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: readFileSync(SMALL) });
+  await row(big).locator('.doc-nm').click();
+  await row(small).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await pane.locator('.pane-max').click();
+  await row(third).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => document.querySelectorAll('.split .pane').length === 3);
+  await settleScroll(page, bi);
+  const narrow = await offset();
+  await pane.locator('.pane-max').click();
+  await row(third).locator('.doc-nm').click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => document.querySelectorAll('.split .pane').length === 2);
+  await settleScroll(page, bi);
+  const wider = await offset();
+  await pane.locator('.pane-max').click();
+  await row(small).locator('.doc-nm').click({ button: 'middle' });
+  await page.waitForFunction(() => !document.querySelector('.split .pane'));
+  await settleScroll(page);
+  const closed = await offset();
+  report('split: adding, removing and closing columns preserves the surviving pane', [narrow, wider, closed].every(y => Math.abs(y - after) <= 2), { anchor, after, narrow, wider, closed });
 }
 
 const errs = await page.evaluate(() => window.__errs);

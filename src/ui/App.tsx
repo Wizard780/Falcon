@@ -6,7 +6,7 @@ import type { Command } from 'prosemirror-state';
 import { TextSelection, type EditorState } from 'prosemirror-state';
 import { Fragment, Node as PMNode, Slice } from 'prosemirror-model';
 import { createState, createView, brushKey, emptyDoc, swapState } from '../editor/editor';
-import { drawNear, topChildAt } from '../editor/window';
+import { blockRect, drawNear, topChildAt } from '../editor/window';
 import { leftSince, markOf, undo, untouched, type Mark } from '../editor/live-hooks';
 import { closeHistory } from 'prosemirror-history';
 import { commandOf } from '../editor/keymap';
@@ -16,7 +16,7 @@ import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
 import { HIGHLIGHTS, HIGHLIGHT_NAMES, SHADES, schema, type ParaStyle } from '../editor/schema';
-import { buildOutline, outlineOf, currentItem, readSeconds, readSplit, type OutlineItem, type ReadSplit } from '../editor/outline';
+import { outlineOf, currentItem, readSeconds, readSplit, type OutlineItem, type ReadSplit } from '../editor/outline';
 import { toggleColorMark } from '../editor/commands';
 import { fontSizeOf, setFontSize, stepFontSize } from '../editor/font-size';
 import { FONT_COLORS } from './swatches';
@@ -27,6 +27,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
+import { mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -35,7 +36,7 @@ import type { FileHit } from './file-search';
 import { clearFind, findInfo, requestFind, setQuery as setFindQuery } from '../editor/find';
 import { readSetting } from '../editor/tools';
 import { findOrderSetting } from '../editor/nav-keys';
-import { isReading, toggleRead } from '../editor/read';
+import { hiddenReadSelection, isReading, toggleRead } from '../editor/read';
 import { canGoBack, linkBack } from '../editor/card-links';
 import { Home } from './Home';
 import type { SdTab } from './SpeechDrop';
@@ -148,54 +149,6 @@ const AUTOSAVE_MEDIA_MAX = 3_000_000;
 // size: a 30 MB backfile with pictures is about 6.5M and takes ~60 ms to copy; a block file is under 1M (~7 ms).
 const DISK_MAX = 10_000_000;
 
-type Backup = { meta: DocMeta; doc: PMNode; active: boolean; dirty?: boolean; speech?: boolean; at?: number };
-type Json = { type?: string; attrs?: Record<string, unknown>; content?: Json[] };
-const MEDIA_REF = 'falcon-media:';
-/** A doc's JSON with each picture's data kept once in `media` (a file can use one logo hundreds of times). */
-function packDoc(doc: PMNode, media: string[], index: Map<string, number>): Json {
-  const walk = (n: Json) => {
-    if (n.type === 'image' && typeof n.attrs?.src === 'string' && n.attrs.src.startsWith('data:')) {
-      let i = index.get(n.attrs.src);
-      if (i === undefined) { i = media.push(n.attrs.src) - 1; index.set(n.attrs.src, i); }
-      n.attrs = { ...n.attrs, src: `${MEDIA_REF}${i}` };
-    }
-    n.content?.forEach(walk);
-  };
-  const json = doc.toJSON() as Json;
-  walk(json);
-  return json;
-}
-function unpackDoc(json: Json, media: string[] | undefined): Json {
-  if (!media) return json;
-  const walk = (n: Json) => {
-    const src = n.attrs?.src;
-    if (n.type === 'image' && typeof src === 'string' && src.startsWith(MEDIA_REF)) n.attrs = { ...n.attrs, src: media[Number(src.slice(MEDIA_REF.length))] ?? '' };
-    n.content?.forEach(walk);
-  };
-  walk(json);
-  return json;
-}
-/** Characters of picture data a doc holds, each picture counted once. */
-function mediaSize(doc: PMNode): number {
-  const seen = new Set<string>();
-  let n = 0;
-  doc.descendants((node) => {
-    if (node.type.name === 'image' && !seen.has(node.attrs.src)) { seen.add(node.attrs.src); n += node.attrs.src.length; }
-    return true;
-  });
-  return n;
-}
-/** Backups as JSON, each picture's data kept once (on the first entry), each with its place in the rail. */
-function packList(list: Backup[], all: Backup[]): string {
-  const media: string[] = [], index = new Map<string, number>();
-  const docs = list.map((b) => ({ meta: b.meta, active: b.active, dirty: b.dirty, speech: b.speech, at: all.indexOf(b), doc: packDoc(b.doc, media, index) }));
-  return JSON.stringify(media.length ? docs.map((d, i) => (i === 0 ? { ...d, media } : d)) : docs);
-}
-function unpackList(text: string): Backup[] {
-  const list = JSON.parse(text) as { meta: DocMeta; doc: Json; active: boolean; dirty?: boolean; speech?: boolean; at?: number; media?: string[] }[];
-  const media = list[0]?.media;
-  return list.map(({ media: _m, ...b }) => ({ ...b, doc: PMNode.fromJSON(schema, unpackDoc(b.doc, media)) }));
-}
 let diskHeld = true; // the desktop recovery file may hold docs (from the last run, until the first backup)
 /** Crash-recovery copy of the open doc and every unsaved one. Docs too big for browser storage go to the
  *  desktop app's recovery file, or are left out on the web; returns false when the active doc was left out. */
@@ -216,7 +169,7 @@ function autosave(list: Backup[]): boolean {
   }
   localStorage.removeItem(OLD_AUTOSAVE_KEY);
   const disk = bridge.recovery ? list.filter((b) => !kept.includes(b) && b.doc.content.size <= DISK_MAX) : [];
-  if (disk.length) { bridge.recovery!.write(packList(disk, list)); diskHeld = true; } else clearDisk();
+  if (disk.length) { bridge.recovery!.write(packDisk(disk, list)); diskHeld = true; } else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
@@ -224,7 +177,7 @@ function clearStorage() {
   if (!windowSlot) localStorage.removeItem(AUTOSAVE_KEY);
 }
 function clearDisk() {
-  if (diskHeld && bridge.recovery) bridge.recovery.write('');
+  if (diskHeld && bridge.recovery) bridge.recovery.write(new Uint8Array());
   diskHeld = false;
 }
 /** What windows that closed or crashed left behind: their unsaved docs and the speech doc. Taken once, by the only window left. */
@@ -272,16 +225,22 @@ function scrollToPos(view: EditorView, pos: number, below?: Element | null) {
   if (!sc || !node()) return;
   stopScroll();
   const gap = () => Math.max(16, below?.isConnected ? below.getBoundingClientRect().bottom - sc.getBoundingClientRect().top + 16 : 16);
-  const target = () => Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, (node()?.getBoundingClientRect().top ?? 0) - sc.getBoundingClientRect().top + sc.scrollTop - gap()));
+  const target = () => {
+    const el = node();
+    return Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, (el ? blockRect(el).top : 0) - sc.getBoundingClientRect().top + sc.scrollTop - gap()));
+  };
   if (reducedMotion()) { for (let i = 0; i < 4; i++) { sc.scrollTop = target(); drawNear(view); } return; }
-  const from = sc.scrollTop, t0 = performance.now();
-  const dur = Math.min(700, 300 + Math.abs(target() - from) / 20);
+  // For a long jump, animate the last screen. Drawing every intervening page can
+  // otherwise spend the whole animation building paragraphs that flash by in one frame.
+  const distance = target() - sc.scrollTop, t0 = performance.now();
+  const travel = Math.sign(distance) * Math.min(Math.abs(distance), sc.clientHeight);
+  const dur = Math.min(220, 140 + Math.abs(travel) / 10);
   let raf = 0, still = 0;
   const step = (now: number) => {
     if (!node()) { stopScroll(); return; }
-    const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
+    const t = Math.max(0, Math.min(1, (now - t0) / dur));
     const goal = target();
-    sc.scrollTop = from + (goal - from) * e;
+    sc.scrollTop = goal - travel * Math.pow(1 - t, 3);
     // drawn in this frame, before it's painted (the scroll event only comes next frame): a long jump stays drawn the whole way
     drawNear(view);
     // keep going after the curve ends until the target stops moving
@@ -682,6 +641,32 @@ export function App() {
     try { return v.posAtCoords({ left: pm.left + 4, top: Math.min(Math.max(box.top + 4, pm.top + 2), pm.bottom - 2) })?.pos ?? 0; } catch { return 0; }
   };
   const tops = useRef(new Map<number, number>());
+  // Rebuilding placeholders can change the estimated height above the page. Keep the
+  // paragraph at the top in place when returning to exactly the state we stashed.
+  const scrollAnchors = useRef(new WeakMap<EditorState, { pos: number; offset: number }>());
+  const saveAnchor = (v: EditorView, sc: HTMLElement | null) => {
+    scrollAnchors.current.delete(v.state);
+    // Read can flow several paragraphs onto one line. Keep the scroll offset for that layout.
+    if (sc && sc.scrollTop > 0 && !isReading(v.state)) {
+      const top = sc.getBoundingClientRect().top, pos = topChildAt(v, top);
+      if (pos !== null && pos < v.state.doc.content.size) {
+        const el = v.nodeDOM(pos);
+        if (el instanceof Element) scrollAnchors.current.set(v.state, { pos, offset: blockRect(el).top - top });
+      }
+    }
+  };
+  const restoreScroll = (v: EditorView, sc: HTMLElement, scroll: number) => {
+    const anchor = scrollAnchors.current.get(v.state);
+    const el = anchor && v.nodeDOM(anchor.pos);
+    sc.scrollTop = anchor && el instanceof Element
+      ? sc.scrollTop + blockRect(el).top - sc.getBoundingClientRect().top - anchor.offset
+      : scroll;
+  };
+  const holdView = (v: EditorView, sc: HTMLElement | null): Held => {
+    if (findInfo(v.state)?.query) clearFind(v);
+    saveAnchor(v, sc);
+    return { state: v.state, scroll: sc?.scrollTop ?? 0 };
+  };
   /** Put `state` in the editor as document `id`. The caller has already stashed the outgoing doc. */
   const show = useCallback((id: number, state: EditorState, scroll: number) => {
     const v = viewRef.current!;
@@ -691,7 +676,7 @@ export function App() {
     activeRef.current = id;
     setActiveId(id);
     setDocVersion((n) => n + 1);
-    if (scrollRef.current) scrollRef.current.scrollTop = scroll;
+    if (scrollRef.current) restoreScroll(v, scrollRef.current, scroll);
     setFindOpen(false); // find state belongs to the outgoing doc
     const backedUp = v.state.doc.content.size <= (bridge.recovery ? DISK_MAX : AUTOSAVE_MAX);
     warnedBig.current = !backedUp; // the open message carries the warning
@@ -703,29 +688,38 @@ export function App() {
   }, []);
   /** The outgoing doc, ready to stash: its state and where it was scrolled to. */
   const stash = () => {
-    const v = viewRef.current!;
     tops.current.set(activeRef.current, topPos());
-    if (findInfo(v.state)) clearFind(v);
     setFindOpen(false);
-    return { state: v.state, scroll: scrollRef.current?.scrollTop ?? 0 };
+    return holdView(viewRef.current!, scrollRef.current);
   };
 
   // ---- joined files: one editor per file, side by side ----
+  // Hiding a pane loses its scroll. Adding or dropping a column also
+  // rewraps every surviving pane, even when its own DOM is untouched.
+  const savePanes = (skip?: Pane) => {
+    for (const [id, p] of panes.current) if (p !== skip && !p.el.hasAttribute('data-hide')) {
+      saveAnchor(p.view, p.scroll);
+      paneTops.current.set(id, p.scroll.scrollTop);
+    }
+  };
+  const restorePanes = () => {
+    for (const [id, p] of panes.current) if (!p.el.hasAttribute('data-hide')) {
+      restoreScroll(p.view, p.scroll, paneTops.current.get(id) ?? 0);
+    }
+  };
   /** Full screen pane `id` (null: back to side by side). */
   const setMax = useCallback((id: number | null) => {
     if (id !== null && !panes.current.has(id)) id = null;
     if (maxRef.current === id) return;
-    // display:none loses a pane's scroll, so hold each one's spot till it comes back
-    for (const [k, p] of panes.current) if (!p.el.hasAttribute('data-hide')) paneTops.current.set(k, p.scroll.scrollTop);
+    savePanes();
     maxRef.current = id;
     setMaxedState(id);
     splitBox.current?.toggleAttribute('data-max', id !== null);
     for (const [k, p] of panes.current) {
-      const was = p.el.hasAttribute('data-hide');
       p.el.toggleAttribute('data-hide', id !== null && k !== id);
       p.el.toggleAttribute('data-max', k === id);
-      if (was && id !== k) p.scroll.scrollTop = paneTops.current.get(k) ?? 0;
     }
+    restorePanes();
     measureRef.current();
   }, []);
   /** Make pane `id` the one the toolbar, outline, find and keys act on; `take` moves the keyboard into it too. */
@@ -735,7 +729,7 @@ export function App() {
     if (maxRef.current !== null && maxRef.current !== id) setMax(null);
     if (viewRef.current !== p.view) {
       const old = viewRef.current;
-      if (old && !old.isDestroyed && findInfo(old.state)) clearFind(old); // find belongs to the file it searched
+      if (old && !old.isDestroyed && findInfo(old.state)?.query) clearFind(old); // find belongs to the file it searched
       setFindOpen(false);
       stopScroll();
       viewRef.current = p.view;
@@ -755,19 +749,26 @@ export function App() {
   const dropPane = (id: number): Held | null => {
     const p = panes.current.get(id);
     if (!p) return null;
-    if (findInfo(p.view.state)) clearFind(p.view);
-    const held = { state: p.view.state, scroll: p.scroll.scrollTop };
+    if (p.el.hasAttribute('data-hide')) setMax(null);
+    const held = holdView(p.view, p.scroll);
     if (maxRef.current !== null) setMax(null);
+    savePanes(p);
     paneTops.current.delete(id);
     p.view.destroy();
     p.el.remove();
     panes.current.delete(id);
+    restorePanes();
     return held;
   };
   /** Take every pane down and hand the keyboard back to the main editor; returns each doc as it was. */
   const releasePanes = () => {
     const held = new Map<number, Held>();
-    for (const id of [...panes.current.keys()]) held.set(id, dropPane(id)!);
+    // Capture every pane before removing one changes the others' widths.
+    if (maxRef.current !== null) setMax(null);
+    for (const [id, p] of panes.current) held.set(id, holdView(p.view, p.scroll));
+    for (const p of panes.current.values()) { p.view.destroy(); p.el.remove(); }
+    panes.current.clear();
+    paneTops.current.clear();
     delete appRef.current?.dataset.split;
     viewRef.current = mainView.current;
     scrollRef.current = mainScroll.current;
@@ -807,6 +808,11 @@ export function App() {
       lastDocs.current.set(m, m.state.doc);
       appRef.current!.dataset.split = '';
     }
+    const adding = ids.some(id => !panes.current.has(id));
+    if (adding) {
+      if (maxRef.current !== null) setMax(null);
+      savePanes();
+    }
     ids.forEach((id, i) => {
       let p = panes.current.get(id);
       const s = p ? null : stateOf(id);
@@ -829,11 +835,13 @@ export function App() {
         scroll.addEventListener('scroll', () => { if (scrollRef.current === scroll) measureRef.current(); }, { passive: true });
         p = { view, el, scroll, head };
         panes.current.set(id, p);
-        scroll.scrollTop = s.scroll;
+        paneTops.current.set(id, s.scroll);
       }
       // in group order; a pane already in place isn't moved (taking it out of the page would lose its scroll)
       if (p && box.children[i] !== p.el) { const top = p.scroll.scrollTop; box.insertBefore(p.el, box.children[i] ?? null); p.scroll.scrollTop = top; }
     });
+    // Only measure once all columns have their final width.
+    if (adding) restorePanes();
     setDocs((ds) => keep(ds, new Set(panes.current.keys())));
     setSplitOn(true);
     focusPane(panes.current.has(focus) ? focus : panes.current.keys().next().value!);
@@ -876,12 +884,12 @@ export function App() {
   /** The window shows an untouched blank Untitled, which a new file takes the place of. */
   const isBlank = useCallback(() => {
     const v = viewRef.current!, cur = docsRef.current.find((d) => d.id === activeRef.current)!;
-    return !panes.current.size && !cur.dirty && !cur.meta.path && !v.state.doc.textContent.trim() && v.state.doc.childCount <= 1 && cur.id !== speechRef.current;
+    return !panes.current.size && !cur.dirty && !cur.meta.path && v.state.doc.childCount <= 1 && !v.state.doc.textContent.trim() && cur.id !== speechRef.current;
   }, []);
   /** An untouched blank Untitled, wherever it is showing. */
   const slotBlank = (id: number) => {
     const d = docsRef.current.find((x) => x.id === id), doc = liveState(id)?.doc;
-    return !!d && !!doc && !d.dirty && !d.meta.path && id !== speechRef.current && !doc.textContent.trim() && doc.childCount <= 1;
+    return !!d && !!doc && !d.dirty && !d.meta.path && id !== speechRef.current && doc.childCount <= 1 && !doc.textContent.trim();
   };
   /** Slots: open into a slot, asking which when there's a choice (some slot has a file that isn't a blank Untitled).
    *  Asks wait their turn, one dialog at a time. Resolves true once `go` has run, false on Cancel. */
@@ -1859,13 +1867,13 @@ export function App() {
   const measureRead = useCallback(() => {
     const v = viewRef.current, sc = scrollRef.current;
     if (!v || !sc || v.isDestroyed) return; // a frame queued before its pane closed
-    const box = sc.getBoundingClientRect(), head = v.state.selection.head;
-    const caret = v.coordsAtPos(head);
     // stores the row index, not the position, so typing within a block doesn't re-render the app
     const mark = (pos: number) => setCurItem(currentItem(outlineRef.current, pos));
     // on the way to a heading (an outline click, a card link): that heading, not each one the page passes
     if (scrollGoal?.view === v) { mark(scrollGoal.pos); return; }
-    if (caret.bottom > box.top && caret.top < box.bottom) { mark(head); return; }
+    const box = sc.getBoundingClientRect(), head = v.state.selection.head;
+    const caret = hiddenReadSelection(v.state) ? null : v.coordsAtPos(head);
+    if (caret && caret.bottom > box.top && caret.top < box.bottom) { mark(head); return; }
     const pm = v.dom.getBoundingClientRect(), top = box.top + 90;
     if (pm.top > top) { mark(0); return; }
     const y = Math.min(top, pm.bottom - 2), at = topChildAt(v, y); // outline rows are top-level paragraphs: which one is enough
@@ -1884,7 +1892,7 @@ export function App() {
 
   const jump = useCallback((stale: OutlineItem, index: number) => {
     const v = viewRef.current!;
-    const item = buildOutline(v.state.doc)[index] ?? stale;
+    const item = outlineOf(v.state.doc)[index] ?? stale;
     // lit now, in this click's render: otherwise that render still lights the old row, and the outline scrolls off to it
     setCurItem(index);
     v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, item.pos + 1)));
@@ -2113,7 +2121,7 @@ export function App() {
     blocked: (id) => (SWAPS.includes(id) || id === 'sendToSpeech' || id === 'searchCards') && reading,
     highlight: activeColors.highlight, setHighlight: (c) => { setActiveColor('highlight', c); setTick((t) => t + 1); },
     isSpeech: speechId === activeId, toggleSpeech,
-    jump: (i) => { const v = viewRef.current; const it = v && buildOutline(v.state.doc)[i]; if (it) { showEditor(); jump(it, i); } },
+    jump: (i) => { const v = viewRef.current; const it = v && outlineOf(v.state.doc)[i]; if (it) { showEditor(); jump(it, i); } },
     peek: (i) => { const v = viewRef.current, it = outlineRef.current[i]; if (v && it && it.pos < v.state.doc.content.size) scrollToPos(v, it.pos, document.querySelector('.cc')); },
     find: (text, replace) => {
       const v = viewRef.current;
@@ -2197,7 +2205,7 @@ export function App() {
         const stack = slotsOn ? slots.find((x) => x[0] === id) : undefined, name = tidy(d.meta.name || 'Untitled');
         return createPortal(<>{stack && stack.length > 1 && <SlotStack files={stack.map((x) => ({ id: x, name: tidy(docs.find((y) => y.id === x)?.meta.name || 'Untitled') }))} onPick={switchTo} onClose={closeDoc} />}
           <span className="nm">{name}</span>{d.dirty && <i className="dot" aria-label="unsaved" />}{id === speechId && <i className="spk" aria-hidden="true">S</i>}
-          {panes.current.size > 1 && <button className="pane-max" aria-pressed={maxed === id} title={titled(maxed === id ? 'Back to side by side' : 'Full screen this file', 'maxPane', maxed === id ? 'show the split again' : 'hide the other files for now')} aria-label={maxed === id ? 'Back to side by side' : `Full screen ${name}`} onClick={() => { setMax(maxed === id ? null : id); focusPane(id); }}><SvgIcon name={maxed === id ? 'shrink' : 'expand'} /></button>}
+          {panes.current.size > 1 && <button className="pane-max" aria-pressed={maxed === id} title={titled(maxed === id ? 'Back to side by side' : 'Full screen this file', 'maxPane', maxed === id ? 'show the split again' : 'hide the other files for now')} aria-label={maxed === id ? 'Back to side by side' : `Full screen ${name}`} onClick={() => { focusPane(id); setMax(maxed === id ? null : id); }}><SvgIcon name={maxed === id ? 'shrink' : 'expand'} /></button>}
           {stack ? <button className="pane-x" title={titled('Close', 'close', 'close this file')} aria-label={`Close ${name}`} onClick={() => closeDoc(id)}><SvgIcon name="x" /></button>
             : <button className="pane-x" title="Take out of the split (the file stays open)" aria-label={`Take ${name} out of the split`} onClick={() => leave(id)}><SvgIcon name="x" /></button>}</>, p.head, String(id));
       })}

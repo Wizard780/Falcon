@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState, TextSelection } from 'prosemirror-state';
 import { joinBackward, splitBlockKeepMarks } from 'prosemirror-commands';
-import { DecorationSet } from 'prosemirror-view';
+import { Decoration, DecorationSet } from 'prosemirror-view';
 import { schema } from '../src/editor/schema';
-import { windowKey, windowPlugin } from '../src/editor/window';
+import { topSet, windowKey, windowPlugin } from '../src/editor/window';
 
 const p = (t: string) => schema.nodes.paragraph.create({ style: 'normal', indent: 0 }, t ? schema.text(t) : undefined);
 const start = () => EditorState.create({ doc: schema.nodes.doc.create(null, [p('aaa'), p('bbb'), p('ccc')]), plugins: [windowPlugin] });
@@ -63,6 +63,17 @@ describe('near-screen window', () => {
       s.doc.forEach((n) => { want.push(`${pos}-${pos + n.nodeSize}`); pos += n.nodeSize; });
       expect(decos.map((d) => `${d.from}-${d.to}`).sort()).toEqual(want.sort());
     }
+  });
+  it('indexes inline highlights and whole-block decorations like a stock set across unmarked gaps', () => {
+    const doc = schema.nodes.doc.create(null, [p('abc'), p('skip'), p('def'), p('ghi')]);
+    const spans = [0, 2, 3].map(i => ({
+      node: doc.child(i), pos: doc.resolve(0).posAtIndex(i), inline: [Decoration.inline(1, 3, { class: 'hit' })],
+    }));
+    const nodes = [Decoration.node(0, 5, { class: 'flow' })];
+    const stock = DecorationSet.create(doc, [...nodes, ...spans.map(({ pos }) => Decoration.inline(pos + 2, pos + 4, { class: 'hit' }))]);
+    const fast = topSet(nodes, spans);
+    expect(fast.find()).toEqual(stock.find());
+    doc.forEach((n, pos) => expect(fast.forChild(pos, n)).toEqual(stock.forChild(pos, n)));
   });
   it('the near marks answer ProseMirror the way a stock DecorationSet of them does', () => {
     // topSet skips DecorationSet's scan for each child's own decorations; the answers must be the same

@@ -62,14 +62,14 @@ describe('end-of-doc positions', () => {
 
 describe('read mode', () => {
   it('locks typing, shows only read text, and Space drops then removes a marker', async () => {
-    const { readKey, toggleRead, toggleMarker, isReading } = await import('../src/editor/read');
+    const { readDecorations, toggleRead, toggleMarker, isReading } = await import('../src/editor/read');
     let s = make([['normal', 'loose'], ['tag', 'Tag'], ['normal', 'Smith 24 cite'], ['normal', 'body text here']]);
     s = run(select(s, 'Smith 24'), K.F8);
     s = run(select(s, 'text'), K.F11);
     s = run(s, toggleRead);
     expect(isReading(s)).toBe(true);
     const cls = (d: unknown) => String((d as { type: { attrs: { class: string } } }).type.attrs.class);
-    const decos = readKey.getState(s)!.decos.find();
+    const decos = readDecorations(s).find();
     const text = (want: string) => decos.filter((d) => cls(d).split(' ').includes(want)).map((d) => s.doc.textBetween(d.from, d.to, '|')).sort();
     expect(text('f-read-hidden')).toEqual([' cite', ' here', 'body ', 'loose'].sort());
     expect(text('f-read-shown')).toEqual(['Smith 24', 'text']);

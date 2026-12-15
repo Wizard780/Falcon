@@ -1,6 +1,7 @@
 import { Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { cardAround } from '../commands';
+import { blockRect } from '../window';
 import { isReading } from '../read';
 import { IS_MAC } from '../keybinds';
 import { levelOf, moveSections, sectionAt, type Section } from './sections';
@@ -50,7 +51,7 @@ function dragView(view: EditorView) {
     for (let i = $p.index(0) - 1; i >= c.head; i--) h -= doc.child(i).nodeSize;
     if (h === head) return;
     const dom = view.nodeDOM(h) as HTMLElement | null;
-    if (!dom) return;
+    if (!dom || dom.classList.contains('f-folded')) { hideGrip(); return; }
     head = h;
     grip.style.display = '';
     const lh = Math.min(dom.offsetHeight, parseFloat(getComputedStyle(dom).lineHeight) || 20);
@@ -77,7 +78,7 @@ function dragView(view: EditorView) {
   const gapY = (pos: number) => {
     const doc = view.state.doc;
     if (pos >= doc.content.size) { const last = view.dom.lastElementChild as HTMLElement; return last.getBoundingClientRect().bottom; }
-    return (view.nodeDOM(pos) as HTMLElement).getBoundingClientRect().top;
+    return blockRect(view.nodeDOM(pos) as HTMLElement).top;
   };
   const aim = () => {
     if (!dragging) return;

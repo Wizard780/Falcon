@@ -330,11 +330,12 @@ const lineAfterTable = new Plugin({
       if (!tr.docChanged) continue;
       // Only inspect top-level boundaries around mapped edits
       let lo = Infinity, hi = -Infinity;
-      tr.mapping.maps.forEach((m, i) => m.forEach((_a, _b, start, end) => {
-        const rest = tr.mapping.slice(i + 1);
-        lo = Math.min(lo, rest.map(start, -1));
-        hi = Math.max(hi, rest.map(end, 1));
-      }));
+      // Carry the outer bounds forward once per step. Mapping every hit through every
+      // later replacement is quadratic even when the document has no tables.
+      for (const map of tr.mapping.maps) {
+        if (lo <= hi) { lo = map.map(lo, -1); hi = map.map(hi, 1); }
+        map.forEach((_a, _b, start, end) => { lo = Math.min(lo, start); hi = Math.max(hi, end); });
+      }
       if (lo > hi) continue;
       const $lo = doc.resolve(Math.max(0, Math.min(lo, doc.content.size)));
       const $hi = doc.resolve(Math.max(0, Math.min(hi, doc.content.size)));

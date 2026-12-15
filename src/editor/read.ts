@@ -1,17 +1,19 @@
-import type { Node as PMNode } from 'prosemirror-model';
+import type { Node as PMNode, ResolvedPos } from 'prosemirror-model';
 import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState } from 'prosemirror-state';
-import { Decoration, DecorationSet } from 'prosemirror-view';
+import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAround } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
-import { startsOf } from './window';
+import { drawnBlocks, startsOf, topSet, type BlockHighlights } from './window';
 
 /**
  * Read mode: only what gets read aloud stays visible (headings, tags, analytics, cites, highlighted
  * text, and red reading markers), and the keyboard is locked so nothing can be edited by accident.
  */
-export const readKey = new PluginKey<{ on: boolean; decos: DecorationSet }>('read');
+type ReadState = { on: false; visible?: undefined }
+  | { on: true; nodes: Decoration[]; runs: (boolean[] | undefined)[]; visible?: number[] };
+export const readKey = new PluginKey<ReadState>('read');
 
 // markers are red unless Settings picks another color; red ones still count after a change
 export const isMarker = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]) =>
@@ -56,31 +58,115 @@ export function readView(doc: PMNode): ReadPara[] {
   return out;
 }
 
-/**
- * Every text run gets a class: f-read-shown, or f-read-hidden (plus f-read-gap when it sits between two
- * shown runs, so the reader sees one space instead of glued words); flowing paragraphs get f-read-flow.
- */
-function hideUnread(doc: PMNode): DecorationSet {
-  const decos: Decoration[] = [];
+/** Hidden and flowing paragraphs affect the whole page's layout, even off screen. */
+function hideUnread(doc: PMNode): ReadState {
+  const visible: number[] = [];
+  const nodes: Decoration[] = [], runs: (boolean[] | undefined)[] = [];
   const view = readView(doc);
   doc.forEach((para, pos, idx) => {
     const { heading, shown, flow } = view[idx];
+    if (!heading && !shown.some(Boolean)) { nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-hidden' })); return; }
+    visible.push(idx);
     if (heading) return;
-    if (!shown.some(Boolean)) { decos.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-hidden' })); return; }
-    if (flow) decos.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-flow' }));
+    if (flow) nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-flow' }));
+    runs[idx] = shown;
+  });
+  return { on: true, nodes, runs, visible: visible.length === doc.childCount ? undefined : visible };
+}
+
+function hiddenText(read: ReadState | undefined, pos: ResolvedPos) {
+  return !!read?.visible && pos.depth === 1 && !read.runs[pos.index(0)] && !levelOf(pos.parent);
+}
+
+/** The selection's moving end is in a paragraph that disappears in Read mode. */
+export function hiddenReadSelection(state: EditorState) {
+  return state.selection instanceof TextSelection && hiddenText(readKey.getState(state), state.selection.$head);
+}
+
+/** First visible block at or after a document index, as a rank in the Read list. */
+export function visibleRank(visible: number[], index: number) {
+  let lo = 0, hi = visible.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (visible[mid] < index) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/** Called after the keymaps so bound commands like Next Heading keep their own
+ *  behavior. Native arrows can walk thousands of display:none paragraphs, then
+ *  leave the caret stuck. Cross those gaps using the same list as the viewport. */
+export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
+  const { state } = view, read = readKey.getState(state);
+  if (!read?.visible || !/^(Arrow|Home|End|Page)/.test(ev.key)) return false;
+  const { selection: sel, doc } = state;
+  if (!(sel instanceof TextSelection) || sel.$head.depth !== 1) return false;
+  const i = sel.$head.index(0), rank = visibleRank(read.visible, i);
+  const hidden = read.visible[rank] !== i;
+  const plain = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.startsWith('Arrow');
+  const forward = /Right$|Down$|^End$/.test(ev.key);
+  const next = read.visible[forward ? (hidden ? rank : rank + 1) : rank - 1];
+
+  // A visible paragraph can still have hidden words at either end.
+  const edge = (index: number, start: boolean) => {
+    const shown = read.runs[index], pos = startsOf(doc)[index] + 1;
+    if (!shown) return start ? pos : pos + doc.child(index).content.size;
+    return doc.resolve(pos).posAtIndex(start ? shown.indexOf(true) : shown.lastIndexOf(true) + 1);
+  };
+  if (!hidden) {
+    // Let native word and line motion keep the browser's platform shortcuts and x position.
+    if (!plain || (!sel.empty && !ev.shiftKey) || sel.$head.textOffset || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return false;
+    if (next === i + (forward ? 1 : -1) || sel.head !== edge(i, !forward)) return false;
+  }
+  if (next === undefined) return true;
+  const node = doc.child(next);
+  const boundary = startsOf(doc)[next] + (forward ? 0 : node.nodeSize);
+  const target = node.isTextblock ? doc.resolve(edge(next, forward))
+    : Selection.findFrom(doc.resolve(boundary), forward ? 1 : -1, true)?.$head; // first or last table cell
+  if (!target) return false;
+  // Preserve an existing selection across paragraphs. For a caret or Find hit
+  // entirely inside hidden text, start a new Shift selection at the readable edge.
+  const extend = ev.shiftKey && (!hidden || !sel.$head.sameParent(sel.$anchor));
+  view.dispatch(state.tr.setSelection(new TextSelection(extend ? sel.$anchor : target, target)).scrollIntoView());
+  return !hidden || (plain && (!ev.shiftKey || extend));
+}
+
+/** Only drawn paragraphs need word-level spans. A hidden stretch between
+ *  two shown runs gets one space so their words don't run together. */
+export function readDecorations(state: EditorState): DecorationSet {
+  const read = readKey.getState(state);
+  if (!read?.on) return DecorationSet.empty;
+  const starts = startsOf(state.doc), blocks: BlockHighlights[] = [];
+  for (const idx of drawnBlocks(state)) {
+    const shown = read.runs[idx];
+    if (!shown) continue;
+    const para = state.doc.child(idx), pos = starts[idx];
+    const inline: Decoration[] = [];
     const lastShown = shown.lastIndexOf(true);
     para.forEach((n, off, i) => {
-      const from = pos + 1 + off, to = from + n.nodeSize;
-      if (shown[i]) decos.push(Decoration.inline(from, to, { class: 'f-read-shown' }));
-      else decos.push(Decoration.inline(from, to, { class: i > 0 && shown[i - 1] && i < lastShown ? 'f-read-hidden f-read-gap' : 'f-read-hidden' }));
+      const gap = i > 0 && shown[i - 1] && i < lastShown;
+      const cls = shown[i] ? 'f-read-shown' : gap ? 'f-read-hidden f-read-gap' : 'f-read-hidden';
+      inline.push(Decoration.inline(off, off + n.nodeSize, { class: cls }));
     });
-  });
-  return DecorationSet.create(doc, decos);
+    blocks.push({ pos, node: para, inline });
+  }
+  const nodes = read.nodes.slice();
+  // Blink walks the hidden text on every scroll if either selection endpoint
+  // is display:none. Clip just those paragraphs, never links or embedded controls.
+  if (read.visible && state.selection instanceof TextSelection) {
+    const { $head, $anchor } = state.selection;
+    for (const p of $head.sameParent($anchor) ? [$head] : [$head, $anchor]) {
+      if (hiddenText(read, p) && p.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
+        nodes.push(Decoration.node(p.before(), p.after(), { class: 'f-read-caret', 'aria-hidden': 'true' }));
+      }
+    }
+  }
+  return topSet(nodes, blocks);
 }
 
 /** On-demand `:has()` rule for read mode only: keeping it out of static CSS avoids Blink's
  *  AffectedBySubjectHas invalidation on every styled run during normal editing and scrolling. */
-const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
+const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
 let readStyleCount = 0;
 let readStyleEl: HTMLStyleElement | null = null;
 function setReadCss(on: boolean) {
@@ -97,15 +183,15 @@ function setReadCss(on: boolean) {
   }
 }
 
-export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
+export const readPlugin = new Plugin<ReadState>({
   key: readKey,
   state: {
-    init: () => ({ on: false, decos: DecorationSet.empty }),
+    init: () => ({ on: false }),
     apply(tr, prev) {
       const meta = tr.getMeta(readKey) as boolean | undefined;
       const on = meta ?? prev.on;
-      if (!on) return prev.on ? { on: false, decos: DecorationSet.empty } : prev;
-      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return { on, decos: hideUnread(tr.doc) };
+      if (!on) return prev.on ? { on: false } : prev;
+      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return hideUnread(tr.doc);
       return prev;
     },
   },
@@ -123,7 +209,7 @@ export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
     };
   },
   props: {
-    decorations: (state) => readKey.getState(state)?.decos,
+    decorations: readDecorations,
     attributes: (state): Record<string, string> => (readKey.getState(state)?.on ? { class: 'f-read' } : {}),
     // the keyboard is locked: reading, moving, copying and finding still work; typing does nothing
     handleKeyDown(view, ev) {

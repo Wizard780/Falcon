@@ -1,5 +1,6 @@
 // Falcon performance bench: serves a built dist/ (gzip, like a real host) and measures it in headless Chromium.
 //   node scripts/perf.mjs <dist> <out.json> <file.docx...>   (RUNS=5 by default)
+// Set FALCON_FIND to time a query and Read mode too. See scripts/perf-fixtures.mjs.
 // Per file: open (first screen painted, fully settled), typing in the middle (latency and main-thread CPU per key),
 // save freeze, JS heap. Once per build: bundle bytes, cold load on a slow 3G link, idle CPU (editor and Home).
 import { chromium } from 'playwright';
@@ -81,11 +82,31 @@ async function openChooser(page) {
   let chooser = null;
   for (let i = 0; i < 4 && !chooser; i++) {
     if (await page.locator('.home.open').count()) await page.keyboard.press('Escape');
-    chooser = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.keyboard.press('Meta+o')]).then(([c]) => c, () => null);
+    chooser = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.keyboard.press('ControlOrMeta+o')]).then(([c]) => c, () => null);
   }
   if (!chooser) throw new Error('no file chooser');
   return chooser;
 }
+
+// Keep the jump back to the top out of both the CPU and trace measurements.
+async function resetScroll(page) {
+  await page.evaluate(() => { window.__falconView.dom.closest('.f-scroll').scrollTop = 0; });
+  await settle(page);
+}
+const FRAMES = 90;
+const scroll = (page) => page.evaluate(async (n) => {
+  const sc = window.__falconView.dom.closest('.f-scroll');
+  let step = 400;
+  for (let i = 0; i < n; i++) {
+    const y = sc.scrollTop;
+    sc.scrollTop += step;
+    // Shorter Read documents can hit the bottom partway through the trace.
+    if (sc.scrollTop === y) { step = -step; sc.scrollTop += step; }
+    if (sc.scrollTop === y) throw new Error('Need a scrollable document for this benchmark');
+    await new Promise(requestAnimationFrame);
+  }
+}, FRAMES);
+
 async function openRun(file) {
   const { ctx, page, cdp } = await freshPage();
   await editorReady(page);
@@ -93,11 +114,11 @@ async function openRun(file) {
   await page.evaluate(() => { window.__t0 = performance.now(); });
   // first screen: the editor shows the new doc's first paragraphs and a frame has painted
   const first = page.evaluate(async () => {
-    const pm = document.querySelector('.ProseMirror');
     const start = performance.now();
     for (;;) {
-      if (pm.childElementCount > 20 && window.__falconView.state.doc.childCount > 20) break;
-      if (performance.now() - start > 120000) return -1;
+      const view = window.__falconView;
+      if (view.dom.childElementCount > 20 && view.state.doc.childCount > 20) break;
+      if (performance.now() - start > 120000) throw new Error('Expected a document with more than 20 blocks');
       await new Promise((r) => setTimeout(r, 2));
     }
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -116,6 +137,7 @@ async function openRun(file) {
   });
   await settle(page);
   const lat = [];
+  const size = await page.evaluate(() => window.__falconView.state.doc.content.size);
   const m0 = await metrics(cdp);
   const KEYS = 30;
   for (let i = 0; i < KEYS; i++) {
@@ -125,25 +147,21 @@ async function openRun(file) {
   }
   await page.waitForTimeout(400); // the debounced outline refresh after the last key counts too
   const m1 = await metrics(cdp);
+  if (await page.evaluate(() => window.__falconView.state.doc.content.size) !== size + KEYS) throw new Error('Editor missed keystrokes');
   const cpuPerKey = ((m1.TaskDuration - m0.TaskDuration) * 1000) / KEYS;
+  const layoutPerKey = ((m1.LayoutDuration - m0.LayoutDuration) * 1000) / KEYS;
   const scriptPerKey = ((m1.ScriptDuration - m0.ScriptDuration) * 1000) / KEYS;
   const heapMB = await heapAfterGc(cdp);
   const domNodes = (await metrics(cdp)).Nodes;
   // scrolling: main-thread CPU per frame while the page scrolls 400px a frame for 90 frames
-  await settle(page);
+  await resetScroll(page);
   const s0 = await metrics(cdp);
-  const FRAMES = 90;
-  const scroll = () => page.evaluate(async (n) => {
-    const sc = document.querySelector('.f-scroll');
-    sc.scrollTop = 0;
-    for (let i = 0; i < n; i++) { sc.scrollTop += 400; await new Promise((r) => requestAnimationFrame(r)); }
-  }, FRAMES);
-  await scroll();
+  await scroll(page);
   const s1 = await metrics(cdp);
   const cpuPerScrollFrame = ((s1.TaskDuration - s0.TaskDuration) * 1000) / FRAMES;
   // the same scroll again under a trace (tracing itself costs CPU, so it's kept out of the number above)
-  await settle(page);
-  const tr = await traced(page, scroll);
+  await resetScroll(page);
+  const tr = await traced(page, () => scroll(page));
   const paintPerScrollFrame = tr.paint / FRAMES, gpuPerScrollFrame = tr.gpu / FRAMES;
   // save: how long the window is frozen (the longest main-thread block while saving)
   await settle(page);
@@ -158,13 +176,45 @@ async function openRun(file) {
         const done = performance.now();
         setTimeout(() => { on = false; resolve({ worst, total: done - window.__s0 }); }, 50);
       };
+      const mac = /Mac/.test(navigator.platform);
       window.__s0 = performance.now();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', metaKey: true, ctrlKey: !/Mac/.test(navigator.platform), bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));
     });
   });
+  const extra = process.env.FALCON_FIND ? await findAndRead(page, cdp, process.env.FALCON_FIND) : {};
   await ctx.close();
   lat.sort((a, b) => a - b);
-  return { firstMs, settledMs, blocks, keyMedian: lat[KEYS >> 1], keyP90: lat[Math.floor(KEYS * 0.9)], cpuPerKey, scriptPerKey, cpuPerScrollFrame, paintPerScrollFrame, gpuPerScrollFrame, heapMB, domNodes, saveFreeze: freeze.worst, saveTotal: freeze.total };
+  return { firstMs, settledMs, blocks, keyMedian: lat[KEYS >> 1], keyP90: lat[Math.floor(KEYS * 0.9)], cpuPerKey, scriptPerKey, layoutPerKey, cpuPerScrollFrame, paintPerScrollFrame, gpuPerScrollFrame, heapMB, domNodes, saveFreeze: freeze.worst, saveTotal: freeze.total, ...extra };
+}
+
+async function findAndRead(page, cdp, query) {
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.waitForSelector('.findbar input');
+  await settle(page);
+  const findMs = await page.evaluate(async q => {
+    const input = document.querySelector('.findbar input');
+    const start = performance.now();
+    input.value = q;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+    return performance.now() - start;
+  }, query);
+  const hits = Number((await page.locator('.findbar .count').textContent()).split('/')[1]);
+  if (!hits) throw new Error('Expected a matching FALCON_FIND query');
+  await page.keyboard.press('Escape');
+  await settle(page);
+  const readMs = await page.evaluate(async () => {
+    const start = performance.now();
+    document.querySelector('.tools [aria-label="Read mode"]').click();
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+    if (!window.__falconView.dom.classList.contains('f-read')) throw new Error('Read mode did not start');
+    return performance.now() - start;
+  });
+  await resetScroll(page);
+  const before = await metrics(cdp);
+  await scroll(page);
+  const readCpuPerFrame = ((await metrics(cdp)).TaskDuration - before.TaskDuration) * 1000 / FRAMES;
+  return { findMs, hits, readMs, readCpuPerFrame };
 }
 
 async function multi(list) {

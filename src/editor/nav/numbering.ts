@@ -3,7 +3,7 @@ import { Plugin, PluginKey, type Command, type EditorState, type Transaction } f
 import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
-import { topSet } from '../window';
+import { drawnBlocks, startsOf, topIndex, topSet } from '../window';
 
 /**
  * Card numbering, display only: the numbers are drawn next to the tags (and in the outline) and never
@@ -18,9 +18,8 @@ import { topSet } from '../window';
  */
 export type Role = 'number' | 'sub';
 export type NumMark = { role?: Role; flip?: boolean };
-/** `win`: the stretch of the doc (positions) whose cards get drawn numbers; null for all of it. */
-type Win = [number, number] | null;
-type NumState = { marks: Map<number, NumMark>; decos: DecorationSet; outline: string[]; win: Win };
+/** A page label per numbered block index. The empty string marks a continuing block. */
+type NumState = { marks: Map<number, NumMark>; page: Map<number, string>; outline: string[] };
 
 export const numberingKey = new PluginKey<NumState>('numbering');
 
@@ -31,21 +30,14 @@ export function letters(n: number): string {
   return s;
 }
 
-/**
- * One pass over the top-level paragraphs: a label per outline row, and the page decorations. When
- * the labels came out the same and `mapped` (the old decorations carried through the edit) is given,
- * that is used instead of building new ones, so typing doesn't redraw every numbered card.
- * Only the cards inside `win` (around what's on screen) are drawn: ProseMirror checks every
- * paragraph against every top-level decoration on each update, so thousands would slow typing.
- */
-export function compute(doc: PMNode, marks: Map<number, NumMark>, prev: string[] = [], win: Win = null, mapped?: DecorationSet): NumState {
-  if (!marks.size) return { marks, decos: DecorationSet.empty, outline: prev.length ? [] : prev, win };
-  const shown = (pos: number) => !win || (pos >= win[0] && pos <= win[1]);
-  const decos: Decoration[] = [];
+/** Count across the whole document so scrolling past a restart never changes a label. */
+export function compute(doc: PMNode, marks: Map<number, NumMark>, prev: string[] = []): NumState {
+  const page = new Map<number, string>();
+  if (!marks.size) return { marks, page, outline: prev.length ? [] : prev };
   const outline: string[] = [];
   const used = new Map<number, NumMark>();
   let num = 0, sub = 0;
-  doc.forEach((node, pos) => {
+  doc.forEach((node, pos, i) => {
     const lv = levelOf(node);
     if (!lv) return;
     const m = marks.get(pos);
@@ -53,13 +45,13 @@ export function compute(doc: PMNode, marks: Map<number, NumMark>, prev: string[]
     let label = '';
     if (lv <= 2) num = sub = 0;
     else if (lv === 3) {
-      if (m?.flip) { if (shown(pos)) decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-num-cont': '' })); }
+      if (m?.flip) page.set(i, '');
       else num = sub = 0;
     } else {
       if (m?.flip) num = sub = 0;
       if (m?.role === 'number') { num++; sub = 0; label = `${num}.`; }
       else if (m?.role === 'sub') { sub++; label = `${letters(sub)}.`; }
-      if (label && shown(pos)) decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-num': label, class: m!.role === 'sub' ? 'f-num-sub' : 'f-num' }));
+      if (label) page.set(i, label);
     }
     outline.push(label);
   });
@@ -67,32 +59,60 @@ export function compute(doc: PMNode, marks: Map<number, NumMark>, prev: string[]
   const same = outline.length === prev.length && outline.every((l, i) => l === prev[i]);
   // marks whose heading stopped being one are dropped
   const kept = used.size === marks.size ? marks : used;
-  return { marks: kept, decos: same && mapped ? mapped : topSet(decos), outline: same ? prev : outline, win };
+  return { marks: kept, page, outline: same ? prev : outline };
 }
 
+/** Use the same drawn paragraphs as Find and Read. No second scroll listener or
+ *  caret hit tests, and a number appears in the same frame as its heading. */
+function numberDecorations(state: EditorState) {
+  const numbers = numberingKey.getState(state);
+  if (!numbers?.page.size) return DecorationSet.empty;
+  const starts = startsOf(state.doc), decos: Decoration[] = [];
+  for (const i of drawnBlocks(state)) {
+    const label = numbers.page.get(i);
+    if (label === undefined) continue;
+    const pos = starts[i], end = pos + state.doc.child(i).nodeSize;
+    if (!label) decos.push(Decoration.node(pos, end, { 'data-num-cont': '' }));
+    else decos.push(Decoration.node(pos, end, { 'data-num': label, class: numbers.marks.get(pos)?.role === 'sub' ? 'f-num-sub' : 'f-num' }));
+  }
+  return topSet(decos);
+}
+
+// Typing changes a node but preserves its mark. Undoing a move can bring back
+// the earlier node. Only match it if that same mark is moving now.
+const moved = new WeakMap<PMNode, NumMark>();
+
 /** Carry each mark to where its heading went. A moved heading (cut out and put back in) is the same
- *  node object, so it's found again by identity; a restyled one by its level and text. `shifted`:
- *  every heading simply moved along (nothing was cut out or restyled). */
-function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode): { marks: Map<number, NumMark>; shifted: boolean } {
+ *  node object, so it's found again by identity; a restyled one by its level and text. */
+function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode) {
   const out = new Map<number, NumMark>();
-  const lost = new Map<PMNode, NumMark>();
+  const lost = new Map<NumMark, PMNode>();
   const doc = tr.doc;
   for (const [pos, m] of marks) {
     const r = tr.mapping.mapResult(pos, 1);
     if (!r.deleted) { out.set(r.pos, m); continue; } // the usual case, typing: no lookups
-    const old = oldDoc.nodeAt(pos);
-    if (!old) continue;
-    const node = r.pos < doc.content.size && doc.resolve(r.pos).depth === 0 ? doc.nodeAt(r.pos) : null;
-    if (node && levelOf(node) === levelOf(old) && node.textContent === old.textContent) out.set(r.pos, m);
-    else lost.set(old, m);
+    const oldIndex = topIndex(oldDoc, pos);
+    if (oldIndex < 0) continue;
+    const old = oldDoc.child(oldIndex), index = topIndex(doc, r.pos);
+    const node = index < 0 ? null : doc.child(index);
+    // A restyle replaces the wrapper but leaves the start of its content in
+    // place. A cut can leave another heading with exactly the same title here.
+    if (node && tr.mapping.map(pos + 1, -1) === r.pos + 1 && levelOf(node) === levelOf(old) && node.textContent === old.textContent) out.set(r.pos, m);
+    else { lost.set(m, old); moved.set(old, m); }
   }
-  const refound = new Set<PMNode>();
-  if (lost.size) doc.forEach((n, p) => { const m = lost.get(n); if (m && !out.has(p)) { out.set(p, m); refound.add(n); } });
+  if (lost.size) {
+    // Copies can share a node. Only a newly inserted occurrence is a move.
+    const back = tr.mapping.invert();
+    doc.forEach((n, p) => {
+      const m = moved.get(n);
+      if (m && lost.has(m) && !out.has(p) && back.mapResult(p, 1).deleted) { out.set(p, m); lost.delete(m); }
+    });
+  }
   // what's still missing was deleted: remember it by node, so undo brings the number back (a moved
   // heading isn't remembered, or undoing the move would bring back a number removed since)
-  for (const [n, m] of lost) if (!refound.has(n)) ghosts.set(n, m);
-  const revived = revive(tr, out);
-  return { marks: out, shifted: out.size === marks.size && !lost.size && !revived };
+  for (const [m, n] of lost) ghosts.set(n, m);
+  revive(tr, out);
+  return out;
 }
 
 /** Deleted headings, by node: putting the same node back (undo) restores its mark. */
@@ -108,7 +128,8 @@ function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
       const m = ghosts.get(n);
       if (!m) return;
       const p = after.map(step.from + o, 1);
-      if (tr.doc.nodeAt(p) === n && !out.has(p)) { out.set(p, m); ghosts.delete(n); found = true; } // spent: a number removed after this stays removed
+      const index = topIndex(tr.doc, p);
+      if (index >= 0 && tr.doc.child(index) === n && !out.has(p)) { out.set(p, m); ghosts.delete(n); found = true; } // spent: a number removed after this stays removed
     });
   });
   return found;
@@ -117,44 +138,19 @@ function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
 export const numberingPlugin = new Plugin<NumState>({
   key: numberingKey,
   state: {
-    init: () => ({ marks: new Map(), decos: DecorationSet.empty, outline: [], win: null }),
+    init: () => ({ marks: new Map(), page: new Map(), outline: [] }),
     apply(tr, prev, oldState) {
-      const meta = tr.getMeta(numberingKey) as Map<number, NumMark> | { win: Win } | undefined;
-      const win: Win = prev.win && tr.docChanged ? [tr.mapping.map(prev.win[0]), tr.mapping.map(prev.win[1])] : prev.win;
-      if (meta instanceof Map) return compute(tr.doc, meta, prev.outline, win);
-      if (meta) return prev.marks.size ? compute(tr.doc, prev.marks, prev.outline, meta.win) : { ...prev, win: meta.win };
+      const meta = tr.getMeta(numberingKey);
+      if (meta instanceof Map) return compute(tr.doc, meta, prev.outline);
       if (!tr.docChanged) return prev;
-      if (!prev.marks.size) { const back = new Map<number, NumMark>(); return revive(tr, back) ? compute(tr.doc, back, prev.outline, win) : { ...prev, win }; }
-      const { marks, shifted } = remap(prev.marks, tr, oldState.doc);
-      // the old decorations still fit when no paragraph was added or removed and every heading only shifted
-      const fits = shifted && tr.doc.childCount === oldState.doc.childCount;
-      return compute(tr.doc, marks, prev.outline, win, fits ? prev.decos.map(tr.mapping, tr.doc) : undefined);
+      if (!prev.marks.size) {
+        const back = new Map<number, NumMark>();
+        return revive(tr, back) ? compute(tr.doc, back, prev.outline) : prev;
+      }
+      return compute(tr.doc, remap(prev.marks, tr, oldState.doc), prev.outline);
     },
   },
-  props: { decorations: (state) => numberingKey.getState(state)?.decos },
-  // keep the drawn stretch around the screen as it scrolls
-  view(view) {
-    const sc = view.dom.closest('.f-scroll');
-    let raf = 0;
-    const check = () => {
-      raf = 0;
-      const st = numberingKey.getState(view.state);
-      if (!st?.marks.size || !sc || !view.dom.isConnected) return;
-      const r = sc.getBoundingClientRect(), left = view.dom.getBoundingClientRect().left + 4;
-      const a = view.posAtCoords({ left, top: r.top + 2 })?.pos ?? 0;
-      const b = view.posAtCoords({ left, top: r.bottom - 2 })?.pos ?? view.state.doc.content.size;
-      const span = Math.max(b - a, 25000); // positions: a few dozen cards either side
-      const w = st.win;
-      if (w && a - span / 2 >= w[0] && b + span / 2 <= w[1]) return;
-      view.dispatch(view.state.tr.setMeta(numberingKey, { win: [a - 2 * span, b + 2 * span] }).setMeta('addToHistory', false));
-    };
-    const soon = () => { if (!raf) raf = requestAnimationFrame(check); };
-    sc?.addEventListener('scroll', soon, { passive: true });
-    return {
-      update(v, prevState) { if (numberingKey.getState(v.state) !== numberingKey.getState(prevState)) soon(); },
-      destroy() { sc?.removeEventListener('scroll', soon); cancelAnimationFrame(raf); },
-    };
-  },
+  props: { decorations: numberDecorations },
 });
 
 /** The number shown on each outline row (by row index), '' for none. */
@@ -172,13 +168,14 @@ export function clearNavScope(f: () => number[]) { if (navScope === f) navScope 
  *  selection, else the card (or block) at the cursor. */
 function scope(state: EditorState, want: (level: number) => boolean): number[] {
   const doc = state.doc;
-  const ok = (p: number) => { const n = p < doc.content.size ? doc.nodeAt(p) : null; return !!n && doc.resolve(p).depth === 0 && want(levelOf(n)); };
+  const ok = (p: number) => { const i = topIndex(doc, p); return i >= 0 && want(levelOf(doc.child(i))); };
   const nav = navScope().filter(ok);
   if (nav.length) return nav;
   const sel = state.selection;
   if (!sel.empty) {
     const out: number[] = [];
-    doc.nodesBetween(sel.from, sel.to, (_n, p) => { if (ok(p)) out.push(p); return false; });
+    // This walk already visits exactly the selected top-level nodes.
+    doc.nodesBetween(sel.from, sel.to, (n, p) => { if (want(levelOf(n))) out.push(p); return false; });
     if (out.length) return out;
   }
   const h = headAtCursor(state);

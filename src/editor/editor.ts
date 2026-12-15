@@ -23,12 +23,12 @@ import { liveHooks } from './live-hooks';
 import { clipboardSerializer } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
-import { isReading, readPlugin } from './read';
+import { isReading, moveReadCaret, readPlugin } from './read';
 import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
 import { footnotePlugin } from './footnotes';
-import { NEAR, WINDOW_META, topSet, windowPlugin } from './window';
+import { NEAR, WINDOW_META, drawnBlocks, liveBlocks, startsOf, topSet, windowKey, windowPlugin } from './window';
 import { smartQuotesPlugin } from './quotes';
 import { cardLinksPlugin } from './card-links';
 import { quickCardsPlugin } from './quick-cards/ghost';
@@ -82,43 +82,28 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
  */
 type SelClassState = { decos: DecorationSet };
 
-function buildSelectionClasses(doc: PMNode, sel: EditorState['selection']): SelClassState {
+function buildSelectionClasses(state: EditorState): SelClassState {
+  const { doc, selection: sel } = state;
   const nKids = doc.childCount;
   if (!nKids) return { decos: DecorationSet.empty };
   const decos: Decoration[] = [];
-  const live = new Set<number>([0, doc.content.size - doc.lastChild!.nodeSize]);
-  for (const $p of [sel.$anchor, sel.$head]) {
-    if ($p.depth < 1) continue;
-    const i = $p.index(0), at = $p.before(1);
-    live.add(at);
-    if (i > 0) live.add(at - doc.child(i - 1).nodeSize);
-    if (i + 1 < nKids) live.add($p.after(1));
+  const starts = startsOf(doc);
+  for (const i of liveBlocks(doc, sel)) {
+    const pos = starts[i];
+    decos.push(Decoration.node(pos, pos + doc.child(i).nodeSize, { class: 'f-live' }, NEAR));
   }
-  for (const pos of live) {
-    const n = doc.nodeAt(pos);
-    if (n) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-live' }, NEAR));
-  }
-  // Compute current card (tag/analytic + its body) in O(card size) directly from $head.before(1)
+  // A single card can span thousands of hidden paragraphs. Only draw its bar
+  // where the editor actually draws text, just like Find and numbering.
   const $h = sel.$head;
   if ($h.depth >= 1) {
-    let head = $h.index(0), headPos = $h.before(1);
-    while (head >= 0 && levelOf(doc.child(head)) === 0) {
-      head--;
-      if (head >= 0) headPos -= doc.child(head).nodeSize;
-    }
-    if (head >= 0) {
-      const headNode = doc.child(head);
-      const st = headNode.attrs.style;
-      if (st === 'tag' || st === 'analytic') {
-        let pos = headPos;
-        decos.push(Decoration.node(pos, pos + headNode.nodeSize, { class: 'f-cur-card' }));
-        pos += headNode.nodeSize;
-        for (let i = head + 1; i < nKids; i++) {
-          const n = doc.child(i);
-          if (levelOf(n) > 0) break;
-          decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
-          pos += n.nodeSize;
-        }
+    let head = $h.index(0);
+    while (head >= 0 && !levelOf(doc.child(head))) head--;
+    if (head >= 0 && levelOf(doc.child(head)) === 4) {
+      let end = head + 1;
+      while (end < nKids && !levelOf(doc.child(end))) end++;
+      for (const i of drawnBlocks(state)) {
+        if (i < head || i >= end) continue;
+        decos.push(Decoration.node(starts[i], starts[i] + doc.child(i).nodeSize, { class: 'f-cur-card' }));
       }
     }
   }
@@ -129,11 +114,10 @@ const selectionClassesKey = new PluginKey<SelClassState>('selectionClasses');
 const selectionClasses = new Plugin<SelClassState>({
   key: selectionClassesKey,
   state: {
-    init: (_, state) => buildSelectionClasses(state.doc, state.selection),
+    init: (_, state) => buildSelectionClasses(state),
     apply(tr, prev, oldState, state) {
-      if (!tr.docChanged && !tr.selectionSet) return prev;
-      const doc = state.doc;
-      if (!tr.docChanged && doc.childCount === oldState.doc.childCount) {
+      if (!tr.docChanged && windowKey.getState(state) === windowKey.getState(oldState)) {
+        if (!tr.selectionSet) return prev;
         const $a = state.selection.$anchor, $h = state.selection.$head;
         const $oa = oldState.selection.$anchor, $oh = oldState.selection.$head;
         if (($a.depth >= 1 ? $a.index(0) : -1) === ($oa.depth >= 1 ? $oa.index(0) : -1)
@@ -141,10 +125,11 @@ const selectionClasses = new Plugin<SelClassState>({
           return prev;
         }
       }
-      return buildSelectionClasses(doc, state.selection);
+      return buildSelectionClasses(state);
     },
   },
   props: {
+    handleKeyDown: moveReadCaret,
     decorations: (state) => selectionClassesKey.getState(state)?.decos ?? DecorationSet.empty,
   },
 });
@@ -229,8 +214,8 @@ export function createState(doc: PMNode = emptyDoc()) {
       footnotePlugin,
       wordSelection(),
       gapCursor(),
-      selectionClasses,
       windowPlugin,
+      selectionClasses,
       findPlugin,
       prefsWatch,
     ],
