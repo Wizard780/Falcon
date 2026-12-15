@@ -6,6 +6,7 @@ import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type 
 import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
 import { cardAt } from '../commands';
+import { P, pref } from '../prefs';
 import { LOCKED } from './edit';
 import { bodySelection } from './scope';
 import { toast } from '../../ui/toast';
@@ -14,8 +15,38 @@ const M = schema.marks;
 
 export const refHeading: SettingSpec = {
   section: 'Card tools', kind: 'toggle', default: true, key: 'falcon.reference.heading',
-  label: 'Create Reference adds a heading', hint: 'A <<CITE FOR REFERENCE>> line above the excerpt',
+  label: 'Create Reference adds a heading', hint: 'Put a heading above the copied text',
 };
+const brackets = [['[', ']'], ['[[', ']]'], ['<', '>'], ['<<', '>>'], ['{', '}'], ['{{', '}}']];
+export const refFormat = {
+  section: 'Card tools', kind: 'choice', default: '<<', key: 'falcon.reference.format',
+  label: 'Create Reference heading format',
+  options: [...brackets.map(([left, right]) => [left, left + 'FOR REFERENCE' + right] as [string, string]), ['custom', 'Custom']],
+} satisfies SettingSpec;
+// Links saved before the heading format setting put the card's cite in the heading.
+const LEGACY_HEADING = '<<%CITE% FOR REFERENCE>>';
+
+/** The heading template Create Reference uses now: a preset as written, or the custom text exactly as typed. */
+export function referenceTemplate(): string {
+  const format = readSetting(refFormat);
+  if (format !== 'custom') return refFormat.options.find(([key]) => key === format)![1];
+  const custom = pref(P.referenceTemplate);
+  return custom.trim() ? custom : P.referenceTemplate.default;
+}
+
+/** The template with %AUTHOR%, %YEAR% and %CITE% (any case) filled from the card's cite; everything else stays as typed. */
+export function referenceHeading(cite: string, template: string): string {
+  const date = /(?:^|[\s,]+|(?=['’(]))\(?['’]?(\d{4}|\d{2})[A-Z]?\)?[.,;:]?$/i.exec(cite);
+  const fields: Record<string, string> = { author: date ? cite.slice(0, date.index) : cite, year: date?.[1] ?? '', cite };
+  let missing = false;
+  const heading = template.replace(/%(author|year|cite)%/gi, (_, key: string) => {
+    const value = fields[key.toLowerCase()];
+    if (!value) missing = true;
+    return value;
+  });
+  // An empty field leaves no stray space: "<<%CITE% FOR REFERENCE>>" with no cite is "<<FOR REFERENCE>>".
+  return missing ? heading.replace(/ +/g, ' ').replace(/([<[{]) | (?=[>\]}])/g, '$1').trim() : heading;
+}
 export const refShrink: SettingSpec = {
   section: 'Card tools', kind: 'choice', default: '3', key: 'falcon.reference.shrink',
   label: 'Create Reference makes the text smaller by',
@@ -40,30 +71,42 @@ function citeText(line: PMNode | null): string {
 }
 
 function settings() {
-  return { by: Number(readSetting(refShrink)), hl: String(readSetting(refHighlights)), heading: !!readSetting(refHeading) };
+  return { by: Number(readSetting(refShrink)), hl: String(readSetting(refHighlights)), heading: readSetting(refHeading) ? referenceTemplate() : '' };
+}
+
+/** A cursor or selection inside a tag takes the whole card: the tag, cite and body up to the next card. */
+function wholeCard(state: Pick<EditorState, 'doc' | 'selection'>) {
+  const { $from, $to } = state.selection;
+  const endsAtNextLine = $to.depth === 1 && $to.index(0) === $from.index(0) + 1 && $to.parentOffset === 0;
+  if ($from.depth !== 1 || $from.parent.attrs.style !== 'tag' || !($from.sameParent($to) || endsAtNextLine)) return null;
+  const card = cardAt(state.doc, $from.pos);
+  if (!card) return null;
+  let last = card.end - 1;
+  // Leave the spacer lines before the next card behind, keeping blank lines inside this one.
+  while (last > card.head && state.doc.child(last).content.size === 0) last--;
+  return { card, first: card.head, last };
 }
 
 /**
- * The "for reference" excerpt of the selected card text: a <<CITE FOR REFERENCE>> line, then the text
- * smaller and with its highlights turned into a quiet gray background, so it can be pasted as context
- * nobody mistakes for read evidence. Null when the selection isn't body text inside one card.
+ * The "for reference" excerpt: an optional heading line, then the text smaller and with its highlights turned into a
+ * quiet gray background, so it can be pasted as context nobody mistakes for read evidence. A body selection copies
+ * exactly the selected text; with `whole`, the cursor in a tag copies the whole card. Null otherwise.
  */
-export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, options = settings()): PMNode[] | null {
-  const b = bodySelection(state);
+export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, options = settings(), whole = true): PMNode[] | null {
+  const card = whole ? wholeCard(state) : null;
+  const b = card ?? bodySelection(state);
   if (!b) return null;
   const { doc, selection: sel } = state;
   const { by, hl, heading } = options;
   const out: PMNode[] = [];
   if (heading) {
-    const cite = citeText(b.card.cite === null ? null : doc.child(b.card.cite));
-    out.push(schema.nodes.paragraph.create(null, schema.text(`<<${cite ? `${cite} ` : ''}FOR REFERENCE>>`)));
+    const text = referenceHeading(citeText(b.card.cite === null ? null : doc.child(b.card.cite)), heading);
+    if (text) out.push(schema.nodes.paragraph.create(null, schema.text(text)));
   }
-  let start = sel.$from.start(1) + (b.first === sel.$from.index(0) ? 0 : sel.$from.parent.nodeSize);
-  for (let i = b.first; i <= b.last; i++) {
-    const p = doc.child(i);
+  const format = (p: PMNode): PMNode => {
     const runs: PMNode[] = [];
-    p.content.cut(Math.max(0, sel.from - start), Math.min(p.content.size, sel.to - start)).forEach((n) => {
-      if (!n.isText) { runs.push(n); return; }
+    p.forEach((n) => {
+      if (!n.isText) { runs.push(n.isLeaf ? n : format(n)); return; }
       let marks = n.marks;
       const h = M.highlight.isInSet(marks);
       if (h && hl !== 'keep') {
@@ -72,13 +115,18 @@ export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, op
         if (color && !M.shading.isInSet(marks)) marks = M.shading.create({ color }).addToSet(marks);
       }
       if (by) {
-        const natural = M.cite.isInSet(marks) ? 13 : 11;
+        const natural = p.attrs.style === 'tag' || M.cite.isInSet(marks) ? 13 : 11;
         const pt = Math.max(1, (M.size.isInSet(marks)?.attrs.pt ?? natural) - by);
         marks = pt === natural ? M.size.removeFromSet(marks) : M.size.create({ pt }).addToSet(marks);
       }
       runs.push(n.mark(marks));
     });
-    out.push(p.copy(Fragment.fromArray(runs)));
+    return p.copy(Fragment.fromArray(runs));
+  };
+  let start = sel.$from.start(1) + (b.first === sel.$from.index(0) ? 0 : sel.$from.parent.nodeSize);
+  for (let i = b.first; i <= b.last; i++) {
+    const p = doc.child(i);
+    out.push(format(card ? p : p.cut(Math.max(0, sel.from - start), Math.min(p.content.size, sel.to - start))));
     start += p.nodeSize;
   }
   return out;
@@ -89,18 +137,25 @@ export function referenceHTML(nodes: PMNode[]): string {
   return clipboardHTML(Fragment.fromArray(nodes));
 }
 
-/** Create Reference: copy the excerpt to the clipboard as rich text, with plain text alongside. */
+/**
+ * Create Reference: copy the excerpt to the clipboard as rich text, with plain text alongside.
+ * A body excerpt pasted in this document stays linked to its source; a whole card copied from its tag is a plain copy.
+ */
 export const createReference: Command = (state, dispatch) => {
   const options = settings();
   const nodes = referenceNodes(state, options);
   if (!nodes) return false;
   if (!dispatch) return true;
-  const token = crypto.randomUUID();
-  const { $from, $to } = state.selection;
-  const from = $from.pos + ($from.parentOffset === $from.parent.content.size ? 2 : 0);
-  const to = $to.pos - ($to.parentOffset === 0 ? 2 : 0);
-  dispatch(state.tr.setMeta(pending, { token, from, to, ...options }));
-  const html = referenceHTML(nodes).replace('<p', `<p data-falcon-reference="${token}"`), plain = nodes.map((n) => n.textContent).join('\n\n');
+  let html = referenceHTML(nodes);
+  if (!wholeCard(state)) {
+    const token = crypto.randomUUID();
+    const { $from, $to } = state.selection;
+    const from = $from.pos + ($from.parentOffset === $from.parent.content.size ? 2 : 0);
+    const to = $to.pos - ($to.parentOffset === 0 ? 2 : 0);
+    dispatch(state.tr.setMeta(pending, { token, from, to, ...options }));
+    html = html.replace('<p', `<p data-falcon-reference="${token}"`);
+  }
+  const plain = nodes.map((n) => n.textBetween(0, n.content.size, '\n')).join('\n\n');
   const blob = (s: string, type: string) => new Blob([s], { type });
   // a promise chain, so a missing clipboard API (an old webview) lands in the same catch
   void Promise.resolve()
@@ -118,7 +173,7 @@ const pending = new PluginKey<Pending | null>('reference');
 function excerpt(doc: PMNode, source: Source) {
   const { from, to } = source;
   if (from >= to || !doc.resolve(from).parent.inlineContent || !doc.resolve(to).parent.inlineContent) return null;
-  const nodes = referenceNodes({ doc, selection: TextSelection.create(doc, from, to) }, source);
+  const nodes = referenceNodes({ doc, selection: TextSelection.create(doc, from, to) }, source, false);
   return nodes && Fragment.fromArray(nodes);
 }
 
@@ -263,9 +318,10 @@ export function validReferences(doc: PMNode, links: unknown): Link[] {
   if (!Array.isArray(links)) return valid;
   for (const item of links) {
     if (!item || typeof item !== 'object') continue;
-    const { from, to, start, end, by, hl, heading } = item;
+    const { from, to, start, end, by, hl } = item;
+    const heading = item.heading === true ? LEGACY_HEADING : item.heading === false ? '' : item.heading;
     if (![from, to, start, end, by].every(Number.isSafeInteger) || by < 0 || by > 4 ||
-        typeof heading !== 'boolean' || !['shading', 'convert', 'keep', 'remove'].includes(hl) ||
+        typeof heading !== 'string' || heading.length > 200 || !['shading', 'convert', 'keep', 'remove'].includes(hl) ||
         from < 1 || from >= to || to >= doc.content.size || start < 0 || start >= end || end > doc.content.size ||
         doc.resolve(start).depth || doc.resolve(end).depth || (from < end && to > start) ||
         valid.some(l => (start < l.end && end > l.start) || (from < l.end && to > l.start) || (start < l.to && end > l.from))) continue;
