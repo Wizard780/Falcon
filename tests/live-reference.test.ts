@@ -91,10 +91,17 @@ it('keeps each copy on the heading it was made with when the format setting chan
 });
 
 it('keeps links saved before heading formats, whose heading always carried the cite', async () => {
-  const s = await pasteReference();
+  let s = await pasteReference();
   const legacy = s.doc.attrs.references.map((l: Record<string, unknown>) => ({ ...l, heading: true }));
-  expect(validReferences(s.doc, legacy)).toEqual(s.doc.attrs.references);
+  expect(validReferences(s.doc, legacy)).toEqual(legacy);
   expect(validReferences(s.doc, [{ ...legacy[0], heading: 'x'.repeat(201) }])).toEqual([]);
+  // As a live doc or an older peer hands them over: stored raw, never passed through validReferences.
+  localStorage.setItem('falcon.reference.format', '[');
+  s = s.apply(s.tr.setDocAttribute('references', legacy).setMeta('remoteReferences', legacy));
+  expect(s.doc.attrs.references[0].heading).toBe(true);
+  s = select(s, '24');
+  s = s.apply(s.tr.insertText('25'));
+  expect(s.doc.child(3).textContent).toBe('<<SMITH 25 FOR REFERENCE>>');
 });
 
 it('copies a whole card from its tag without linking the paste', async () => {

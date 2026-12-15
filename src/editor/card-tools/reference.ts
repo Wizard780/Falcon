@@ -31,8 +31,10 @@ export function referenceTemplate(): string {
   const format = readSetting(refFormat);
   if (format !== 'custom') return refFormat.options.find(([key]) => key === format)![1];
   const custom = pref(P.referenceTemplate);
-  return custom.trim() ? custom : P.referenceTemplate.default;
+  return custom.trim() ? custom.slice(0, 200) : P.referenceTemplate.default;
 }
+/** A link's stored heading: links saved before heading formats (or by Falcon 0.2.4) store true or false. */
+const templateOf = (heading: unknown) => heading === true ? LEGACY_HEADING : typeof heading === 'string' ? heading : '';
 
 /** The template with %AUTHOR%, %YEAR% and %CITE% (any case) filled from the card's cite; everything else stays as typed. */
 export function referenceHeading(cite: string, template: string): string {
@@ -70,7 +72,8 @@ function citeText(line: PMNode | null): string {
   return out.replace(/\s+/g, ' ').trim().toUpperCase();
 }
 
-function settings() {
+type Options = { by: number; hl: string; heading: string | boolean };
+function settings(): Options {
   return { by: Number(readSetting(refShrink)), hl: String(readSetting(refHighlights)), heading: readSetting(refHeading) ? referenceTemplate() : '' };
 }
 
@@ -92,12 +95,12 @@ function wholeCard(state: Pick<EditorState, 'doc' | 'selection'>) {
  * quiet gray background, so it can be pasted as context nobody mistakes for read evidence. A body selection copies
  * exactly the selected text; with `whole`, the cursor in a tag copies the whole card. Null otherwise.
  */
-export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, options = settings(), whole = true): PMNode[] | null {
+export function referenceNodes(state: Pick<EditorState, 'doc' | 'selection'>, options: Options = settings(), whole = true): PMNode[] | null {
   const card = whole ? wholeCard(state) : null;
   const b = card ?? bodySelection(state);
   if (!b) return null;
   const { doc, selection: sel } = state;
-  const { by, hl, heading } = options;
+  const { by, hl } = options, heading = templateOf(options.heading);
   const out: PMNode[] = [];
   if (heading) {
     const text = referenceHeading(citeText(b.card.cite === null ? null : doc.child(b.card.cite)), heading);
@@ -319,9 +322,9 @@ export function validReferences(doc: PMNode, links: unknown): Link[] {
   for (const item of links) {
     if (!item || typeof item !== 'object') continue;
     const { from, to, start, end, by, hl } = item;
-    const heading = item.heading === true ? LEGACY_HEADING : item.heading === false ? '' : item.heading;
+    const { heading } = item;
     if (![from, to, start, end, by].every(Number.isSafeInteger) || by < 0 || by > 4 ||
-        typeof heading !== 'string' || heading.length > 200 || !['shading', 'convert', 'keep', 'remove'].includes(hl) ||
+        !(typeof heading === 'boolean' || (typeof heading === 'string' && heading.length <= 200)) || !['shading', 'convert', 'keep', 'remove'].includes(hl) ||
         from < 1 || from >= to || to >= doc.content.size || start < 0 || start >= end || end > doc.content.size ||
         doc.resolve(start).depth || doc.resolve(end).depth || (from < end && to > start) ||
         valid.some(l => (start < l.end && end > l.start) || (from < l.end && to > l.start) || (start < l.to && end > l.from))) continue;
