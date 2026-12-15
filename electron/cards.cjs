@@ -222,9 +222,10 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   })().catch(() => {}));
 
   async function doScan() {
+    progress = { done: 0, total: 0 }; // The previous scan's total doesn't apply while listing folders.
     await open();
     const list = await listFiles();
-    progress = { done: 0, total: list.length };
+    progress.total = list.length;
     const known = ix ? CS.fileList(ix) : [];
     const at = new Map(known.map((f, i) => [f.path, i]));
     const first = !known.length;

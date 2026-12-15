@@ -20,12 +20,47 @@ beforeEach(async () => { await freshStorage(); });
 afterEach(async () => { await unmountAll(); });
 
 describe('Search cards', () => {
+  it('shows live progress, keeps matches usable while scanning and retires the deck when ready', async () => {
+    let progress = { ...status, scanning: true, total: 0, done: 0 };
+    const app = await mountApp({
+      ...bridge([]),
+      searchCards: async (q: string) => ({ hits: q.trim() ? [hit] : [], status: progress }),
+    });
+    await app.press('K', { ctrlKey: true, shiftKey: true, keyCode: 75 });
+    await settle(app);
+    const meter = () => box()!.querySelector('[role="progressbar"]');
+    expect(meter()?.getAttribute('aria-label')).toBe('Finding files');
+    expect(meter()?.hasAttribute('aria-valuenow')).toBe(false);
+
+    const input = box()!.querySelector('input')!;
+    progress = { ...progress, done: 12000, total: 24258 };
+    await app.fill(input, 'chen');
+    await settle(app);
+    expect(box()!.querySelector('.pk-card[data-on]')?.textContent).toContain(hit.tag);
+    expect(box()!.querySelector('.cs-summary')?.textContent).toContain('12,000 / 24,258');
+    expect(meter()?.getAttribute('aria-valuenow')).toBe('12000');
+    await app.fill(input, '');
+    await settle(app);
+    expect(box()!.querySelector('.cs-deck')?.textContent).toContain('Reading files');
+    expect(box()!.querySelector('.cs-detail')?.textContent).toContain('49%');
+
+    progress = { ...progress, done: progress.total };
+    await app.act(() => {}, 900);
+    expect(meter()?.getAttribute('aria-label')).toBe('Saving index');
+    expect(meter()?.hasAttribute('aria-valuenow')).toBe(false);
+    progress = { ...progress, scanning: false, files: 24258, cards: 1284603 };
+    await app.act(() => {}, 900);
+    expect(box()!.querySelector('canvas')).toBeNull();
+    expect(box()!.querySelector('.cs-summary')?.textContent).toBe('1,284,603 cards in 24,258 files');
+    expect(document.activeElement).toBe(input);
+  });
+
   it('opens with its shortcut, swaps with Cmd-K, and closes on a second press', async () => {
     const app = await mountApp(bridge([]));
     await app.press('K', { ctrlKey: true, shiftKey: true, keyCode: 75 });
     expect(box()).not.toBeNull();
     await settle(app);
-    expect(box()!.textContent).toContain('3 cards in 1 files');
+    expect(box()!.textContent).toContain('3 cards in 1 file');
     await app.press('k', { ctrlKey: true });
     expect(box()).toBeNull();
     expect(document.querySelector('.pk[aria-label="Search files"]')).not.toBeNull();
