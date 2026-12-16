@@ -10,7 +10,7 @@ const speechdrop = require('./speechdrop.cjs');
 let telemetryMod = null;
 const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
 const { createEditorBridge, bridgeDir } = require('./editor-bridge.cjs');
-const { createSecrets, askSecret, promptSecret } = require('./secrets.cjs');
+const { createSecrets, askSecret, promptSecret, macMachineId } = require('./secrets.cjs');
 
 const DEV = process.env.FALCON_DEV === '1';
 const HEADLESS = process.env.FALCON_HEADLESS === '1'; // tests: never show a window
@@ -755,10 +755,10 @@ ipcMain.on('falcon:bridge-answer', (_e, id, answer) => { const done = bridgeWait
 let editorBridge = null;
 const linkedApps = () => editorBridge?.apps() ?? [];
 let secretsApi = null;
-const secrets = () => (secretsApi ??= createSecrets({ safeStorage, dir: path.join(app.getPath('userData'), 'secrets') }));
+const secrets = () => (secretsApi ??= createSecrets({ safeStorage, dir: path.join(app.getPath('userData'), 'secrets'), localKey: process.platform === 'darwin' ? macMachineId : undefined }));
 // the page names a secret; it can ask for one to be entered or removed, never read one
 ipcMain.handle('falcon:secret-list', () => secrets().list());
-ipcMain.handle('falcon:secret-prompt', (e, id, look) => promptSecret({ BrowserWindow, parent: BrowserWindow.fromWebContents(e.sender), secrets: secrets(), id, look, show: !HEADLESS }));
+ipcMain.handle('falcon:secret-prompt', (e, id, look) => promptSecret({ BrowserWindow, parent: BrowserWindow.fromWebContents(e.sender), secrets: secrets(), id, look, show: !HEADLESS, clipboard }));
 ipcMain.handle('falcon:secret-remove', (_e, id) => { secrets().remove(id); return secrets().list(); });
 let aiApi = null;
 // required on first use: the model SDK takes about 30 ms to load, and the window waits on everything above
