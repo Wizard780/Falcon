@@ -45,14 +45,14 @@ async function scan(root) {
     pump();
   });
 
-  // Bounded parallel stat for modified times (avoids opening 20k concurrent stat requests)
+  // Bounded parallel stat for modified times and sizes (avoids opening 20k concurrent stat requests)
   const out = new Array(files.length);
   let idx = 0;
   const statWorker = async () => {
     while (idx < files.length) {
       const i = idx++;
       const p = files[i];
-      out[i] = { path: p, mtime: await fs.stat(p).then((s) => s.mtimeMs, () => 0) };
+      out[i] = await fs.stat(p).then((s) => ({ path: p, mtime: s.mtimeMs, size: s.size }), () => ({ path: p, mtime: 0 }));
     }
   };
   await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, files.length) }, statWorker));
@@ -128,7 +128,7 @@ function createIndex(storeFile) {
         if (Date.now() - c.at > STALE_MS) void rescan(f);
         return null;
       }));
-      return list.flatMap((root) => (cache.get(root)?.files ?? []).map((f) => ({ path: f.path, root, mtime: f.mtime })));
+      return list.flatMap((root) => (cache.get(root)?.files ?? []).map((f) => (f.size == null ? { path: f.path, root, mtime: f.mtime } : { path: f.path, root, mtime: f.mtime, size: f.size })));
     },
     /** May the page open `p` by path? Only a .docx inside an allowed folder. */
     async allows(p) {
