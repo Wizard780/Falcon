@@ -30,35 +30,72 @@ beforeEach(() => {
 
 describe('automatic gap bridging', () => {
   const body = () => make([['tag', 'Tag one'], ['normal', 'alpha beta gamma. delta']]);
+  it('bridges the space when underlining a word next to an underlined word, either side, space selected or not', () => {
+    let s = run(select(body(), 'alpha'), K.F9);
+    s = run(select(s, 'beta'), K.F9);
+    expect(line(s, 1)).toBe('normal: [alpha beta]{underline} gamma. delta');
+    const doc = () => run(select(make([['normal', 'relevance in future conflicts.']]), 'in'), K.F9);
+    for (const pick of ['future conflicts', ' future conflicts']) {
+      expect(map(run(select(doc(), pick), K.F9))).toBe('normal: relevance [in future conflicts]{underline}.');
+    }
+    let s2 = run(select(make([['normal', 'relevance in future']]), 'in'), K.F9);
+    s2 = run(select(s2, 'relevance '), K.F9);
+    expect(map(s2)).toBe('normal: [relevance in]{underline} future');
+  });
+  it('bridges the space when underlining a shrunk word next to an underlined or emphasized word', () => {
+    let s = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'of course you are white and you are powerful.']]);
+    s = run(select(s, 'you are'), K.F9);
+    s = run(select(s, 'white'), K.F10);
+    s = run(select(s, 'white'), K.F11);
+    s = run(select(s, 'powerful'), K.F10);
+    s = run(caret(s, 'of'), K['Mod-8']);
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and you are ]{size:8pt}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    const before = map(s);
+    s = run(select(s, 'and'), commandOf('underline'));
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and]{underline}[ you are ]{size:8pt}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    expect(map(run(s, undo))).toBe(before);
+    // underlining the rest of the shrunk phrase bridges both sides cleanly
+    const secondYouAre = s.apply(s.tr.setSelection(TextSelection.create(s.doc, at(s, 'you are powerful'), at(s, 'you are powerful', 7))));
+    s = run(secondYouAre, K.F9);
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and you are ]{underline}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    // verify underlining a shrunk word next to a plain underlined word merges into one run
+    let s2 = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'alpha beta gamma']]);
+    s2 = run(select(s2, 'alpha'), K.F9);
+    s2 = run(caret(s2, 'beta'), K['Mod-8']);
+    s2 = run(select(s2, 'beta'), K.F9);
+    expect(line(s2, 2)).toBe('normal: [alpha beta]{underline}[ gamma]{size:8pt}');
+  });
+  it('bridges the space when underlining an italic word next to an underlined word', () => {
+    let s = make([['normal', 'alpha beta gamma']]);
+    s = run(select(s, 'alpha'), K.F9);
+    s = run(select(s, ' beta'), K['Mod-i']);
+    s = run(select(s, 'beta'), K.F9);
+    expect(map(s)).toBe('normal: [alpha beta]{underline} gamma');
+  });
   it('bridges the space when highlighting a word next to a highlighted word', () => {
     let s = run(select(body(), 'alpha'), K.F11);
     s = run(select(s, 'beta'), K.F11);
     expect(line(s, 1)).toBe('normal: [alpha beta]{highlight:yellow} gamma. delta');
   });
-  // The reported bug: underlining "future conflicts" next to an underlined "in" underlined the space between.
-  it('never underlines the space when underlining a word next to an underlined word, either side, space selected or not', () => {
-    const doc = () => run(select(make([['normal', 'relevance in future conflicts.']]), 'in'), K.F9);
-    for (const pick of ['future conflicts', ' future conflicts']) {
-      expect(map(run(select(doc(), pick), K.F9))).toBe('normal: relevance [in]{underline} [future conflicts]{underline}.');
-    }
-    let s = run(select(make([['normal', 'relevance in future']]), 'in'), K.F9);
-    s = run(select(s, 'relevance '), K.F9);
-    expect(map(s)).toBe('normal: [relevance]{underline} [in]{underline} future');
-  });
-  it('un-underlining one of two underlined words leaves no underlined space behind', () => {
+  it('un-underlining one of two underlined words leaves no underlined space behind, even when extra marks clear', () => {
     let s = run(select(body(), 'alpha beta'), K.F9);
     s = run(select(s, 'beta'), K.F9);
     expect(line(s, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
-  });
-  it('a space already underlined between two underlined words stays underlined', () => {
-    let s = run(select(body(), 'alpha beta'), K.F9);
-    s = run(select(s, 'gamma'), K.F9);
-    expect(line(s, 1)).toBe('normal: [alpha beta]{underline} [gamma]{underline}. delta');
+    let s2 = run(select(body(), 'alpha beta'), K.F9);
+    s2 = s2.apply(s2.tr.addMark(at(s2, 'beta'), at(s2, 'beta', 4), M.unbold.create()));
+    s2 = run(select(s2, 'beta'), K.F9);
+    expect(line(s2, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
   });
   it('is one undo step with the command', () => {
-    let s = run(select(body(), 'alpha'), K.F11);
+    let s = run(select(body(), 'alpha'), K.F9);
     const before = map(s);
-    s = run(select(s, 'beta'), K.F11);
+    s = run(select(s, 'beta'), K.F9);
     expect(map(run(s, undo))).toBe(before);
   });
   it('bridges spaces only by default, so punctuation between two words stays plain; punctuation too when set', () => {
@@ -70,17 +107,19 @@ describe('automatic gap bridging', () => {
     s = run(select(s, 'delta'), K.F11);
     expect(line(s, 1)).toBe('normal: alpha beta [gamma. delta]{highlight:yellow}');
   });
-  it('underlining "introduce" then "something" leaves the comma and space between them plain', () => {
+  it('underlining "introduce" then "something" leaves the comma and space between them plain, while "we" bridges', () => {
     let s = make([['normal', 'we introduce, something new']]);
     s = run(select(s, 'introduce'), K.F9);
     s = run(select(s, 'something'), K.F9);
     expect(map(s)).toBe('normal: we [introduce]{underline}, [something]{underline} new');
+    s = run(select(s, 'we'), K.F9);
+    expect(map(s)).toBe('normal: [we introduce]{underline}, [something]{underline} new');
   });
   it('can be turned off', () => {
     localStorage.setItem('falcon.autoBridge', 'off');
-    let s = run(select(body(), 'alpha'), K.F11);
-    s = run(select(s, 'beta'), K.F11);
-    expect(line(s, 1)).toBe('normal: [alpha]{highlight:yellow} [beta]{highlight:yellow} gamma. delta');
+    let s = run(select(body(), 'alpha'), K.F9);
+    s = run(select(s, 'beta'), K.F9);
+    expect(line(s, 1)).toBe('normal: [alpha]{underline} [beta]{underline} gamma. delta');
   });
   it('a period highlighted on its own survives highlighting the next word', () => {
     localStorage.setItem('falcon.bridgeGaps', 'both'); // punctuation bridging, which is what this is about
@@ -97,10 +136,10 @@ describe('automatic gap bridging', () => {
     s = run(select(s, 'gamma'), K.F11);
     expect(line(s, 1)).toBe('normal: alpha beta gamma. [delta]{highlight:yellow}');
   });
-  it('leaves the space between two emphasized words plain', () => {
+  it('joins two emphasized words with underline', () => {
     let s = run(select(body(), 'alpha'), K.F10);
     s = run(select(s, 'beta'), K.F10);
-    expect(line(s, 1)).toBe('normal: [alpha]{emphasis} [beta]{emphasis} gamma. delta');
+    expect(line(s, 1)).toBe('normal: [alpha]{emphasis}[ ]{underline}[beta]{emphasis} gamma. delta');
   });
   it('never bridges in tags', () => {
     let s = run(select(body(), 'Tag'), K.F11);
@@ -117,10 +156,10 @@ describe('automatic gap bridging', () => {
     expect(map(toolbar)).toBe(map(view.state));
   });
   it('leaves undo alone', () => {
-    let s = run(select(body(), 'alpha'), K.F11);
-    s = run(select(s, 'beta'), K.F11);
+    let s = run(select(body(), 'alpha'), K.F9);
+    s = run(select(s, 'beta'), K.F9);
     s = run(s, undo);
-    expect(line(s, 1)).toBe('normal: [alpha]{highlight:yellow} beta gamma. delta');
+    expect(line(s, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
   });
 });
 
