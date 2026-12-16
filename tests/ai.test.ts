@@ -122,6 +122,123 @@ describe('secrets', () => {
   });
 });
 
+describe('macOS local secret vault', () => {
+  const machineA = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:501:ryan';
+  const machineB = () => 'darwin:99999999-AAAA-BBBB-CCCC-DDDDDDDDDDDD:501:ryan';
+  const otherUser = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:502:guest';
+  const unusedSafeStorage = () => ({
+    isEncryptionAvailable: vi.fn(() => true),
+    encryptString: vi.fn(safeStorage.encryptString),
+    decryptString: vi.fn(safeStorage.decryptString),
+  });
+
+  it('encrypts with AES-256-GCM across restarts without touching safeStorage or writing plaintext', () => {
+    const d = dir();
+    fs.mkdirSync(d, { recursive: true, mode: 0o755 });
+    const ss = unusedSafeStorage();
+    const s1 = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    expect(s1.set('anthropic', 'sk-ant-super-secret-value')).toBe(true);
+    const blob1 = fs.readFileSync(path.join(d, 'anthropic.bin'));
+    expect(blob1.subarray(0, 4).toString('utf8')).toBe('FLC1');
+    expect(blob1.toString('utf8')).not.toContain('sk-ant-super-secret-value');
+    expect(s1.list()).toEqual(['anthropic']);
+    // Fresh IV every save
+    expect(s1.set('anthropic', 'sk-ant-super-secret-value')).toBe(true);
+    const blob2 = fs.readFileSync(path.join(d, 'anthropic.bin'));
+    expect(blob2.equals(blob1)).toBe(false);
+    // Reopen Falcon (new secrets instance) -> decrypts locally with zero Keychain calls
+    const s2 = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    expect(s2.get('anthropic')).toBe('sk-ant-super-secret-value');
+    expect(ss.encryptString).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') {
+      expect(fs.lstatSync(d).mode & 0o777).toBe(0o700);
+      expect(fs.lstatSync(path.join(d, 'anthropic.bin')).mode & 0o777).toBe(0o600);
+      expect(fs.lstatSync(path.join(d, '.vault-key')).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('migrates a legacy safeStorage key once and never touches safeStorage again after restart', () => {
+    const d = dir();
+    // Save a legacy safeStorage key (like existing Falcon installs)
+    createSecrets({ safeStorage, dir: d }).set('anthropic', 'sk-legacy-key');
+    expect(fs.readFileSync(path.join(d, 'anthropic.bin'), 'utf8')).toBe('enc:sk-legacy-key');
+
+    const ss = unusedSafeStorage();
+    const s1 = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    expect(s1.list()).toEqual(['anthropic']);
+    expect(ss.decryptString).not.toHaveBeenCalled();
+    // First read unlocks legacy safeStorage once and migrates on disk to FLC1
+    expect(s1.get('anthropic')).toBe('sk-legacy-key');
+    expect(ss.decryptString).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(path.join(d, 'anthropic.bin')).subarray(0, 4).toString('utf8')).toBe('FLC1');
+
+    // Reopen Falcon -> zero safeStorage calls ever again
+    const s2 = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    expect(s2.get('anthropic')).toBe('sk-legacy-key');
+    expect(ss.decryptString).toHaveBeenCalledTimes(1);
+    expect(ss.encryptString).not.toHaveBeenCalled();
+  });
+
+  it('rejects tampered ciphertexts, swapped providers, and copies to another machine or user', () => {
+    const d = dir();
+    const ss = unusedSafeStorage();
+    const s = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    s.set('anthropic', 'sk-bound-secret');
+
+    // Different hardware UUID or different OS user cannot decrypt even with the full secrets folder
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: machineB }).get('anthropic')).toBe('');
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: otherUser }).get('anthropic')).toBe('');
+    // Missing machine ID refuses to fall through to safeStorage for FLC1 blobs
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: () => '' }).get('anthropic')).toBe('');
+
+    // Swapping anthropic.bin -> openrouter.bin fails GCM AAD verification
+    fs.copyFileSync(path.join(d, 'anthropic.bin'), path.join(d, 'openrouter.bin'));
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: machineA }).get('openrouter')).toBe('');
+
+    // Flipping a single bit in the ciphertext fails GCM authentication
+    const tampered = Buffer.from(fs.readFileSync(path.join(d, 'anthropic.bin')));
+    tampered[tampered.length - 1] ^= 0x01;
+    fs.writeFileSync(path.join(d, 'anthropic.bin'), tampered);
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: machineA }).get('anthropic')).toBe('');
+    expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('refuses symlinked secret files and cleans up .vault-key only when the last key is removed', () => {
+    const d = dir();
+    const ss = unusedSafeStorage();
+    const s = createSecrets({ safeStorage: ss, dir: d, localKey: machineA });
+    s.set('anthropic', 'a');
+    s.set('openrouter', 'b');
+    expect(fs.existsSync(path.join(d, '.vault-key'))).toBe(true);
+    s.remove('anthropic');
+    expect(fs.existsSync(path.join(d, '.vault-key'))).toBe(true);
+    expect(createSecrets({ safeStorage: ss, dir: d, localKey: machineA }).get('openrouter')).toBe('b');
+    s.remove('openrouter');
+    expect(fs.existsSync(path.join(d, '.vault-key'))).toBe(false);
+
+    if (process.platform !== 'win32') {
+      const outside = path.join(os.tmpdir(), `falcon-sym-${Date.now()}`);
+      fs.writeFileSync(outside, 'enc:stolen');
+      fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+      fs.symlinkSync(outside, path.join(d, 'anthropic.bin'));
+      expect(s.list()).toEqual([]);
+      expect(s.get('anthropic')).toBe('');
+      expect(s.set('anthropic', 'nope')).toBe(false);
+      fs.rmSync(outside, { force: true });
+    }
+  });
+
+  it('falls back to safeStorage when machine id is unavailable and still never stores in the clear', () => {
+    const d = dir();
+    expect(createSecrets({ safeStorage: { ...safeStorage, isEncryptionAvailable: () => false }, dir: d, localKey: () => '' }).set('anthropic', 'abc')).toBe(false);
+    expect(fs.existsSync(d)).toBe(false);
+    const s = createSecrets({ safeStorage, dir: d, localKey: () => '' });
+    expect(s.set('anthropic', 'abc')).toBe(true);
+    expect(fs.readFileSync(path.join(d, 'anthropic.bin'), 'utf8')).toBe('enc:abc');
+  });
+});
+
 describe('OpenRouter', () => {
   const answer = (body: unknown, status = 200) => vi.fn(async (_url: string, _init: { headers: Record<string, string>; body: string }) => new Response(JSON.stringify(body), { status }));
   const ok = (content: unknown, finish_reason = 'stop') => ({ choices: [{ finish_reason, message: { role: 'assistant', content } }] });
