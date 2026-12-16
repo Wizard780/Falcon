@@ -13,6 +13,7 @@ import { make } from './helpers';
 
 const req = createRequire(import.meta.url);
 const { parseDocx, createCardIndex } = req('../electron/cards.cjs');
+const { parseDocxFile } = req('../electron/cards-parse.cjs');
 const CS = req('../electron/card-search.cjs');
 const { rank } = req('./cards-reference.cjs');
 
@@ -61,6 +62,34 @@ describe('parseDocx', () => {
 
   it('turns a file that isn\'t a .docx down', () => {
     expect(() => parseDocx(Buffer.from('hello'))).toThrow();
+  });
+
+  it('streams large files (>512 KB XML, >256 KB zip with media) identically to parseDocx', async () => {
+    const { unzipSync, zipSync } = await import('fflate');
+    // Build a doc whose uncompressed document.xml exceeds 512 KB so parseDocxFile takes the 64 KB streaming path
+    const bodyText = 'Evidence paragraph text repeated to cross 64KB chunk boundaries. '.repeat(200);
+    const items: Parameters<typeof make>[0] = [['pocket', '1AC'], ['hat', 'Big Backfile']];
+    for (let k = 0; k < 60; k++) {
+      items.push(['tag', `Large card ${k} &amp; details`], ['normal', `Author ${k} 25`], ['normal', bodyText]);
+    }
+    const baseBuf = Buffer.from(await docToDocx(make(items).doc));
+    const entries = unzipSync(new Uint8Array(baseBuf));
+    expect(entries['word/document.xml'].length).toBeGreaterThan(512 * 1024);
+    // Add a >300 KB stored media entry so the zip exceeds 256 KB and triggers Central Directory range reads
+    const media = new Uint8Array(300 * 1024);
+    const bigZip = Buffer.from(zipSync({ ...entries, 'word/media/image1.bin': [media, { level: 0 }] }, { level: 1 }));
+    expect(bigZip.length).toBeGreaterThan(256 * 1024);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-stream-'));
+    const p = path.join(dir, 'Big.docx');
+    fs.writeFileSync(p, bigZip);
+    try {
+      const streamed = await parseDocxFile(p, bigZip.length);
+      expect(streamed).toEqual(parseDocx(bigZip));
+      expect(streamed).toHaveLength(60);
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 });
 
@@ -303,6 +332,30 @@ describe('createCardIndex', () => {
     expect(released).toBe(1); // so the app can ask for the garbage to be collected
     expect(fs.readFileSync(store).equals(saved)).toBe(true); // letting go never touches the file
     expect((await idx.search('chen nature')).hits).toEqual(first.hits);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it('indexes batches in parallel across workers in deterministic order and handles bad/missing files', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-workers-'));
+    const entries: { path: string; mtime: number; size?: number }[] = [];
+    for (let k = 0; k < 24; k++) {
+      const p = path.join(dir, `Doc${String(k).padStart(2, '0')}.docx`);
+      if (k === 7) {
+        fs.writeFileSync(p, 'corrupt not a docx');
+      } else {
+        fs.writeFileSync(p, Buffer.from(await docToDocx(make([['block', `Block ${k}`], ['tag', `Parallel tag${k}`], ['normal', `WorkerCite ${k}`]]).doc)));
+      }
+      const st = fs.statSync(p);
+      entries.push({ path: p, mtime: st.mtimeMs, size: st.size });
+    }
+    // Include a file that disappeared after folder listing (no pre-filled size so stat returns null)
+    entries.push({ path: path.join(dir, 'Gone.docx'), mtime: 0 });
+
+    const idx = createCardIndex(path.join(dir, 'index.bin'), async () => entries);
+    await idx.scan();
+    expect(idx.status()).toMatchObject({ files: 24, cards: 23, scanning: false, done: 25, total: 25 });
+    expect((await idx.search('tag19')).hits.map((h: { file: string }) => h.file)).toEqual(['Doc19']);
+    expect((await idx.search('tag0')).hits.map((h: { file: string }) => h.file)).toEqual(['Doc00']);
     fs.rmSync(dir, { recursive: true });
   });
 });

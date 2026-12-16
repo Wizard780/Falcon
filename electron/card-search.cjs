@@ -338,6 +338,12 @@ function builder(file, base = null) {
   const files = [], counts = [];
   let newTok = new Map(), newHead = new Map();
   const seen = new Set();
+  const utf8Scratch = new U8(2048);
+  const writeStr = (s) => {
+    if (!s) return;
+    if (s.length * 3 <= utf8Scratch.length) out.blob.bytes(utf8Scratch.subarray(0, enc.encodeInto(s, utf8Scratch).written));
+    else out.blob.bytes(enc.encode(s));
+  };
   let N = 0;
 
   function addText(lower, first, cite) {
@@ -383,8 +389,8 @@ function builder(file, base = null) {
         out.cite1.push(c1.id); out.citeBits.push(c1.byte | (cite ? 0x80 : 0));
         const [g, g2] = g0 === undefined ? hash(`${lt}\n${lc}`) : [g0, g20];
         out.gh.push(g); out.gh2.push(g2);
-        out.strOff.push(out.blob.n); out.blob.bytes(enc.encode(tag));
-        out.strOff.push(out.blob.n); out.blob.bytes(enc.encode(cite));
+        out.strOff.push(out.blob.n); writeStr(tag);
+        out.strOff.push(out.blob.n); writeStr(cite);
       }
       files.push(f); counts.push(cards.length); N += cards.length;
     },

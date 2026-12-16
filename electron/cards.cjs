@@ -5,9 +5,11 @@
 // process holds an open file and a few MB, and the operating system's file cache holds the rest.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
-const zlib = require('node:zlib');
+const { Worker } = require('node:worker_threads');
 const CS = require('./card-search.cjs');
+const { parseDocx, parseDocxFile, unzip } = require('./cards-parse.cjs');
 
 const VERSION = 1; // of an older Falcon's card-index.json
 const STALE_MS = 15000; // asked again after this long: look for changed files (in the background)
@@ -15,155 +17,86 @@ const IDLE_MS = 5 * 60_000; // unused this long: let the index go (it's all on d
 const QUIET_MS = 1000; // no search for this long (typing stopped): let go of what searching keeps between searches
 const COOL_MS = 30_000; // and this long (done searching): let go of the word list and columns kept for the next search too
 const SEP = '\u0001';
-// kept short: a big backfile has hundreds of thousands of cards
-const TAG_MAX = 250, CITE_MAX = 160;
 
-// ---------- reading a .docx ----------
+// Bounded 4-worker pool for large / first-time scans: keeps peak RSS lower than baseline while parallelizing inflate + scan.
+const WORKER_SCRIPT = path.join(__dirname, 'cards-parse.cjs');
+const WORKER_MAX = 4;
+const WORKER_MIN_FILES = 16;
+const WORKER_BATCH = 8;
+const WORKER_LIMITS = { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 4 };
+const STAT_CONCURRENCY = 32;
+const WAVE_SIZE = 2048;
 
-/** The named entries of a zip, inflated, as text (or as bytes, for the names in `raw`). Only what a .docx needs:
- *  stored or deflated, no zip64. */
-function unzip(buf, want, raw = []) {
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) throw new Error('not a zip');
-  const count = buf.readUInt16LE(eocd + 10);
-  let at = buf.readUInt32LE(eocd + 16);
-  const out = {};
-  for (let n = 0; n < count && buf.readUInt32LE(at) === 0x02014b50; n++) {
-    const method = buf.readUInt16LE(at + 10), size = buf.readUInt32LE(at + 20), full = buf.readUInt32LE(at + 24);
-    const nameLen = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32);
-    const local = buf.readUInt32LE(at + 42);
-    const name = buf.toString('utf8', at + 46, at + 46 + nameLen);
-    if (want.includes(name)) {
-      const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      // inflated in one piece of the size the zip says (its default 16 KB pieces, then a copy of them all, left a
-      // 40 MB document.xml costing several times that while it was read)
-      const bytes = method === 8 ? zlib.inflateRawSync(buf.subarray(start, start + size), { chunkSize: Math.max(64, Math.min(full + 1, 1 << 30)) }) : buf.subarray(start, start + size);
-      out[name] = raw.includes(name) ? bytes : bytes.toString('utf8');
-    }
-    at += 46 + nameLen + extra + comment;
+function createWorkerPool(count) {
+  let workers;
+  try {
+    workers = Array.from({ length: count }, () => new Worker(WORKER_SCRIPT, { resourceLimits: WORKER_LIMITS }));
+  } catch {
+    return null;
   }
-  return out;
-}
-
-const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) =>
-  e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENT[e] ?? m);
-const attr = (tag, name) => { const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag); return m ? decode(m[1]) : null; };
-const valOf = (xml, el) => { const m = new RegExp(`<w:${el}\\b[^>]*>`).exec(xml); return m ? attr(m[0], 'w:val') : null; };
-
-// Which outline level a paragraph style is: the same rules as src/docx/import.ts (paraStyleOf), so the
-// nth card here is the nth tag or analytic Falcon shows when it opens the file.
-const LEVEL_BY_ID = { heading1: 1, heading2: 2, heading3: 3, heading4: 4, analytic: 4 };
-function levelByName(n) {
-  if (/^analytic/.test(n)) return 4;
-  if (/^undertag/.test(n)) return 0;
-  const m = /^heading ?([1-4])$/.exec(n);
-  if (m) return Number(m[1]);
-  return { pocket: 1, hat: 2, block: 3, tag: 4 }[n] ?? null;
-}
-function readStyles(xml) {
-  const styles = new Map();
-  for (const m of (xml ?? '').matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
-    const id = attr(m[1], 'w:styleId');
-    if (!id) continue;
-    const ol = valOf(m[2], 'outlineLvl');
-    styles.set(id, {
-      name: (valOf(m[2], 'name') ?? id).toLowerCase(),
-      alias: (valOf(m[2], 'aliases') ?? '').split(',')[0].trim().toLowerCase(),
-      basedOn: valOf(m[2], 'basedOn'),
-      outline: ol == null ? null : Number(ol),
-    });
-  }
-  return styles;
-}
-function levelOf(styles, id, ol) {
-  const seen = new Set();
-  for (let s; id && !seen.has(id) && (s = styles.get(id)); id = s.basedOn) {
-    seen.add(id);
-    const hit = LEVEL_BY_ID[id.toLowerCase()] ?? levelByName(s.name) ?? levelByName(s.alias);
-    if (hit != null) return hit;
-    if (s.outline != null && s.outline <= 3) return s.outline + 1;
-  }
-  return ol != null && Number(ol) <= 3 ? Number(ol) + 1 : 0;
-}
-
-const clean = (s) => s.replace(/\s+/g, ' ').trim();
-
-// A big backfile's document.xml is tens of MB: as one string (two bytes a character once any isn't Latin-1) and a copy
-// without its tables, a few hundred MB while it's read. So it's read as bytes, and only each paragraph made a string.
-// Everything looked for is ASCII, which never shows up inside a UTF-8 character, so finding it in the bytes finds
-// what the same pattern finds in the text.
-const isWordByte = (b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b === 95;
-const LT = 0x3c, GT = 0x3e, SLASH = 0x2f;
-
-/** The body without its tables (what /<(\/?)w:tbl\b[^>]*>/g with a depth count leaves): Falcon's outline (and so its
- *  card count) only has the paragraphs outside them. */
-function outsideTables(x) {
-  const parts = [];
-  let depth = 0, from = 0, any = false;
-  for (let k = x.indexOf('w:tbl'); k >= 0;) {
-    const open = k >= 1 && x[k - 1] === LT, close = k >= 2 && x[k - 1] === SLASH && x[k - 2] === LT;
-    const gt = (open || close) && k + 5 < x.length && !isWordByte(x[k + 5]) ? x.indexOf(GT, k + 5) : -1;
-    if (gt < 0) { k = x.indexOf('w:tbl', k + 1); continue; }
-    any = true;
-    if (open) { if (depth++ === 0) parts.push(x.subarray(from, k - 1)); } else if (depth > 0 && --depth === 0) from = gt + 1;
-    k = x.indexOf('w:tbl', gt + 1);
-  }
-  if (!any) return x;
-  if (!depth) parts.push(x.subarray(from));
-  return Buffer.concat(parts);
-}
-
-/** Each paragraph's inside as text (what /<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)/g finds), in order: '' when empty. */
-function* paragraphs(x) {
-  for (let i = x.indexOf('<w:p'); i >= 0; i = x.indexOf('<w:p', i)) {
-    if (i + 4 >= x.length) return;
-    if (isWordByte(x[i + 4])) { i += 4; continue; } // <w:pPr, <w:proofErr, ...
-    const gt = x.indexOf(GT, i + 4);
-    if (gt < 0) return;
-    if (x[gt - 1] === SLASH) { yield ''; i = gt + 1; continue; }
-    const end = x.indexOf('</w:p>', gt + 1);
-    if (end < 0) { i += 1; continue; }
-    yield x.toString('utf8', gt + 1, end);
-    i = end + 6;
-  }
-}
-
-/** The cards in one .docx: [tag, cite, headings joined by SEP]. A tag or analytic starts a card; a tag's cite
- *  is the first paragraph with text under it (an analytic has none). */
-function parseDocx(buf) {
-  const z = unzip(buf, ['word/document.xml', 'word/styles.xml'], ['word/document.xml']);
-  if (!z['word/document.xml']) throw new Error('not a .docx');
-  const styles = readStyles(z['word/styles.xml']);
-  const cards = [];
-  const heads = ['', '', ''];
-  let open = null; // the tag still waiting for its cite
-  let under = ''; // the headings, joined once per change so the cards under them share the string
-  for (const body of paragraphs(outsideTables(z['word/document.xml']))) {
-    const ppr = /<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/.exec(body)?.[1] ?? '';
-    const level = levelOf(styles, valOf(ppr, 'pStyle'), valOf(ppr, 'outlineLvl'));
-    let text = '';
-    for (const r of body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(tab|br|noBreakHyphen)\b[^>]*\/>/g)) text += r[1] != null ? decode(r[1]) : r[2] === 'noBreakHyphen' ? '‑' : ' ';
-    text = clean(text);
-    if (level >= 1 && level <= 3) { heads[level - 1] = text; heads.fill('', level); under = heads.filter(Boolean).join(SEP); open = null; continue; }
-    if (level === 4) {
-      const analytic = /analytic/.test(styles.get(valOf(ppr, 'pStyle'))?.name ?? '');
-      const card = [text.slice(0, TAG_MAX), '', under];
-      cards.push(card);
-      open = analytic ? null : card;
-      continue;
-    }
-    if (open && text) { open[1] = text.slice(0, CITE_MAX); open = null; }
-  }
-  return cards;
+  let closing = false;
+  return {
+    run(items, onResult) {
+      return new Promise((resolve, reject) => {
+        let next = 0, pending = 0, failed = false;
+        let chain = Promise.resolve();
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          cleanup();
+          reject(err);
+        };
+        const listeners = new Map();
+        const cleanup = () => {
+          for (const [w, ls] of listeners) {
+            w.off('message', ls.msg);
+            w.off('error', ls.err);
+            w.off('exit', ls.exit);
+          }
+          listeners.clear();
+        };
+        const dispatch = (w) => {
+          if (failed || next >= items.length) return;
+          const batch = [];
+          for (let k = 0; k < WORKER_BATCH && next < items.length; k++) batch.push(items[next++]);
+          pending++;
+          w.postMessage(batch);
+        };
+        for (const w of workers) {
+          const msg = (res) => {
+            chain = chain.then(() => {
+              if (failed) return;
+              return onResult(res);
+            }).then(() => {
+              pending--;
+              if (failed) return;
+              if (next < items.length) dispatch(w);
+              else if (pending === 0) { cleanup(); resolve(); }
+            }, fail);
+          };
+          const err = (e) => fail(e);
+          const exit = (code) => { if (!closing && code !== 0) fail(new Error(`card parser worker exited (${code})`)); };
+          listeners.set(w, { msg, err, exit });
+          w.on('message', msg);
+          w.on('error', err);
+          w.on('exit', exit);
+        }
+        for (const w of workers) dispatch(w);
+        if (pending === 0) { cleanup(); resolve(); }
+      });
+    },
+    async close() {
+      closing = true;
+      await Promise.allSettled(workers.map((w) => w.terminate()));
+    },
+  };
 }
 
 // ---------- the index ----------
 
 const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
 
-/** `listFiles` gives every .docx in the allowed folders ([{ path, mtime }]); `storeFile` keeps the index (the
+/** `listFiles` gives every .docx in the allowed folders ([{ path, mtime, size? }]); `storeFile` keeps the index (the
  *  card-index.json beside it, and a FALCONCARDS4 file in its place, are an older Falcon's, read once and replaced).
  *  The index is searched where it lies on disk (see card-search.cjs), so only an open file is kept here. `onQuiet`
  *  runs a moment after the last search, once what searching kept is let go, and `onRelease` once the index is: a quiet
@@ -231,51 +164,151 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     const first = !known.length;
     // a stale index (many words no card has any more) starts over: every card read out of it again
     const from = ix, base = ix && !ix.stale ? ix : null;
-    let b = null, kept = [], since = 0;
+    let b = null, kept = [], since = 0, pool = null;
     const put = (e) => {
       if (e.keep == null) b.add(e.f, e.cards);
       else if (base) b.keep(e.f, e.keep);
       else b.add(e.f, CS.cardsOf(from, e.keep, true));
     };
     // files already looked at, into a builder started late: searches still get in every so often
-    const replay = async (list) => { for (let k = 0; k < list.length; k++) { put(list[k]); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); } };
+    const replay = async (items) => { for (let k = 0; k < items.length; k++) { put(items[k]); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); } };
+    const maybeCommit = async () => {
+      // the first time through, search what's read so far instead of nothing: first 100 files (or `firstCommit`
+      // cards), then 3x growth between partial commits to keep write amplification low
+      if (first && b && since && since >= (ix ? ix.N * 2 : 0) && (since >= firstCommit || progress.done % 100 === 0)) {
+        await commit(b);
+        b = CS.builder(storeFile, ix);
+        // everything read so far, now out of the index just written
+        const done = CS.fileList(ix);
+        for (let k = 0; k < done.length; k++) { b.keep(done[k], k); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); }
+        since = 0;
+      }
+    };
+    const statWindow = async (start, end) => {
+      const len = end - start;
+      const stats = new Array(len);
+      let cursor = 0;
+      const workers = Math.min(STAT_CONCURRENCY, len);
+      const run = async () => {
+        while (cursor < len) {
+          const j = cursor++;
+          const item = list[start + j];
+          if (first && item.size != null) { stats[j] = { mtimeMs: item.mtime, size: item.size }; continue; }
+          try { stats[j] = await fsp.stat(item.path); } catch { stats[j] = null; }
+        }
+      };
+      await Promise.all(Array.from({ length: workers }, run));
+      return stats;
+    };
+
     try {
-      for (const { path: p } of list) {
-        let st = null;
-        try { st = await fsp.stat(p); } catch { /* gone since the folder was listed */ }
-        // (anything else failing, the build itself say, ends the scan: the old index stays as it was)
-        if (st) {
+      for (let start = 0; start < list.length;) {
+        // On a first scan before the initial commit, cap the first window at 100 files so results arrive right away.
+        const winEnd = Math.min(list.length, start + (first && !ix ? 100 : WAVE_SIZE));
+        const stats = await statWindow(start, winEnd);
+        const actions = new Array(winEnd - start);
+        const toParse = [];
+
+        for (let j = 0; j < stats.length; j++) {
+          const st = stats[j];
+          const p = list[start + j].path;
+          if (!st) { actions[j] = { kind: 'gone' }; continue; }
           const i = at.get(p), old = known[i];
           if (old && old.mtime === st.mtimeMs && old.size === st.size) {
-            const e = { f: old, keep: i };
-            if (b) put(e); else kept.push(e);
+            actions[j] = { kind: 'keep', f: old, keep: i };
           } else {
+            actions[j] = { kind: 'parse', f: { path: p, mtime: st.mtimeMs, size: st.size, bad: false } };
+            toParse.push([j, p, st.size]);
+          }
+        }
+
+        // Small batches parse directly without paying worker-thread startup overhead.
+        if (toParse.length < WORKER_MIN_FILES) {
+          for (let j = 0; j < actions.length; j++) {
+            const a = actions[j];
+            if (a.kind === 'keep') {
+              const e = { f: a.f, keep: a.keep };
+              if (b) put(e); else kept.push(e);
+            } else if (a.kind === 'parse') {
+              let cards = [], bad = false;
+              try { cards = await parseDocxFile(a.f.path, a.f.size); } catch { bad = true; }
+              if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
+              put({ f: { ...a.f, bad }, cards });
+              since += cards.length;
+              await new Promise((r) => setImmediate(r));
+            }
+            progress.done++;
+            await maybeCommit();
+          }
+          start = winEnd;
+          continue;
+        }
+
+        // Parallel streaming parse across up to 4 memory-capped workers, flushed in exact list order.
+        if (!pool) {
+          const cpus = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
+          const n = Math.min(WORKER_MAX, Math.max(1, cpus - 1));
+          if (n > 1) pool = createWorkerPool(n);
+        }
+
+        const ready = new Map();
+        let nextFlush = 0;
+        const flushReady = async () => {
+          while (nextFlush < actions.length) {
+            const a = actions[nextFlush];
+            if (a.kind === 'gone') {
+              nextFlush++;
+              progress.done++;
+              await maybeCommit();
+            } else if (a.kind === 'keep') {
+              const e = { f: a.f, keep: a.keep };
+              if (b) put(e); else kept.push(e);
+              nextFlush++;
+              progress.done++;
+              await maybeCommit();
+            } else {
+              const parsed = ready.get(nextFlush);
+              if (!parsed) break;
+              ready.delete(nextFlush);
+              const [cards, bad] = parsed;
+              if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
+              put({ f: { ...a.f, bad }, cards });
+              since += cards.length;
+              nextFlush++;
+              progress.done++;
+              await maybeCommit();
+            }
+          }
+        };
+
+        if (pool) {
+          await pool.run(toParse, async (batchRes) => {
+            for (let k = 0; k < batchRes.length; k++) {
+              const [j, cards, bad] = batchRes[k];
+              ready.set(j, [cards, bad]);
+            }
+            await flushReady();
+            await new Promise((r) => setImmediate(r));
+          });
+        } else {
+          for (let k = 0; k < toParse.length; k++) {
+            const [j, p, size] = toParse[k];
             let cards = [], bad = false;
-            // a sync read is much faster than an async one for big files; yield after each so other requests get through
-            try { cards = parseDocx(fs.readFileSync(p)); } catch { bad = true; }
-            if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
-            put({ f: { path: p, mtime: st.mtimeMs, size: st.size, bad }, cards });
-            since += cards.length;
+            try { cards = await parseDocxFile(p, size); } catch { bad = true; }
+            ready.set(j, [cards, bad]);
+            await flushReady();
             await new Promise((r) => setImmediate(r));
           }
         }
-        progress.done++;
-        // the first time through, search what's read so far instead of nothing: every 100 files (or `firstCommit`
-        // cards), but each time at least twice as many cards, so it's never much more work than building it once
-        if (first && b && since && since >= (ix ? ix.N : 0) && (since >= firstCommit || progress.done % 100 === 0)) {
-          await commit(b);
-          b = CS.builder(storeFile, ix);
-          // everything read so far, now out of the index just written
-          const done = CS.fileList(ix);
-          for (let k = 0; k < done.length; k++) { b.keep(done[k], k); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); }
-          since = 0;
-        }
+        await flushReady();
+        start = winEnd;
       }
       // files that are gone are a change too
       if (!b && kept.length !== known.length) { b = CS.builder(storeFile, base); await replay(kept); }
       if (b) { await commit(b); b = null; }
     } finally {
       b?.abort();
+      await pool?.close();
     }
     scannedAt = Date.now();
   }
