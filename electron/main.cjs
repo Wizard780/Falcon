@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createIndex } = require('./indexer.cjs');
 const updater = require('./updater.cjs');
+const { registerHistoryIpc } = require('./history.cjs');
 const speechdrop = require('./speechdrop.cjs');
 let telemetryMod = null;
 const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
@@ -802,6 +803,9 @@ ipcMain.on('falcon:track', (_e, event, props) => {
   const t = getTelemetry();
   if (t.enabled({ dev: DEV, headless: HEADLESS })) t.track(event, props);
 });
+
+// Per-file version history + keystroke journaling on disk (electron/history.cjs)
+registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });
 
 if (primary) app.whenReady().then(() => {
   if (BENCH) app.dock?.hide();
