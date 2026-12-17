@@ -234,7 +234,7 @@ function createHistoryStore(rootDir) {
       if (typeof payload.path === 'string' && payload.path) meta.path = payload.path;
       const prevSteps = meta.journal && meta.journal.baseId === (payload.baseId ?? null) ? meta.journal.steps : 0;
       meta.journal = {
-        baseId: payload.baseId ?? meta.journal?.baseId ?? meta.versions[0]?.id ?? null,
+        baseId: payload.baseId ?? meta.journal?.baseId ?? null,
         updatedAt: ts,
         steps: prevSteps + payload.steps.length,
         dirty: true,
@@ -407,6 +407,8 @@ function createHistoryStore(rootDir) {
           const item = JSON.parse(line);
           if (item && Array.isArray(item.steps) && item.steps.length) {
             if (!baseId && item.baseId) baseId = item.baseId;
+            // steps only replay onto the doc they were made on
+            if (item.baseId && item.baseId !== baseId) continue;
             batches.push({ ts: item.ts || 0, steps: item.steps });
           }
         } catch { /* skip partial tail line from hard crash */ }

@@ -231,11 +231,12 @@ function createIndexedDbBackend(): HistoryBridge | null {
             docKey, name: payload.name || 'Untitled', path: payload.path, updatedAt: 0, versions: [], journal: null,
           };
           const existingJ = (await idbReq(jStore.get(docKey))) as { docKey: string; batches: { ts: number; steps: unknown[] }[] } | undefined;
-          const batches = existingJ?.batches ?? [];
+          // steps made on another base can't replay onto this one
+          const batches = meta.journal && meta.journal.baseId === payload.baseId ? existingJ?.batches ?? [] : [];
           batches.push({ ts: payload.ts, steps: payload.steps });
           const prevSteps = meta.journal && meta.journal.baseId === payload.baseId ? meta.journal.steps : 0;
           meta.journal = {
-            baseId: payload.baseId ?? meta.journal?.baseId ?? meta.versions[0]?.id ?? null,
+            baseId: payload.baseId ?? null,
             updatedAt: payload.ts,
             steps: prevSteps + payload.steps.length,
             dirty: true,
@@ -501,8 +502,11 @@ export class HistoryManager {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      let on = pref(P.versionHistory);
       this.unsubPref = onPrefs(() => {
-        if (!pref(P.versionHistory)) this.pauseAll();
+        const now = pref(P.versionHistory);
+        if (on && !now) this.disableAll();
+        on = now;
       });
     }
   }
@@ -522,6 +526,17 @@ export class HistoryManager {
       entry.journalTimer = 0;
       entry.snapshotTimer = 0;
       entry.pendingSteps.length = 0;
+    }
+  }
+
+  /** Version history turned off: edits made while it's off are never journaled, so the old base and journal can't be
+   *  replayed onto later. Turning it back on starts from a fresh snapshot (no base = nothing flushes until one exists). */
+  private disableAll() {
+    this.pauseAll();
+    const backend = getHistoryBackend();
+    for (const entry of this.docs.values()) {
+      entry.baseVersionId = null;
+      backend?.clearJournal(entry.docKey);
     }
   }
 
@@ -561,7 +576,7 @@ export class HistoryManager {
    * Called when a file is opened: checks for an uncompacted crash journal first, preserves it as
    * a recoverable `'crash'` version if it differs from the disk file, and records the `'open'` baseline.
    */
-  async onOpen(docId: number, doc: PMNode, info: DocInfo): Promise<CrashRecoveryHit | null> {
+  async onOpen(docId: number, doc: PMNode, info: DocInfo, getDoc?: () => PMNode | null): Promise<CrashRecoveryHit | null> {
     const docKey = this.ensure(docId, info);
     if (!pref(P.versionHistory)) return null;
     const backend = getHistoryBackend();
@@ -599,18 +614,10 @@ export class HistoryManager {
       }
     } catch { /* ignore recovery read errors */ }
 
-    // 2. Snapshot baseline of the opened file (deduplicated automatically on disk if unchanged)
+    // 2. Snapshot baseline of the opened file (deduplicated automatically on disk if unchanged): the doc as it is now,
+    // so edits typed while the journal was read are in the base rather than lost
     try {
-      const res = await this.snapshotNow(docId, doc, info, 'open');
-      if (res) {
-        const entry = this.docs.get(docId);
-        if (entry) {
-          entry.baseVersionId = res.version.id;
-          entry.lastSnapshotAt = Date.now();
-          entry.stepsSinceSnapshot = 0;
-          entry.dirtySinceSnapshot = false;
-        }
-      }
+      await this.snapshotNow(docId, getDoc ?? doc, info, 'open');
     } catch { /* ignore */ }
 
     return recoveryHit;
@@ -662,11 +669,12 @@ export class HistoryManager {
   flushJournal(docId: number) {
     const entry = this.docs.get(docId);
     if (!entry || !entry.pendingSteps.length || !pref(P.versionHistory)) return;
+    // Steps only replay onto the exact doc they were made on: with no base yet, or while a snapshot is becoming the
+    // new base, they wait here (the snapshot's doc includes them, or they flush against it once it lands)
+    if (!entry.baseVersionId || entry.snapshotting) return;
     const backend = getHistoryBackend();
     if (!backend) return;
     const steps = entry.pendingSteps.splice(0);
-    // If no baseVersionId exists yet (e.g. brand new Untitled tab edited for the first time),
-    // the auto-snapshot will establish the baseline; still record steps if baseVersionId is known.
     backend.appendJournal(entry.docKey, {
       baseId: entry.baseVersionId,
       steps,
@@ -711,7 +719,7 @@ export class HistoryManager {
   /** Take an explicit snapshot immediately (used on Save, Name version, Before restore, and idle auto-checkpoints). */
   async snapshotNow(
     docId: number,
-    doc: PMNode,
+    docOrGet: PMNode | (() => PMNode | null),
     info: DocInfo,
     kind: HistoryVersionKind,
     customName?: string,
@@ -725,10 +733,14 @@ export class HistoryManager {
     const entry = this.docs.get(docId)!;
     if (entry.snapshotting && kind === 'auto') return null;
 
+    // the doc is read in the same synchronous block that drops the queued steps: they're all in it, and anything
+    // typed while the snapshot is written queues against it (flushJournal waits while `snapshotting`)
+    const doc = typeof docOrGet === 'function' ? docOrGet() : docOrGet;
+    if (!doc) return null;
     entry.snapshotting = true;
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
-    entry.pendingSteps.length = 0;
+    const dropped = entry.pendingSteps.splice(0);
 
     try {
       const packed = packDocForHistory(doc, this.sentMedia);
@@ -749,10 +761,13 @@ export class HistoryManager {
       });
       entry.baseVersionId = res.version.id;
       entry.lastSnapshotAt = Date.now();
-      entry.stepsSinceSnapshot = 0;
-      entry.dirtySinceSnapshot = false;
+      entry.stepsSinceSnapshot = entry.pendingSteps.length;
+      entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
+      entry.snapshotting = false;
+      this.flushJournal(docId); // edits typed while it was written
       return res;
     } catch {
+      entry.pendingSteps.unshift(...dropped); // the old base and journal still stand: keep the steps in line with them
       return null;
     } finally {
       entry.snapshotting = false;
@@ -764,7 +779,7 @@ export class HistoryManager {
    * - If the file was previously untitled or saved to a new path, migrates its timeline to the new path's key.
    * - Schedules a `'save'` snapshot in idle time so Cmd+S itself stays instantaneous.
    */
-  onSave(docId: number, doc: PMNode, newInfo: DocInfo) {
+  onSave(docId: number, doc: PMNode | (() => PMNode | null), newInfo: DocInfo) {
     if (!pref(P.versionHistory)) return;
     const backend = getHistoryBackend();
     if (!backend) return;

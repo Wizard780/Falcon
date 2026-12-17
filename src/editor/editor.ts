@@ -253,11 +253,12 @@ export function createView(mount: HTMLElement, onChange: (view: EditorView) => v
     dispatchTransaction(tr) {
       // a live doc's remote change arrives as a replace of the whole doc: the hook narrows it to what changed
       const applied = liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr;
-      const next = view.state.apply(applied);
+      // applyTransaction also hands back what plugins appended (Cut's empty-line cleanup, table fixes...), which the version history journals too
+      const { state: next, transactions } = view.state.applyTransaction(applied);
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
       if (!tr.getMeta(WINDOW_META)) {
-        onTransaction?.(applied, view);
+        if (onTransaction) for (const t of transactions) onTransaction(t, view);
         onChange(view);
       }
     },

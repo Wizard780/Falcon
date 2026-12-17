@@ -1281,7 +1281,7 @@ export function App() {
       } else flash(fits ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
       // version history: the opened file's baseline, and edits a crash left in its journal come back as a version
       const openedId = activeRef.current;
-      void historyManager.onOpen(openedId, r.doc, r.meta).then((hit) => {
+      void historyManager.onOpen(openedId, r.doc, r.meta, () => liveState(openedId)?.doc ?? null).then((hit) => {
         if (hit && mounted.current) flash(`Recovered ${hit.appliedSteps} unsaved ${hit.appliedSteps === 1 ? 'edit' : 'edits'} from a crashed session`,
           { label: 'View history', run: () => { if (activeRef.current !== openedId) switchTo(openedId); openVersionHistory({ versionId: hit.version.id }); } });
       });
@@ -1438,7 +1438,7 @@ export function App() {
       savedDocs.current.set(id, saved);
       patch(id, { meta: m, dirty: !!now && isDirty(id, now) });
       setRecents((list) => noteRecent(list, saved, m));
-      historyManager.onSave(id, saved, m);
+      historyManager.onSave(id, () => liveState(id)?.doc ?? saved, m); // the doc when the snapshot is taken: edits typed since stay in line with the journal
       flash(`Saved ${m.name}`);
     } catch (e) { flash(`Couldn't save: ${(e as Error).message}`); }
     finally { if (inPlace) diskBusy.current--; }

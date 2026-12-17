@@ -115,8 +115,10 @@ const starts = (text: string) => {
 /** One swapped pair of neighbouring letters at a word start ("hisotry" in "history", "verison" in "version"). */
 function transposed(w: string, text: string): boolean {
   if (w.length < 4) return false;
-  for (const s of starts(text)) {
-    if (text.length - s < w.length) break;
+  // every letter has to be there somewhere: most rows stop here, with no allocation
+  for (let k = 0; k < w.length; k++) if (text.indexOf(w[k]) < 0) return false;
+  for (let s = 0; s + w.length <= text.length; s++) {
+    if (isCcBoundary(text.charCodeAt(s)) || (s > 0 && !isCcBoundary(text.charCodeAt(s - 1)))) continue; // word starts only
     let swapped = false, ok = true;
     for (let k = 0; k < w.length; k++) {
       if (text[s + k] === w[k]) continue;
