@@ -68,6 +68,7 @@ export const P = {
   caret: def<'auto' | 'blue' | 'red' | 'ink'>('caret', 'auto'),
   selection: def<'blue' | 'gray' | 'ink'>('selection', 'blue'),
   cardBar: def('cardBar', true),
+  richToasts: def('richToasts', false), // tint toast cards by status (Sonner richColors)
   reduceMotion: def('reduceMotion', false),
   launchFalcon: def('launchFalcon', true), // the falcon sweeps in over Home when Falcon starts
   decodeOpen: def('decodeOpen', false), // a file you open decodes in from a wall of characters (decode.ts)

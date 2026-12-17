@@ -1,19 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { reducedMotion } from './motion';
+import { useEffect, useState } from 'react';
+import { Toaster as SonnerToaster, toast as sonnerToast, type ExternalToast } from 'sonner';
+import 'sonner/dist/styles.css';
+import { P, onPrefs, pref } from '../editor/prefs';
+import { isDark, resolveTheme } from './theme';
 
 /**
- * Toasts, after BoardUI's: fire-and-forget notes from anywhere, stacked at the bottom right.
+ * Toasts, powered by Sonner: fire-and-forget notes from anywhere, stacked at the bottom right.
  *
  *   toast.success('Saved Nuclear Aff.docx');
  *   toast.error("Couldn't open Cap K.docx", { description: 'The file is locked.' });
  *   const id = toast('Reformatting cites', { duration: Infinity });
  *   toast.update(id, { title: '12 cites reformatted', status: 'success', duration: 5000 });
  *
- * One <Toaster /> draws them. At most three show; older ones leave as new ones come. Every countdown holds while the
- * pointer or keyboard focus is in the stack, so nobody loses an Undo while reaching for it.
+ * One <Toaster /> draws them. At most three show at a time; hovering expands and pauses the stack.
  */
 
-export type ToastStatus = 'neutral' | 'information' | 'success' | 'error';
+export type ToastStatus = 'neutral' | 'information' | 'success' | 'error' | 'warning';
 export type ToastId = string | number;
 export type ToastAction = { label: string; run: () => void };
 export type ToastOptions = {
@@ -21,48 +23,112 @@ export type ToastOptions = {
   id?: ToastId;
   description?: string;
   status?: ToastStatus;
-  /** buttons under the message; pressing one also dismisses the toast */
+  /** buttons on the toast; pressing one also dismisses the toast */
   actions?: ToastAction[];
   /** ms before it leaves on its own; Infinity keeps it until closed */
   duration?: number;
   /** show the close button (default true) */
   dismissible?: boolean;
-  /** called once it has left the screen, however it left */
+  /** called once when it leaves, however it left */
   onDismiss?: () => void;
-  /** the one-line message it was made from (flash), kept whole on the card as data-msg for tests and scripts */
+  /** the one-line message it was made from (flash), kept whole as data-msg for tests and scripts */
   msg?: string;
 };
-/** `k` names the card on screen (kept through updates); `v` counts updates, each restarting the countdown */
-type Item = ToastOptions & { id: ToastId; title: string; dismissed: boolean; k: number; v: number };
+
+type StoredMeta = {
+  id: ToastId;
+  title: string;
+  description?: string;
+  status?: ToastStatus;
+  loading?: boolean;
+  actions?: ToastAction[];
+  duration?: number;
+  dismissible?: boolean;
+  msg?: string;
+  onDismiss?: () => void;
+  ver: number;
+  closed: boolean;
+};
 
 export const TOAST_LIMIT = 3;
 const DEFAULT_MS = 5000;
 /** a toast with a button or a second line gets longer: there's more to read, or something to reach for */
 const LONG_MS = 8000;
 
-let items: Item[] = [];
+const live = new Map<ToastId, StoredMeta>();
 let nextId = 1;
-let nextKey = 1;
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
-const snapshot = () => items;
+let nextVer = 1;
 
-function show(title: string, o: ToastOptions = {}): ToastId {
-  const id = o.id ?? nextId++;
-  const at = items.findIndex((t) => t.id === id && !t.dismissed);
-  const item: Item = { ...o, id, title, dismissed: false, k: at >= 0 ? items[at].k : nextKey++, v: at >= 0 ? items[at].v + 1 : 0 };
-  items = at >= 0 ? items.map((t, i) => (i === at ? item : t)) : [...items, item];
-  // past the limit, the oldest play their exit and make room: first ones that would go on their own anyway, so a
-  // waiting Restart or a running Reformat line isn't pushed out by three quick notes
-  const live = items.filter((t) => !t.dismissed && t !== item);
-  const extra = live.length + 1 - TOAST_LIMIT;
-  if (extra > 0) {
-    const stays = (t: Item) => !Number.isFinite(t.duration ?? DEFAULT_MS) || !!t.actions?.length;
-    const over = new Set([...live.filter((t) => !stays(t)), ...live.filter(stays)].slice(0, extra));
-    items = items.map((t) => (over.has(t) ? { ...t, dismissed: true } : t));
+function finishEntry(entry: StoredMeta) {
+  if (entry.closed) return;
+  entry.closed = true;
+  if (live.get(entry.id) === entry) live.delete(entry.id);
+  entry.onDismiss?.();
+}
+
+function show(title: string, o: ToastOptions = {}, loading = false): ToastId {
+  const id: ToastId = o.id !== undefined && o.id !== '' ? o.id : `f-${nextId++}`;
+  const fullMsg = o.msg ?? [title, o.description].filter(Boolean).join('. ');
+  const entry: StoredMeta = {
+    id,
+    title,
+    description: o.description,
+    status: o.status,
+    loading,
+    actions: o.actions,
+    duration: o.duration,
+    dismissible: o.dismissible,
+    msg: o.msg,
+    onDismiss: o.onDismiss,
+    ver: nextVer++,
+    closed: false,
+  };
+  live.set(id, entry);
+
+  const dismissible = o.dismissible !== false;
+  const primary = o.actions?.[0];
+  let pressed = false;
+  const action = primary
+    ? {
+        label: primary.label,
+        onClick: (e: { preventDefault: () => void }) => {
+          if (pressed || entry.closed) return;
+          pressed = true;
+          const beforeVer = entry.ver;
+          finishEntry(entry);
+          primary.run();
+          // If run() reused this toast's id (e.g. Settings restore Undo -> "Settings put back"),
+          // cancel Sonner's auto-dismiss so the replacement toast stays on screen.
+          if ((live.get(id)?.ver ?? 0) > beforeVer) e.preventDefault();
+        },
+      }
+    : undefined;
+
+  const data: ExternalToast = {
+    id,
+    description: o.description,
+    duration: o.duration ?? (loading ? Infinity : DEFAULT_MS),
+    dismissible,
+    closeButton: dismissible,
+    action,
+    cancel: undefined,
+    onDismiss: () => finishEntry(entry),
+    onAutoClose: () => finishEntry(entry),
+  };
+
+  const node = <span data-msg={fullMsg}>{title}</span>;
+  if (loading) {
+    sonnerToast.loading(node, data);
+  } else {
+    const status = o.status ?? 'neutral';
+    const call =
+      status === 'success' ? sonnerToast.success
+      : status === 'error' ? sonnerToast.error
+      : status === 'information' ? sonnerToast.info
+      : status === 'warning' ? sonnerToast.warning
+      : sonnerToast;
+    call(node, data);
   }
-  emit();
   return id;
 }
 
@@ -71,37 +137,44 @@ export function toast(title: string, o?: ToastOptions): ToastId { return show(ti
 toast.success = (title: string, o?: Omit<ToastOptions, 'status'>) => show(title, { ...o, status: 'success' });
 toast.error = (title: string, o?: Omit<ToastOptions, 'status'>) => show(title, { ...o, status: 'error' });
 toast.info = (title: string, o?: Omit<ToastOptions, 'status'>) => show(title, { ...o, status: 'information' });
+toast.warning = (title: string, o?: Omit<ToastOptions, 'status'>) => show(title, { ...o, status: 'warning' });
+toast.loading = (title: string, o?: Omit<ToastOptions, 'status'>) => show(title, o, true);
+toast.promise = sonnerToast.promise;
+
 /** Change a toast that's showing. A new duration restarts its countdown. */
 toast.update = (id: ToastId, o: ToastOptions & { title?: string }) => {
-  const cur = items.find((t) => t.id === id && !t.dismissed);
-  if (!cur) return;
+  const cur = live.get(id);
+  if (!cur || cur.closed) return;
   const { title = cur.title, ...rest } = o;
-  const { k: _k, v: _v, dismissed: _d, title: _t, msg: _m, ...was } = cur;
-  show(title, { ...was, ...rest, id });
+  // Drop cur.msg unless o.msg is explicitly passed so data-msg tracks the updated words.
+  const merged: ToastOptions = {
+    description: cur.description,
+    status: cur.status,
+    actions: cur.actions,
+    duration: cur.duration,
+    dismissible: cur.dismissible,
+    onDismiss: cur.onDismiss,
+    ...rest,
+    id,
+  };
+  const keepLoading = Boolean(cur.loading && o.status === undefined);
+  show(title, merged, keepLoading);
 };
+
 /** Dismiss one toast, or all of them with no id. */
 toast.dismiss = (id?: ToastId) => {
-  items = items.map((t) => (id === undefined || t.id === id ? { ...t, dismissed: true } : t));
-  emit();
+  if (id === undefined) {
+    for (const entry of [...live.values()]) finishEntry(entry);
+    sonnerToast.dismiss();
+    return;
+  }
+  const entry = live.get(id);
+  if (entry) finishEntry(entry);
+  sonnerToast.dismiss(id);
 };
+
 /** The toasts on screen, oldest first (tests). */
-toast.showing = () => items.filter((t) => !t.dismissed).map((t) => ({ title: t.title, description: t.description, status: t.status ?? 'neutral' }));
-
-/** One card starts leaving (its button, its ×, its timer): marked in the store at once, so a show() with its id
- *  that comes meanwhile makes a fresh card instead of updating one that's fading out. */
-function leave(k: number) {
-  if (!items.some((t) => t.k === k && !t.dismissed)) return;
-  items = items.map((t) => (t.k === k ? { ...t, dismissed: true } : t));
-  emit();
-}
-
-function remove(k: number) {
-  const t = items.find((x) => x.k === k);
-  if (!t) return;
-  items = items.filter((x) => x !== t);
-  emit();
-  t.onDismiss?.();
-}
+toast.showing = () => [...live.values()].map((t) => ({ title: t.title, description: t.description, status: t.status ?? 'neutral' }));
 
 /**
  * Falcon's one-line messages as toasts: what failed or what happened is the title; the reason, or a second sentence,
@@ -148,138 +221,50 @@ export function flashToast(msg: string, action?: ToastAction, o: ToastOptions = 
   const actions = action ? [action] : o.actions;
   // the same words again replace the toast that says them, so a repeated "Nothing to send" doesn't stack
   // (not one with a button: two sends of the same card each keep their own Undo)
-  const same = actions?.length ? undefined : items.find((t) => !t.dismissed && !t.actions?.length && t.title === f.title && t.description === f.description);
+  const same = actions?.length
+    ? undefined
+    : [...live.values()].find((t) => !t.closed && !t.actions?.length && t.title === f.title && t.description === f.description);
   return show(f.title, {
-    id: same?.id,
     description: f.description,
     status: f.status,
     duration: actions?.length || (f.description && f.description.length > 40) ? LONG_MS : DEFAULT_MS,
     msg: msg.trim(),
     ...o,
+    id: o.id ?? same?.id,
     actions,
   });
 }
 
-const ICON: Record<ToastStatus, string> = {
-  neutral: 'M12 2a7 7 0 0 1 7 7v4.6l1.7 3.4H3.3L5 13.6V9a7 7 0 0 1 7-7Zm-2.5 17h5a2.5 2.5 0 0 1-5 0Z',
-  information: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20Zm-1-11v6h2v-6h-2Zm0-4v2h2V7h-2Z',
-  success: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20Zm-1-6 7.07-7.07-1.41-1.42L11 13.17 8.17 10.34l-1.41 1.41L11 16Z',
-  error: 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20Zm-1-7v2h2v-2h-2Zm0-8v6h2V7h-2Z',
-};
-
-function Toast({ t, paused }: { t: Item; paused: boolean }) {
-  const el = useRef<HTMLDivElement>(null);
-  const bar = useRef<HTMLSpanElement>(null);
-  const anim = useRef<Animation | null>(null);
-  const ms = t.duration ?? DEFAULT_MS;
-  const timed = Number.isFinite(ms) && ms > 0;
-  // set at the press itself: a double press lands before the re-render that marks it gone, and Undo must run once
-  const pressed = useRef(false);
-  const gone = t.dismissed;
-  const left = useRef(ms);
-  const status = t.status ?? 'neutral';
-  const solo = !t.description && !t.actions?.length;
-
-  useLayoutEffect(() => {
-    if (reducedMotion() || !el.current?.animate) return;
-    el.current.animate([{ opacity: 0, transform: 'translateY(12px) scale(.97)', filter: 'blur(4px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }], { duration: 250, easing: 'ease-out' });
-  }, []);
-
-  // the bar is one Web Animation, held and resumed in step with the timer below
-  useEffect(() => {
-    left.current = ms;
-    if (!timed || !bar.current?.animate) return;
-    anim.current = bar.current.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: ms, easing: 'linear', fill: 'forwards' });
-    return () => anim.current?.cancel();
-  }, [t.v, ms, timed]);
-
-  useEffect(() => {
-    if (!timed || gone) return;
-    if (paused) { anim.current?.pause(); return; }
-    anim.current?.play();
-    const from = performance.now();
-    const timer = window.setTimeout(() => leave(t.k), left.current);
-    return () => { window.clearTimeout(timer); left.current = Math.max(0, left.current - (performance.now() - from)); };
-  }, [t.v, timed, paused, gone]);
-
-  useEffect(() => {
-    if (!gone) return;
-    const done = () => remove(t.k);
-    const e = el.current;
-    if (reducedMotion() || !e?.animate) return done();
-    const a = e.animate([{ opacity: 1, transform: 'none', filter: 'blur(0)' }, { opacity: 0, transform: 'translateY(8px) scale(.96)', filter: 'blur(3px)' }], { duration: 180, easing: 'ease-out', fill: 'forwards' });
-    a.onfinish = done;
-    return () => { a.onfinish = null; };
-  }, [gone]);
-
-  return (
-    <div ref={el} className={`toast${solo ? ' solo' : ''}${gone ? ' gone' : ''}`} data-s={status} role={status === 'error' ? 'alert' : 'status'} data-k={t.k} data-msg={t.msg ?? [t.title, t.description].filter(Boolean).join('. ')}>
-      <span className="tst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d={ICON[status]} /></svg></span>
-      <div className="tst-tx">
-        <div className="tst-t">{t.title}</div>
-        {t.description && <div className="tst-d">{t.description}</div>}
-        {!!t.actions?.length && (
-          <div className="tst-acts">
-            {t.actions.map((a, i) => (
-              // mousedown is kept from the page, so the caret stays where it was
-              <button key={i} onMouseDown={(e) => e.preventDefault()} onClick={() => { if (gone || pressed.current) return; pressed.current = true; leave(t.k); a.run(); }}>{a.label}</button>
-            ))}
-          </div>
-        )}
-      </div>
-      {t.dismissible !== false && (
-        <button className="tst-x" aria-label="Dismiss" onMouseDown={(e) => e.preventDefault()} onClick={() => leave(t.k)}>
-          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6" /></svg>
-        </button>
-      )}
-      {timed && <span ref={bar} className="tst-bar" aria-hidden="true" />}
-    </div>
-  );
-}
+const currentTheme = (): 'dark' | 'light' => (isDark(resolveTheme(pref(P.theme)).bg) ? 'dark' : 'light');
 
 /** The stack. Render one, near the root. */
 export function Toaster() {
-  const list = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const tops = useRef(new Map<string, number>());
-
-  // a toast removed from under the pointer or focus fires no leave or blur: an emptied stack resets both
-  useEffect(() => {
-    if (!list.length) { setHovered(false); setFocused(false); }
-    // a focused card that was removed takes focus with it without a focusout: held countdowns must not stay held
-    else if (!box.current?.contains(document.activeElement)) setFocused(false);
-  }, [list]);
-
-  useEffect(() => {
-    const b = box.current!;
-    const into = () => setFocused(true);
-    const out = (e: FocusEvent) => { if (!b.contains(e.relatedTarget as Node | null)) setFocused(false); };
-    b.addEventListener('focusin', into);
-    b.addEventListener('focusout', out);
-    return () => { b.removeEventListener('focusin', into); b.removeEventListener('focusout', out); };
-  }, []);
-
-  // FLIP: when one leaves, the rest glide into its gap instead of jumping
-  useLayoutEffect(() => {
-    const b = box.current;
-    if (!b) return;
-    const next = new Map<string, number>();
-    const base = b.getBoundingClientRect().top;
-    for (const c of Array.from(b.children) as HTMLElement[]) {
-      const id = c.dataset.k!, top = base + c.offsetTop, was = tops.current.get(id);
-      next.set(id, top);
-      if (was !== undefined && was !== top && !reducedMotion() && c.animate)
-        c.animate([{ translate: `0 ${was - top}px` }, { translate: '0 0' }], { duration: 380, easing: 'cubic-bezier(.22, 1.2, .36, 1)' });
-    }
-    tops.current = next;
-  });
+  const [theme, setTheme] = useState<'dark' | 'light'>(currentTheme);
+  const [richColors, setRichColors] = useState<boolean>(() => pref(P.richToasts));
+  useEffect(() => onPrefs(() => {
+    setTheme(currentTheme());
+    setRichColors(pref(P.richToasts));
+  }), []);
 
   return (
-    <div ref={box} className="toasts" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text"
-      onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-      {list.map((t) => <Toast key={t.k} t={t} paused={hovered || focused} />)}
+    <div
+      className="falcon-toaster"
+      onMouseDown={(e) => {
+        // Keep focus and caret in the editor when pressing a toast's action or close button.
+        if ((e.target as HTMLElement).closest?.('[data-button], [data-close-button]')) e.preventDefault();
+      }}
+    >
+      <SonnerToaster
+        theme={theme}
+        position="bottom-right"
+        offset={{ right: 20, bottom: 44 }}
+        mobileOffset={{ right: 12, bottom: 40 }}
+        visibleToasts={TOAST_LIMIT}
+        richColors={richColors}
+        closeButton
+        duration={DEFAULT_MS}
+        toastOptions={{ style: { fontFamily: 'var(--ui-font)' } }}
+      />
     </div>
   );
 }

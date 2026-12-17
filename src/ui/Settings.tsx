@@ -537,6 +537,7 @@ export function Settings(props: Props) {
             {Object.keys(HIGHLIGHTS).map((p) => <button key={p} role="radio" aria-checked={props.highlight === p} aria-label={HIGHLIGHT_NAMES[p]} title={HIGHLIGHT_NAMES[p]}
               style={{ background: HIGHLIGHTS[p] }} onClick={() => props.onHighlight(p)} />)}
           </span>) },
+        tog(P.richToasts, 'Colored toasts', 'Tint toast notifications green, red, or blue by status instead of matching the chrome.'),
       ]],
       ['Fonts', [
         fontTiles(P.uiFont, 'Interface font', 'Menus, tooltips, Settings and the top bar. The document\'s font is under Formatting.', UI_FONTS, "system-ui, 'Segoe UI', sans-serif"),

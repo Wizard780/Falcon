@@ -1,6 +1,6 @@
 import type { EditorView } from 'prosemirror-view';
-/** The toast on screen that came last (the stack's bottom card), leaving ones aside. */
-export const newestToast = (el: ParentNode) => [...el.querySelectorAll<HTMLElement>('.toast:not(.gone)')].pop() ?? null;
+/** The toast on screen that came last (Sonner puts the newest toast first), leaving ones aside. */
+export const newestToast = (el: ParentNode) => el.querySelector<HTMLElement>('[data-sonner-toast]:not([data-removed="true"])');
 
 export const tick = (ms = 50) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -53,7 +53,8 @@ export async function mountApp(bridge: Bridge = {}) {
   const { act } = await import('preact/test-utils');
   const { createRoot } = await import('react-dom/client');
   const { App, prefetch } = await import('../src/ui/App');
-  (await import('../src/ui/toast')).toast.dismiss(); // the store outlives a test's app: start with none showing
+  const { toast } = await import('../src/ui/toast');
+  toast.dismiss(); // the store outlives a test's app: start with none showing
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const el = document.createElement('div');
   document.body.appendChild(el);
@@ -63,6 +64,7 @@ export async function mountApp(bridge: Bridge = {}) {
 
   const view = () => (window as unknown as { __falconView: EditorView }).__falconView;
   const unmount = async () => {
+    await act(async () => { toast.dismiss(); await tick(0); });
     await act(async () => { root.unmount(); });
     el.remove();
     const i = roots.indexOf(unmount);
@@ -85,9 +87,12 @@ export async function mountApp(bridge: Bridge = {}) {
     /** The rail's button for the tab with this name. */
     tab: (name: string) => [...el.querySelectorAll('.fs-docs .doc-nm')].find((b) => b.getAttribute('aria-label') === name) ?? null,
     /** The newest toast's message, whole (its one line before it was split into title and description). */
-    toast: () => newestToast(el)?.dataset.msg ?? '',
+    toast: () => {
+      const t = newestToast(el);
+      return t?.querySelector('[data-msg]')?.getAttribute('data-msg') ?? t?.querySelector('[data-title]')?.textContent ?? '';
+    },
     /** The newest toast's first button (Undo, Show, Join...). */
-    toastButton: () => newestToast(el)?.querySelector<HTMLButtonElement>('.tst-acts button') ?? null,
+    toastButton: () => newestToast(el)?.querySelector<HTMLButtonElement>('[data-button]') ?? null,
     /** A key pressed on the page (Ctrl is the shortcut modifier here: jsdom is not a Mac). */
     press: async (key: string, init: KeyboardEventInit = {}, wait = 50) => {
       await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })); await tick(wait); });
