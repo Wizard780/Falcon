@@ -3,7 +3,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { flashToast, Toaster, type ToastAction, type ToastOptions } from './toast';
 import type { EditorView } from 'prosemirror-view';
 import type { Command } from 'prosemirror-state';
-import { TextSelection, type EditorState } from 'prosemirror-state';
+import { TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { Fragment, Node as PMNode, Slice } from 'prosemirror-model';
 import { createState, createView, brushKey, emptyDoc, swapState } from '../editor/editor';
 import { blockRect, drawNear, topChildAt } from '../editor/window';
@@ -12,7 +12,8 @@ import { closeHistory } from 'prosemirror-history';
 import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
-import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type UpdateInfo, type WindowStart } from '../editor/host';
+import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
+import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
 import { HIGHLIGHTS, HIGHLIGHT_NAMES, SHADES, schema, type ParaStyle } from '../editor/schema';
@@ -111,6 +112,7 @@ const QuickCardsManager = later(() => import('./QuickCards').then((m) => m.Quick
 const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCard), (p) => p.req !== null);
 const SharingPanel = later(() => import('./Sharing').then((m) => m.SharingPanel), (p) => p.tab !== null);
 const Tutorial = later(() => import('./Tutorial').then((m) => m.Tutorial), (p) => p.on);
+const VersionHistory = later(() => import('./VersionHistory').then((m) => m.VersionHistory));
 let tourStepsMod: typeof import('./tutorial-steps') | null = null;
 const loadTourSteps = () => (tourStepsMod ? Promise.resolve(tourStepsMod) : import('./tutorial-steps').then((m) => (tourStepsMod = m)));
 export const prefetch = () => Promise.all([
@@ -137,7 +139,7 @@ function sendPressed(e: KeyboardEvent) {
   return pressed(e, k) || (k !== bindingOf('sendToSpeech')?.key && norm(recordKey(e) ?? '') === norm(k)) || (!!e.getModifierState?.('AltGraph') && e.key === k)
     || (k === '`' && e.key === 'Dead' && e.code === 'Backquote' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey);
 }
-const APP_IDS = ['markSpeech', 'maxPane', 'tutorial', 'guide', 'aiCite', 'reformatCites', ...Array.from({ length: 11 }, (_, i) => `aiPreset${i}`), 'search', 'searchCards', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'newSpeech', 'close', 'nextDoc', 'prevDoc', 'recentDoc', 'recentDocBack', 'speechdrop', 'sendCard', 'sendStarred', 'collab', 'live', 'liveStart', 'liveStop', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset'];
+const APP_IDS = ['markSpeech', 'maxPane', 'tutorial', 'guide', 'aiCite', 'reformatCites', ...Array.from({ length: 11 }, (_, i) => `aiPreset${i}`), 'search', 'searchCards', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'newSpeech', 'close', 'nextDoc', 'prevDoc', 'recentDoc', 'recentDocBack', 'speechdrop', 'sendCard', 'sendStarred', 'collab', 'live', 'liveStart', 'liveStop', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset', 'versionHistory'];
 
 // Above this size the JSON copy takes tens of ms and won't fit in browser storage anyway.
 const AUTOSAVE_MAX = 400_000;
@@ -315,6 +317,11 @@ export function App() {
   /** The editor holding doc `id` right now (the focused one or another pane), or null when it's put away. */
   const liveView = (id: number) => (id === activeRef.current ? viewRef.current : panes.current.get(id)?.view ?? null);
   const liveState = (id: number) => liveView(id)?.state ?? docsRef.current.find((d) => d.id === id)?.state ?? null;
+  /** Version history: an edit to doc `id` goes to its crash journal (src/editor/version-history.ts; nothing when the setting is off). */
+  const journal = (id: number, tr: Transaction) => historyManager.recordTransaction(id, tr, () => liveState(id)?.doc ?? null, () => {
+    const m = docsRef.current.find((d) => d.id === id)?.meta;
+    return { name: m?.name || 'Untitled', path: m?.path };
+  });
   const [tick, setTick] = useState(0);
   const [docVersion, setDocVersion] = useState(0);
   const [showOutline, setShowOutline] = useState(() => localStorage.getItem('falcon.outline') !== 'off');
@@ -404,6 +411,14 @@ export function App() {
   // Search files (Cmd-K) or Search cards: one box at a time
   const [paletteOpen, setPaletteOpen] = useState<false | 'files' | 'cards'>(false);
   const [ccOpen, setCcOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyInit, setHistoryInit] = useState<{ versionId?: string | null; nameNow?: boolean }>({});
+  const openVersionHistory = useCallback((opts?: { versionId?: string | null; nameNow?: boolean }) => {
+    setHomeOpen(false);
+    setHistoryInit(opts ?? {});
+    setHistoryOpen(true);
+  }, []);
+  const closeHistoryPanel = useCallback(() => { setHistoryOpen(false); setHistoryInit({}); }, []);
   // Cmd-K's Search blocks: the file the command center opens into
   const [ccStart, setCcStart] = useState<FileHit | null>(null);
   const [settingsQuery, setSettingsQuery] = useState<string | undefined>();
@@ -535,7 +550,8 @@ export function App() {
       backupSoon.current();
     };
     // the main editor sits empty and hidden while joined files show: a settings redraw there isn't an edit
-    const view = createView(mountRef.current!, (v) => { if (v === viewRef.current) viewChanged.current(v, activeRef.current); }, doc);
+    const view = createView(mountRef.current!, (v) => { if (v === viewRef.current) viewChanged.current(v, activeRef.current); }, doc,
+      (tr, v) => { if (v === viewRef.current) journal(activeRef.current, tr); });
     lastDocs.current.set(view, view.state.doc);
     if (!restored.length) savedDocs.current.set(1, view.state.doc);
     mainView.current = viewRef.current = view;
@@ -544,11 +560,11 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {
-      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); view.destroy();
+      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); historyManager.pauseAll(); view.destroy();
       for (const p of panes.current.values()) p.view.destroy();
       panes.current.clear();
     };
@@ -826,7 +842,7 @@ export function App() {
         scroll.append(page);
         el.append(head, scroll);
         box.append(el);
-        const view = createView(mount, (v) => viewChanged.current(v, id), s.state);
+        const view = createView(mount, (v) => viewChanged.current(v, id), s.state, (tr) => journal(id, tr));
         lastDocs.current.set(view, view.state.doc);
         // clicking into a pane focuses it; a click in its margin puts the caret in it, as the main page does
         el.addEventListener('focusin', () => { if (activeRef.current !== id) focusPane(id, false); });
@@ -957,6 +973,7 @@ export function App() {
   const dropDoc = useCallback((id: number) => {
     const list = docsRef.current, i = list.findIndex((d) => d.id === id);
     if (i < 0) return;
+    historyManager.onClose(id);
     liveClosed.current(id);
     setSpeechId((s) => (s === id ? null : s));
     savedDocs.current.delete(id);
@@ -1262,11 +1279,17 @@ export function App() {
         const format = () => { const v = viewRef.current; if (v && activeRef.current === id) autoFormatVerbatim(v.state, v.dispatch); };
         flash(`Opened ${r.meta.name}. It has no Verbatim styles`, { label: 'Auto-Format', run: () => { if (activeRef.current === id) format(); else { switchTo(id); setTimeout(format); } } });
       } else flash(fits ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
+      // version history: the opened file's baseline, and edits a crash left in its journal come back as a version
+      const openedId = activeRef.current;
+      void historyManager.onOpen(openedId, r.doc, r.meta).then((hit) => {
+        if (hit && mounted.current) flash(`Recovered ${hit.appliedSteps} unsaved ${hit.appliedSteps === 1 ? 'edit' : 'edits'} from a crashed session`,
+          { label: 'View history', run: () => { if (activeRef.current !== openedId) switchTo(openedId); openVersionHistory({ versionId: hit.version.id }); } });
+      });
     };
     // a restore or a template's set of files stacks up without a question each
     if (source === 'restore' || source === 'template') { go(); return Promise.resolve(true); }
     return intoSlot(r.meta.name, go);
-  }, [addDoc, switchTo, flash, elsewhere, openPdf]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [addDoc, switchTo, flash, elsewhere, openPdf, openVersionHistory]); // eslint-disable-line react-hooks/exhaustive-deps
   /** A PDF being read, read into a Falcon document (Verbatim styles) to cut cards from. */
   const pdfReading = useRef(new Set<PdfFile>()); // a second click while it reads makes no second document
   const editPdf = useCallback(async (pdf: PdfFile) => {
@@ -1415,6 +1438,7 @@ export function App() {
       savedDocs.current.set(id, saved);
       patch(id, { meta: m, dirty: !!now && isDirty(id, now) });
       setRecents((list) => noteRecent(list, saved, m));
+      historyManager.onSave(id, saved, m);
       flash(`Saved ${m.name}`);
     } catch (e) { flash(`Couldn't save: ${(e as Error).message}`); }
     finally { if (inPlace) diskBusy.current--; }
@@ -1671,13 +1695,32 @@ export function App() {
     setSpeechId(speechRef.current);
   }, []);
 
+  // ---------- version history ----------
+  const getCurrentDoc = useCallback(() => viewRef.current?.state.doc ?? null, []);
+  /** A version replaces the open doc as one undo step of its own, so Mod-Z takes back the restore and nothing else. */
+  const handleRestoreVersion = useCallback((restoredDoc: PMNode, version: HistoryVersionMeta) => {
+    const v = viewRef.current;
+    if (!v) return;
+    if (isReading(v.state)) { flash('Leave read mode to restore a version.'); return; }
+    v.dispatch(closeHistory(v.state.tr));
+    const tr = closeHistory(v.state.tr.replaceWith(0, v.state.doc.content.size, restoredDoc.content));
+    tr.setSelection(TextSelection.atStart(tr.doc));
+    v.dispatch(tr.scrollIntoView());
+    v.focus();
+    flash(version.name ? `Restored “${version.name}”` : 'Restored previous version');
+  }, [flash]);
+  const handleCopyVersionToTab = useCallback((copiedDoc: PMNode, label: string) => {
+    addDoc(copiedDoc, { name: label }, true);
+    flash(`Opened “${label}” in a new tab`);
+  }, [addDoc, flash]);
+
   // the Mac File menu (its shortcuts are labels only: the keys arrive here as usual)
   const menuRef = useRef<(c: string) => void>(() => {});
   // nothing swaps the document out behind Settings or during a read-mode speech
-  const locked = () => tourDoc.current !== null || compareRef.current !== null || qcRef.current || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
+  const locked = () => historyRef.current || tourDoc.current !== null || compareRef.current !== null || qcRef.current || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
   menuRef.current = (c) => {
     if (swRef.current) { endSw(false); return; } // a menu key or click while Ctrl-Tab is held: the switcher closes on the current doc
-    if (askRef.current || saveAsRef.current || speechAskRef.current || newAskRef.current) return; // a warning, Save As, New speech doc or New Document is up: it gets answered first
+    if (askRef.current || saveAsRef.current || speechAskRef.current || newAskRef.current || historyRef.current) return; // Version history, or a warning, Save As, New speech doc or New Document is up: it gets answered first
     if (paletteRef.current || ccRef.current) return; // file search or the command center is up: it gets closed first
     if (c === 'settings') { setSettingsOpen(true); return; }
     if (locked() && c !== 'save' && c !== 'saveAs') return;
@@ -1738,6 +1781,7 @@ export function App() {
     else if (id === 'zoomOut') zoomBy(-0.1);
     else if (id === 'zoomReset') zoomTo(1);
     else if (id === 'commands') setCcOpen((o) => !o);
+    else if (id === 'versionHistory') openVersionHistory();
     else if (id === 'searchCards') setPaletteOpen('cards');
     else if (id === 'sendToSpeech') sendToSpeech();
     else if (id === 'sendCard') openSendCard();
@@ -1748,7 +1792,7 @@ export function App() {
     else if (id === 'liveStop') live.stop();
     else if (id === 'tutorial') startTour();
     else if (id === 'guide') openGuide();
-  }, [startTour, openGuide, fileSave, fileOpen, fileNew, fileNewSpeech, openFind, closeDoc, cycle, recent, zoomBy, zoomTo, sendToSpeech, openSd, closeSd, openSendCard, sendStarred, live.start, live.stop]);
+  }, [startTour, openGuide, fileSave, fileOpen, fileNew, fileNewSpeech, openFind, closeDoc, cycle, recent, zoomBy, zoomTo, sendToSpeech, openSd, closeSd, openSendCard, sendStarred, live.start, live.stop, openVersionHistory]);
 
   // app-level shortcuts
   useEffect(() => {
@@ -1770,6 +1814,8 @@ export function App() {
       }
       // a warning is up: its own keys (Tab, Enter, Esc) and nothing else
       if (askRef.current) { if (e.ctrlKey || e.metaKey) e.preventDefault(); return; }
+      // Version history is modal: its own fields keep text editing keys, nothing reaches the app
+      if (historyRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Save As is up: its name field keeps text editing keys, nothing else
       if (saveAsRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Add quick card or the quick cards manager is up: its fields and its card editor keep their keys (the editor's
@@ -1847,7 +1893,9 @@ export function App() {
   paletteRef.current = paletteOpen;
   const ccRef = useRef(ccOpen);
   ccRef.current = ccOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
+  const historyRef = useRef(historyOpen);
+  historyRef.current = historyOpen;
+  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
   const sel = useMemo(() => (view ? selectionState(view.state) : null), [view, tick]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2132,6 +2180,7 @@ export function App() {
       requestAnimationFrame(() => { if (findRef.current) findRef.current.value = text; });
     },
     openSettings: openSettingsAt,
+    openVersionHistory,
     docs: docList, recents, openFile: (h) => void openHit(h), openTemplate: bridge.openPath ? openTemplate : undefined,
     readable: blocksReadable, fileDoc: blocksDoc,
   };
@@ -2152,7 +2201,7 @@ export function App() {
   }, [openSd]);
 
   const sharing = collab.waiting(useCollab());
-  const modal = settingsOpen || !!paletteOpen || ccOpen || !!ask || saveAsName !== null || speechAsk; // not the + menu: it lives in the tools row this inerts
+  const modal = settingsOpen || historyOpen || !!paletteOpen || ccOpen || !!ask || saveAsName !== null || speechAsk; // not the + menu: it lives in the tools row this inerts
   return (
     <div ref={appRef} className={`app${showOutline ? '' : ' no-outline'}`} style={{ '--ink': ink } as React.CSSProperties}>
       <div className="covered" inert={modal}>
@@ -2259,6 +2308,9 @@ export function App() {
         highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour} onGuide={openGuide}
         onManageQuickCards={() => setQcManage(true)} />
       <QuickCardsManager open={qcManage} onClose={closeQcManage} flash={flash} />
+      <VersionHistory open={historyOpen} onClose={closeHistoryPanel} docId={activeId} docName={name} docPath={meta.path} dirty={dirty}
+        getCurrentDoc={getCurrentDoc} initialVersionId={historyInit.versionId} initialNameMode={historyInit.nameNow}
+        onRestore={handleRestoreVersion} onCopyToTab={handleCopyVersionToTab} flash={flash} />
       <AddQuickCard req={qcAdd} source={meta.path || meta.name !== 'Untitled' ? `${meta.name}.docx` : ''} onClose={closeQcAdd} flash={flash} />
       </div>
       <SharingPanel tab={shareTab} onTab={setShareTab} onClose={closeSharing} flash={flash} confirm={confirmAsk} onInsert={insertReceived} onCopy={copyReceived} docName={name} />
