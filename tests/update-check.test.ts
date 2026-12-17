@@ -6,7 +6,10 @@ beforeEach(async () => { await freshStorage(); });
 afterEach(async () => { await unmountAll(); });
 
 const chk = (el: Element) => el.querySelector('.fs-b.chk') as HTMLButtonElement | null;
-const toast = (el: Element) => newestToast(el)?.dataset.msg ?? '';
+const toast = (el: Element) => {
+  const t = newestToast(el);
+  return t?.querySelector('[data-msg]')?.getAttribute('data-msg') ?? t?.querySelector('[data-title]')?.textContent ?? '';
+};
 const ready: UpdateInfo = { version: '9.9.9', date: '', notes: '', url: '', state: 'ready', manual: false };
 
 describe('the update spot in the rail', () => {

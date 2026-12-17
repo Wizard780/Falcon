@@ -238,6 +238,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     pick(P.uiFont, 'Interface font', 'appearance', UI_FONTS, 'Menus, tooltips, Settings and the top bar.'),
     pick(P.paper, 'Document paper', 'appearance', [['theme', 'Theme'], ['white', 'White'], ['dark', 'Dark']], 'Dark to read at night in any theme.'),
     { id: 'app.highlight', label: 'Highlighter', page: 'appearance', hint: 'Your highlight color.', options: PENS, get: () => ctx.highlight ?? '', set: (v) => ctx.setHighlight(v as string) },
+    tog(P.richToasts, 'Colored toasts', 'appearance', 'Tint toast notifications by status instead of matching the chrome.'),
     { id: 'app.zoom', label: 'Zoom', page: 'appearance', hint: 'How big the page is.', options: [...range(50, 200, 10, (n) => `${n}%`), [250, '250%'], [300, '300%']],
       get: () => Math.round(ctx.zoom * 100), set: (v) => ctx.setZoom((v as number) / 100) },
     tog(P.wheelZoom, 'Zoom with the scroll wheel', 'appearance'),
