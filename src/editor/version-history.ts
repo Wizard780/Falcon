@@ -1,0 +1,868 @@
+/**
+ * Renderer-side Version History + Keystroke Journaling coordinator.
+ *
+ * Performance guarantees:
+ * - Zero overhead when `P.versionHistory` is off: single cached Map lookup (~5ns), no timers, no IPC.
+ * - Per-keystroke cost when on: O(1) `step.toJSON()` append (~2us), never calls `doc.toJSON()` while typing.
+ * - Journal flushes are debounced (2s) and sent via fire-and-forget IPC (`appendJournal`), writing tiny
+ *   append-only NDJSON lines on disk in Electron's main process.
+ * - Full snapshots run only on open, save, explicit naming, before restore, or after >=2 min of edits
+ *   once typing has paused for >=4.5s — always scheduled inside `requestIdleCallback`.
+ * - Media data URLs are hashed and cached in `sentMedia` so images cross IPC at most once per session.
+ * - Renderer holds zero historical snapshots in RAM; past versions are loaded on demand when browsing.
+ */
+import { Node as PMNode } from 'prosemirror-model';
+import type { Transaction } from 'prosemirror-state';
+import { Step } from 'prosemirror-transform';
+import {
+  bridge,
+  type HistoryBridge,
+  type HistoryJournalLoadResult,
+  type HistoryListResult,
+  type HistoryLoadResult,
+  type HistorySnapshotReq,
+  type HistoryStats,
+  type HistoryVersionKind,
+  type HistoryVersionMeta,
+} from './host';
+import { P, onPrefs, pref } from './prefs';
+import { schema } from './schema';
+
+const MEDIA_PREFIX = 'falcon-vh-media:';
+const JOURNAL_DEBOUNCE_MS = 2_000;
+const JOURNAL_BATCH_FLUSH = 120;
+const AUTO_SNAPSHOT_IDLE_MS = 4_500;
+const AUTO_SNAPSHOT_INTERVAL_MS = 120_000; // 2 minutes for normal docs
+const LARGE_DOC_SIZE = 500_000;
+const LARGE_DOC_INTERVAL_MS = 300_000; // 5 minutes for gigantic blockfiles (journal still covers every keystroke)
+const AUTO_SNAPSHOT_STEPS = 400;
+
+/** Transaction meta flag to skip journaling internal sync/restore bookkeeping if needed. */
+export const HISTORY_SKIP_META = 'falconHistorySkip';
+
+type JsonNode = { type?: string; attrs?: Record<string, unknown>; content?: JsonNode[] };
+
+/** Fast deterministic 128-bit hex hash (4 x 32-bit FNV/xmur3 lanes) — synchronous, zero crypto await. */
+export function fastHashHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (c ^ (i >>> 2)), 0xc2b2ae35);
+    h4 = Math.imul(h4 ^ (c * 31 + 17), 0x27d4eb2f);
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return hex(h1) + hex(h2) + hex(h3) + hex(h4);
+}
+
+/** Deterministic per-file key for a disk path, or a stable untitled key for unsaved tabs. */
+export function docKeyForPath(filePath: string): string {
+  const norm = filePath.replace(/\\/g, '/').trim();
+  return `f_${fastHashHex(norm).slice(0, 24)}`;
+}
+
+export function newUntitledDocKey(): string {
+  const rand = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+    : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `u_${rand}`;
+}
+
+/** Quick word count (fast linear scan without regex allocations over large strings). */
+export function quickWordCount(doc: PMNode): number {
+  let words = 0;
+  doc.descendants((node) => {
+    if (node.isText && node.text) {
+      const s = node.text;
+      let inWord = false;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charCodeAt(i);
+        const ws = ch <= 32 || ch === 160;
+        if (!ws && !inWord) {
+          words++;
+          inWord = true;
+        } else if (ws) {
+          inWord = false;
+        }
+      }
+    }
+    return true;
+  });
+  return words;
+}
+
+/** Pack a ProseMirror doc into JSON with image data URLs replaced by content-addressed hash refs. */
+export function packDocForHistory(
+  doc: PMNode,
+  sentMedia?: Set<string>
+): { doc: JsonNode; mediaRefs: string[]; media: Record<string, string> } {
+  const mediaRefsSet = new Set<string>();
+  const media: Record<string, string> = {};
+  const walk = (n: JsonNode) => {
+    const src = n.attrs?.src;
+    if (n.type === 'image' && typeof src === 'string' && src.startsWith('data:')) {
+      const h = fastHashHex(src);
+      mediaRefsSet.add(h);
+      if (!sentMedia || !sentMedia.has(h)) {
+        media[h] = src;
+        sentMedia?.add(h);
+      }
+      n.attrs = { ...n.attrs, src: `${MEDIA_PREFIX}${h}` };
+    }
+    if (n.content) for (const c of n.content) walk(c);
+  };
+  const json = doc.toJSON() as JsonNode;
+  walk(json);
+  return { doc: json, mediaRefs: [...mediaRefsSet], media };
+}
+
+/** Restore a packed history JSON + media map back into a live ProseMirror `PMNode`. */
+export function unpackDocFromHistory(docJson: unknown, media?: Record<string, string>): PMNode {
+  const clone = structuredClone(docJson) as JsonNode;
+  if (media) {
+    const walk = (n: JsonNode) => {
+      const src = n.attrs?.src;
+      if (n.type === 'image' && typeof src === 'string' && src.startsWith(MEDIA_PREFIX)) {
+        const h = src.slice(MEDIA_PREFIX.length);
+        n.attrs = { ...n.attrs, src: media[h] ?? '' };
+      }
+      if (n.content) for (const c of n.content) walk(c);
+    };
+    walk(clone);
+  }
+  return PMNode.fromJSON(schema, clone);
+}
+
+/** Replay journal step batches on top of a base `PMNode` cleanly, stopping at the last valid step if any step fails. */
+export function replayJournal(
+  baseDoc: PMNode,
+  batches: { ts: number; steps: unknown[] }[]
+): { doc: PMNode; appliedSteps: number; failedSteps: number } {
+  let doc = baseDoc;
+  let appliedSteps = 0;
+  let failedSteps = 0;
+  for (const batch of batches) {
+    if (!Array.isArray(batch.steps)) continue;
+    for (const raw of batch.steps) {
+      try {
+        const step = Step.fromJSON(schema, raw);
+        const res = step.apply(doc);
+        if (res.doc) {
+          doc = res.doc;
+          appliedSteps++;
+        } else {
+          failedSteps++;
+          return { doc, appliedSteps, failedSteps };
+        }
+      } catch {
+        failedSteps++;
+        return { doc, appliedSteps, failedSteps };
+      }
+    }
+  }
+  return { doc, appliedSteps, failedSteps };
+}
+
+// ---------- Browser IndexedDB fallback (when running outside Electron) ----------
+
+const IDB_NAME = 'falcon-version-history-v1';
+const IDB_STORE_DOCS = 'docs';
+const IDB_STORE_BLOBS = 'blobs';
+const IDB_STORE_MEDIA = 'media';
+const IDB_STORE_JOURNALS = 'journals';
+
+type IdbDocRecord = {
+  docKey: string;
+  name: string;
+  path?: string;
+  updatedAt: number;
+  versions: HistoryVersionMeta[];
+  journal: { baseId: string | null; updatedAt: number; steps: number; dirty: boolean } | null;
+};
+
+function createIndexedDbBackend(): HistoryBridge | null {
+  if (typeof indexedDB === 'undefined') return null;
+  let dbPromise: Promise<IDBDatabase> | null = null;
+
+  const openDb = (): Promise<IDBDatabase> => {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE_DOCS)) db.createObjectStore(IDB_STORE_DOCS, { keyPath: 'docKey' });
+        if (!db.objectStoreNames.contains(IDB_STORE_BLOBS)) db.createObjectStore(IDB_STORE_BLOBS, { keyPath: 'key' });
+        if (!db.objectStoreNames.contains(IDB_STORE_MEDIA)) db.createObjectStore(IDB_STORE_MEDIA, { keyPath: 'hash' });
+        if (!db.objectStoreNames.contains(IDB_STORE_JOURNALS)) db.createObjectStore(IDB_STORE_JOURNALS, { keyPath: 'docKey' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => { dbPromise = null; reject(req.error); };
+    });
+    return dbPromise;
+  };
+
+  const idbReq = <T>(r: IDBRequest<T>) =>
+    new Promise<T>((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+
+  const getRec = async (docKey: string): Promise<IdbDocRecord> => {
+    const db = await openDb();
+    const tx = db.transaction(IDB_STORE_DOCS, 'readonly');
+    const existing = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+    return existing ?? { docKey, name: 'Untitled', updatedAt: 0, versions: [], journal: null };
+  };
+
+  return {
+    appendJournal(docKey, payload) {
+      if (!payload.steps.length) return;
+      void (async () => {
+        try {
+          const db = await openDb();
+          const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_JOURNALS], 'readwrite');
+          const dStore = tx.objectStore(IDB_STORE_DOCS);
+          const jStore = tx.objectStore(IDB_STORE_JOURNALS);
+          const meta = ((await idbReq(dStore.get(docKey))) as IdbDocRecord | undefined) ?? {
+            docKey, name: payload.name || 'Untitled', path: payload.path, updatedAt: 0, versions: [], journal: null,
+          };
+          const existingJ = (await idbReq(jStore.get(docKey))) as { docKey: string; batches: { ts: number; steps: unknown[] }[] } | undefined;
+          // steps made on another base can't replay onto this one
+          const batches = meta.journal && meta.journal.baseId === payload.baseId ? existingJ?.batches ?? [] : [];
+          batches.push({ ts: payload.ts, steps: payload.steps });
+          const prevSteps = meta.journal && meta.journal.baseId === payload.baseId ? meta.journal.steps : 0;
+          meta.journal = {
+            baseId: payload.baseId ?? null,
+            updatedAt: payload.ts,
+            steps: prevSteps + payload.steps.length,
+            dirty: true,
+          };
+          if (payload.name) meta.name = payload.name;
+          if (payload.path) meta.path = payload.path;
+          meta.updatedAt = Math.max(meta.updatedAt, payload.ts);
+          dStore.put(meta);
+          jStore.put({ docKey, batches });
+        } catch { /* quota or private browsing */ }
+      })();
+    },
+    clearJournal(docKey) {
+      void (async () => {
+        try {
+          const db = await openDb();
+          const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_JOURNALS], 'readwrite');
+          tx.objectStore(IDB_STORE_JOURNALS).delete(docKey);
+          const meta = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+          if (meta?.journal) {
+            meta.journal = null;
+            tx.objectStore(IDB_STORE_DOCS).put(meta);
+          }
+        } catch { /* ignore */ }
+      })();
+    },
+    async snapshot(req: HistorySnapshotReq) {
+      const db = await openDb();
+      const rawJson = JSON.stringify({ doc: req.doc, mediaRefs: req.mediaRefs });
+      const hash = fastHashHex(rawJson);
+      const now = req.ts ?? Date.now();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_BLOBS, IDB_STORE_MEDIA, IDB_STORE_JOURNALS], 'readwrite');
+      const dStore = tx.objectStore(IDB_STORE_DOCS);
+      const bStore = tx.objectStore(IDB_STORE_BLOBS);
+      const mStore = tx.objectStore(IDB_STORE_MEDIA);
+      const jStore = tx.objectStore(IDB_STORE_JOURNALS);
+
+      if (req.media) {
+        for (const [h, dataUrl] of Object.entries(req.media)) {
+          mStore.put({ hash: h, dataUrl });
+        }
+      }
+      const meta = ((await idbReq(dStore.get(req.docKey))) as IdbDocRecord | undefined) ?? {
+        docKey: req.docKey, name: req.docName || 'Untitled', path: req.filePath, updatedAt: 0, versions: [], journal: null,
+      };
+      if (req.docName) meta.name = req.docName;
+      if (req.filePath) meta.path = req.filePath;
+      const latest = meta.versions[0];
+      if (latest && latest.hash === hash) {
+        if (meta.journal) { meta.journal = null; jStore.delete(req.docKey); }
+        if (req.kind === 'named' && req.name?.trim()) {
+          latest.kind = 'named';
+          latest.name = req.name.trim().slice(0, 120);
+          dStore.put(meta);
+          return { version: latest, skipped: false, promoted: true };
+        }
+        dStore.put(meta);
+        return { version: latest, skipped: true };
+      }
+
+      const id = `v_${now}_${Math.random().toString(36).slice(2, 8)}`;
+      const version: HistoryVersionMeta = {
+        id,
+        ts: now,
+        kind: req.kind,
+        ...(req.name?.trim() ? { name: req.name.trim().slice(0, 120) } : {}),
+        hash,
+        words: req.words,
+        paras: req.paras,
+        deltaWords: latest ? req.words - latest.words : 0,
+        summary: req.summary ?? '',
+        size: rawJson.length,
+      };
+      bStore.put({ key: `${req.docKey}:${hash}`, doc: req.doc, mediaRefs: req.mediaRefs });
+      meta.versions.unshift(version);
+      if (meta.versions.length > 80) meta.versions = meta.versions.slice(0, 80);
+      meta.updatedAt = now;
+      if (req.clearJournal !== false) {
+        meta.journal = null;
+        jStore.delete(req.docKey);
+      }
+      dStore.put(meta);
+      return { version, skipped: false };
+    },
+    async list(docKey): Promise<HistoryListResult> {
+      const meta = await getRec(docKey);
+      const seen = new Set<string>();
+      let totalBytes = 0;
+      for (const v of meta.versions) {
+        if (!seen.has(v.hash)) { seen.add(v.hash); totalBytes += v.size || 0; }
+      }
+      return { ...meta, totalBytes };
+    },
+    async load(docKey, versionId): Promise<HistoryLoadResult> {
+      const db = await openDb();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_BLOBS, IDB_STORE_MEDIA], 'readonly');
+      const meta = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+      const version = meta?.versions.find((v) => v.id === versionId);
+      if (!version) return null;
+      const blob = (await idbReq(tx.objectStore(IDB_STORE_BLOBS).get(`${docKey}:${version.hash}`))) as { doc: unknown; mediaRefs: string[] } | undefined;
+      if (!blob) return null;
+      const media: Record<string, string> = {};
+      for (const h of blob.mediaRefs ?? []) {
+        const m = (await idbReq(tx.objectStore(IDB_STORE_MEDIA).get(h))) as { dataUrl: string } | undefined;
+        if (m) media[h] = m.dataUrl;
+      }
+      return { version, doc: blob.doc, media };
+    },
+    async loadJournal(docKey): Promise<HistoryJournalLoadResult> {
+      const db = await openDb();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_JOURNALS, IDB_STORE_BLOBS, IDB_STORE_MEDIA], 'readonly');
+      const meta = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+      const j = (await idbReq(tx.objectStore(IDB_STORE_JOURNALS).get(docKey))) as { batches: { ts: number; steps: unknown[] }[] } | undefined;
+      if (!meta?.journal || !meta.journal.baseId || !j?.batches?.length) return null;
+      const baseVer = meta.versions.find((v) => v.id === meta.journal!.baseId);
+      if (!baseVer) return null;
+      const blob = (await idbReq(tx.objectStore(IDB_STORE_BLOBS).get(`${docKey}:${baseVer.hash}`))) as { doc: unknown; mediaRefs: string[] } | undefined;
+      if (!blob) return null;
+      const media: Record<string, string> = {};
+      for (const h of blob.mediaRefs ?? []) {
+        const m = (await idbReq(tx.objectStore(IDB_STORE_MEDIA).get(h))) as { dataUrl: string } | undefined;
+        if (m) media[h] = m.dataUrl;
+      }
+      return {
+        baseId: meta.journal.baseId,
+        baseDoc: blob.doc,
+        baseMedia: media,
+        baseVersion: baseVer,
+        batches: j.batches,
+        updatedAt: meta.journal.updatedAt,
+        dirty: meta.journal.dirty,
+      };
+    },
+    async rename(docKey, versionId, name) {
+      const db = await openDb();
+      const tx = db.transaction(IDB_STORE_DOCS, 'readwrite');
+      const meta = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+      const v = meta?.versions.find((x) => x.id === versionId);
+      if (!meta || !v) return null;
+      const clean = name.trim().slice(0, 120);
+      if (clean) { v.name = clean; if (v.kind === 'auto') v.kind = 'named'; }
+      else { delete v.name; if (v.kind === 'named') v.kind = 'auto'; }
+      tx.objectStore(IDB_STORE_DOCS).put(meta);
+      return v;
+    },
+    async deleteVersion(docKey, versionId) {
+      const db = await openDb();
+      const tx = db.transaction(IDB_STORE_DOCS, 'readwrite');
+      const meta = (await idbReq(tx.objectStore(IDB_STORE_DOCS).get(docKey))) as IdbDocRecord | undefined;
+      if (!meta) return { ok: false };
+      meta.versions = meta.versions.filter((v) => v.id !== versionId);
+      tx.objectStore(IDB_STORE_DOCS).put(meta);
+      return { ok: true, remaining: meta.versions.length };
+    },
+    async deleteDoc(docKey) {
+      const db = await openDb();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_JOURNALS], 'readwrite');
+      tx.objectStore(IDB_STORE_DOCS).delete(docKey);
+      tx.objectStore(IDB_STORE_JOURNALS).delete(docKey);
+      return { ok: true };
+    },
+    async rekey(fromKey, toKey, info) {
+      const db = await openDb();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_BLOBS, IDB_STORE_JOURNALS], 'readwrite');
+      const dStore = tx.objectStore(IDB_STORE_DOCS);
+      const bStore = tx.objectStore(IDB_STORE_BLOBS);
+      const from = (await idbReq(dStore.get(fromKey))) as IdbDocRecord | undefined;
+      if (!from) return { ok: true, merged: 0 };
+      const to = ((await idbReq(dStore.get(toKey))) as IdbDocRecord | undefined) ?? {
+        docKey: toKey, name: info?.name || from.name, path: info?.path, updatedAt: 0, versions: [], journal: null,
+      };
+      for (const v of from.versions) {
+        const b = await idbReq(bStore.get(`${fromKey}:${v.hash}`));
+        if (b) bStore.put({ ...b, key: `${toKey}:${v.hash}` });
+        if (!to.versions.some((x) => x.id === v.id)) to.versions.push(v);
+      }
+      to.versions.sort((a, b) => b.ts - a.ts);
+      if (info?.name) to.name = info.name;
+      if (info?.path) to.path = info.path;
+      to.updatedAt = Math.max(to.updatedAt, from.updatedAt);
+      dStore.put(to);
+      dStore.delete(fromKey);
+      tx.objectStore(IDB_STORE_JOURNALS).delete(fromKey);
+      return { ok: true, merged: from.versions.length };
+    },
+    async stats(): Promise<HistoryStats> {
+      const db = await openDb();
+      const tx = db.transaction(IDB_STORE_DOCS, 'readonly');
+      const all = (await idbReq(tx.objectStore(IDB_STORE_DOCS).getAll())) as IdbDocRecord[];
+      let docCount = 0;
+      let versionCount = 0;
+      let totalBytes = 0;
+      for (const d of all) {
+        if (!d.versions.length) continue;
+        docCount++;
+        versionCount += d.versions.length;
+        const seen = new Set<string>();
+        for (const v of d.versions) {
+          if (!seen.has(v.hash)) { seen.add(v.hash); totalBytes += v.size || 0; }
+        }
+      }
+      return { docCount, versionCount, totalBytes };
+    },
+    async clearAll() {
+      const db = await openDb();
+      const tx = db.transaction([IDB_STORE_DOCS, IDB_STORE_BLOBS, IDB_STORE_MEDIA, IDB_STORE_JOURNALS], 'readwrite');
+      tx.objectStore(IDB_STORE_DOCS).clear();
+      tx.objectStore(IDB_STORE_BLOBS).clear();
+      tx.objectStore(IDB_STORE_MEDIA).clear();
+      tx.objectStore(IDB_STORE_JOURNALS).clear();
+      return { ok: true };
+    },
+  };
+}
+
+let cachedIdb: HistoryBridge | null | undefined;
+let overrideBackend: HistoryBridge | null = null;
+
+/** Inject a custom backend (for unit tests). Pass null to restore default Electron/IDB backend. */
+export function setHistoryBackendForTest(backend: HistoryBridge | null) {
+  overrideBackend = backend;
+}
+
+export function getHistoryBackend(): HistoryBridge | null {
+  if (overrideBackend) return overrideBackend;
+  if (bridge.history) return bridge.history;
+  if (cachedIdb === undefined) cachedIdb = createIndexedDbBackend();
+  return cachedIdb;
+}
+
+const whenIdle = (fn: () => void) => {
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    return window.requestIdleCallback(fn, { timeout: 5000 });
+  }
+  return setTimeout(fn, 0) as unknown as number;
+};
+
+type TrackedDoc = {
+  docKey: string;
+  name: string;
+  path?: string;
+  baseVersionId: string | null;
+  pendingSteps: unknown[];
+  stepsSinceSnapshot: number;
+  lastEditAt: number;
+  lastSnapshotAt: number;
+  dirtySinceSnapshot: boolean;
+  journalTimer: number;
+  snapshotTimer: number;
+  snapshotting: boolean;
+};
+
+export type DocInfo = { name: string; path?: string };
+export type CrashRecoveryHit = { docId: number; docKey: string; name: string; version: HistoryVersionMeta; appliedSteps: number };
+
+/**
+ * Coordinates low-overhead keystroke journaling and idle snapshots for all open tabs.
+ */
+export class HistoryManager {
+  private docs = new Map<number, TrackedDoc>();
+  private sentMedia = new Set<string>();
+  private unsubPref: (() => void) | null = null;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      let on = pref(P.versionHistory);
+      this.unsubPref = onPrefs(() => {
+        const now = pref(P.versionHistory);
+        if (on && !now) this.disableAll();
+        on = now;
+      });
+    }
+  }
+
+  destroy() {
+    this.unsubPref?.();
+    this.unsubPref = null;
+    this.pauseAll();
+    this.docs.clear();
+  }
+
+  /** Cancel all pending timers & queued steps when user toggles Version History off. */
+  pauseAll() {
+    for (const entry of this.docs.values()) {
+      clearTimeout(entry.journalTimer);
+      clearTimeout(entry.snapshotTimer);
+      entry.journalTimer = 0;
+      entry.snapshotTimer = 0;
+      entry.pendingSteps.length = 0;
+    }
+  }
+
+  /** Version history turned off: edits made while it's off are never journaled, so the old base and journal can't be
+   *  replayed onto later. Turning it back on starts from a fresh snapshot (no base = nothing flushes until one exists). */
+  private disableAll() {
+    this.pauseAll();
+    const backend = getHistoryBackend();
+    for (const entry of this.docs.values()) {
+      entry.baseVersionId = null;
+      backend?.clearJournal(entry.docKey);
+    }
+  }
+
+  /** Ensure a tab has a tracked entry and return its stable `docKey`. */
+  ensure(docId: number, info: DocInfo, explicitKey?: string): string {
+    const existing = this.docs.get(docId);
+    const wantedKey = explicitKey ?? (info.path ? docKeyForPath(info.path) : existing?.docKey ?? newUntitledDocKey());
+    if (existing) {
+      existing.name = info.name || 'Untitled';
+      existing.path = info.path;
+      existing.docKey = wantedKey;
+      return existing.docKey;
+    }
+    const created: TrackedDoc = {
+      docKey: wantedKey,
+      name: info.name || 'Untitled',
+      path: info.path,
+      baseVersionId: null,
+      pendingSteps: [],
+      stepsSinceSnapshot: 0,
+      lastEditAt: 0,
+      lastSnapshotAt: Date.now(),
+      dirtySinceSnapshot: false,
+      journalTimer: 0,
+      snapshotTimer: 0,
+      snapshotting: false,
+    };
+    this.docs.set(docId, created);
+    return wantedKey;
+  }
+
+  getDocKey(docId: number, info: DocInfo): string {
+    return this.ensure(docId, info);
+  }
+
+  /**
+   * Called when a file is opened: checks for an uncompacted crash journal first, preserves it as
+   * a recoverable `'crash'` version if it differs from the disk file, and records the `'open'` baseline.
+   */
+  async onOpen(docId: number, doc: PMNode, info: DocInfo, getDoc?: () => PMNode | null): Promise<CrashRecoveryHit | null> {
+    const docKey = this.ensure(docId, info);
+    if (!pref(P.versionHistory)) return null;
+    const backend = getHistoryBackend();
+    if (!backend) return null;
+
+    let recoveryHit: CrashRecoveryHit | null = null;
+    try {
+      // 1. Check if a dirty crash journal exists from a prior crashed session
+      const journal = await backend.loadJournal(docKey);
+      if (journal && journal.dirty && journal.batches.length) {
+        const baseNode = unpackDocFromHistory(journal.baseDoc, journal.baseMedia);
+        const replayed = replayJournal(baseNode, journal.batches);
+        if (replayed.appliedSteps > 0 && !replayed.doc.eq(doc)) {
+          const packed = packDocForHistory(replayed.doc, this.sentMedia);
+          const words = quickWordCount(replayed.doc);
+          const res = await backend.snapshot({
+            docKey,
+            docName: info.name,
+            filePath: info.path,
+            kind: 'crash',
+            name: 'Recovered unsaved session',
+            ts: journal.updatedAt || Date.now(),
+            words,
+            paras: replayed.doc.childCount,
+            summary: `${replayed.appliedSteps} journaled edit${replayed.appliedSteps === 1 ? '' : 's'}`,
+            doc: packed.doc,
+            mediaRefs: packed.mediaRefs,
+            media: packed.media,
+            clearJournal: true,
+          });
+          recoveryHit = { docId, docKey, name: info.name || 'Untitled', version: res.version, appliedSteps: replayed.appliedSteps };
+        } else {
+          backend.clearJournal(docKey);
+        }
+      }
+    } catch { /* ignore recovery read errors */ }
+
+    // 2. Snapshot baseline of the opened file (deduplicated automatically on disk if unchanged): the doc as it is now,
+    // so edits typed while the journal was read are in the base rather than lost
+    try {
+      await this.snapshotNow(docId, getDoc ?? doc, info, 'open');
+    } catch { /* ignore */ }
+
+    return recoveryHit;
+  }
+
+  /**
+   * Hot path — called on every ProseMirror transaction.
+   * O(1): literally a cached boolean check + pushing tiny step JSONs.
+   */
+  recordTransaction(docId: number, tr: Transaction, getDoc: () => PMNode | null, getInfo: () => DocInfo) {
+    if (!tr.docChanged || !pref(P.versionHistory)) return;
+    if (tr.getMeta(HISTORY_SKIP_META)) return;
+    const backend = getHistoryBackend();
+    if (!backend) return;
+
+    const info = getInfo();
+    const docKey = this.ensure(docId, info);
+    const entry = this.docs.get(docId)!;
+
+    for (let i = 0; i < tr.steps.length; i++) {
+      entry.pendingSteps.push(tr.steps[i].toJSON());
+    }
+    entry.stepsSinceSnapshot += tr.steps.length;
+    entry.dirtySinceSnapshot = true;
+    entry.lastEditAt = Date.now();
+
+    // Flush journal batch if queue is large or after short debounce
+    if (entry.pendingSteps.length >= JOURNAL_BATCH_FLUSH) {
+      clearTimeout(entry.journalTimer);
+      entry.journalTimer = 0;
+      this.flushJournal(docId);
+    } else {
+      clearTimeout(entry.journalTimer);
+      entry.journalTimer = window.setTimeout(() => {
+        entry.journalTimer = 0;
+        this.flushJournal(docId);
+      }, JOURNAL_DEBOUNCE_MS);
+    }
+
+    // Schedule idle auto-snapshot check (only snapshots when interval/step threshold is reached AND user is idle)
+    clearTimeout(entry.snapshotTimer);
+    entry.snapshotTimer = window.setTimeout(() => {
+      entry.snapshotTimer = 0;
+      this.maybeAutoSnapshot(docId, getDoc, getInfo);
+    }, AUTO_SNAPSHOT_IDLE_MS);
+  }
+
+  /** Flush queued keystroke steps to disk via fire-and-forget IPC. */
+  flushJournal(docId: number) {
+    const entry = this.docs.get(docId);
+    if (!entry || !entry.pendingSteps.length || !pref(P.versionHistory)) return;
+    // Steps only replay onto the exact doc they were made on: with no base yet, or while a snapshot is becoming the
+    // new base, they wait here (the snapshot's doc includes them, or they flush against it once it lands)
+    if (!entry.baseVersionId || entry.snapshotting) return;
+    const backend = getHistoryBackend();
+    if (!backend) return;
+    const steps = entry.pendingSteps.splice(0);
+    backend.appendJournal(entry.docKey, {
+      baseId: entry.baseVersionId,
+      steps,
+      ts: Date.now(),
+      name: entry.name,
+      path: entry.path,
+    });
+  }
+
+  /** Flush all open tabs' pending journals synchronously on pagehide/beforeunload. */
+  flushAllJournals() {
+    if (!pref(P.versionHistory)) return;
+    for (const docId of this.docs.keys()) {
+      this.flushJournal(docId);
+    }
+  }
+
+  private maybeAutoSnapshot(docId: number, getDoc: () => PMNode | null, getInfo: () => DocInfo) {
+    if (!pref(P.versionHistory)) return;
+    const entry = this.docs.get(docId);
+    if (!entry || !entry.dirtySinceSnapshot || entry.snapshotting) return;
+    const doc = getDoc();
+    if (!doc) return;
+
+    const now = Date.now();
+    const interval = doc.content.size > LARGE_DOC_SIZE ? LARGE_DOC_INTERVAL_MS : AUTO_SNAPSHOT_INTERVAL_MS;
+    const needsFirstBase = !entry.baseVersionId && entry.stepsSinceSnapshot > 0;
+    const due = needsFirstBase || now - entry.lastSnapshotAt >= interval || entry.stepsSinceSnapshot >= AUTO_SNAPSHOT_STEPS;
+    if (!due) return;
+
+    whenIdle(() => {
+      const live = this.docs.get(docId);
+      if (!live || !live.dirtySinceSnapshot || !pref(P.versionHistory)) return;
+      // User resumed typing while waiting for idle: defer so we never compete with active typing
+      if (Date.now() - live.lastEditAt < 2_500) return;
+      const curDoc = getDoc();
+      if (!curDoc) return;
+      void this.snapshotNow(docId, curDoc, getInfo(), 'auto');
+    });
+  }
+
+  /** Take an explicit snapshot immediately (used on Save, Name version, Before restore, and idle auto-checkpoints). */
+  async snapshotNow(
+    docId: number,
+    docOrGet: PMNode | (() => PMNode | null),
+    info: DocInfo,
+    kind: HistoryVersionKind,
+    customName?: string,
+    summary?: string
+  ): Promise<{ version: HistoryVersionMeta; skipped: boolean } | null> {
+    if (!pref(P.versionHistory) && kind !== 'named' && kind !== 'restore') return null;
+    const backend = getHistoryBackend();
+    if (!backend) return null;
+
+    const docKey = this.ensure(docId, info);
+    const entry = this.docs.get(docId)!;
+    if (entry.snapshotting && kind === 'auto') return null;
+
+    // the doc is read in the same synchronous block that drops the queued steps: they're all in it, and anything
+    // typed while the snapshot is written queues against it (flushJournal waits while `snapshotting`)
+    const doc = typeof docOrGet === 'function' ? docOrGet() : docOrGet;
+    if (!doc) return null;
+    entry.snapshotting = true;
+    clearTimeout(entry.journalTimer);
+    entry.journalTimer = 0;
+    const dropped = entry.pendingSteps.splice(0);
+
+    try {
+      const packed = packDocForHistory(doc, this.sentMedia);
+      const words = quickWordCount(doc);
+      const res = await backend.snapshot({
+        docKey,
+        docName: info.name || 'Untitled',
+        filePath: info.path,
+        kind,
+        name: customName,
+        words,
+        paras: doc.childCount,
+        summary,
+        doc: packed.doc,
+        mediaRefs: packed.mediaRefs,
+        media: Object.keys(packed.media).length ? packed.media : undefined,
+        clearJournal: true,
+      });
+      entry.baseVersionId = res.version.id;
+      entry.lastSnapshotAt = Date.now();
+      entry.stepsSinceSnapshot = entry.pendingSteps.length;
+      entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
+      entry.snapshotting = false;
+      this.flushJournal(docId); // edits typed while it was written
+      return res;
+    } catch {
+      entry.pendingSteps.unshift(...dropped); // the old base and journal still stand: keep the steps in line with them
+      return null;
+    } finally {
+      entry.snapshotting = false;
+    }
+  }
+
+  /**
+   * Called after an explicit Save / Save As:
+   * - If the file was previously untitled or saved to a new path, migrates its timeline to the new path's key.
+   * - Schedules a `'save'` snapshot in idle time so Cmd+S itself stays instantaneous.
+   */
+  onSave(docId: number, doc: PMNode | (() => PMNode | null), newInfo: DocInfo) {
+    if (!pref(P.versionHistory)) return;
+    const backend = getHistoryBackend();
+    if (!backend) return;
+
+    const prev = this.docs.get(docId);
+    const prevKey = prev?.docKey;
+    const nextKey = newInfo.path ? docKeyForPath(newInfo.path) : prevKey ?? newUntitledDocKey();
+    this.ensure(docId, newInfo, nextKey);
+
+    whenIdle(() => {
+      void (async () => {
+        if (prevKey && prevKey !== nextKey) {
+          try {
+            await backend.rekey(prevKey, nextKey, { name: newInfo.name, path: newInfo.path });
+          } catch { /* ignore */ }
+        }
+        await this.snapshotNow(docId, doc, newInfo, 'save');
+      })();
+    });
+  }
+
+  /** Called when a tab is closed cleanly (not a crash): cleans timers and clears dirty journal flag. */
+  onClose(docId: number) {
+    const entry = this.docs.get(docId);
+    if (!entry) return;
+    clearTimeout(entry.journalTimer);
+    clearTimeout(entry.snapshotTimer);
+    this.docs.delete(docId);
+    const backend = getHistoryBackend();
+    if (backend && entry.docKey) {
+      backend.clearJournal(entry.docKey);
+    }
+  }
+
+  /** List all saved versions for a document. */
+  async list(docId: number, info: DocInfo): Promise<HistoryListResult> {
+    const docKey = this.ensure(docId, info);
+    const backend = getHistoryBackend();
+    if (!backend) return { docKey, name: info.name, path: info.path, versions: [], journal: null, totalBytes: 0 };
+    return backend.list(docKey);
+  }
+
+  /** Load a specific version as a ProseMirror `PMNode`. */
+  async loadVersion(docKey: string, versionId: string): Promise<{ version: HistoryVersionMeta; doc: PMNode } | null> {
+    const backend = getHistoryBackend();
+    if (!backend) return null;
+    const res = await backend.load(docKey, versionId);
+    if (!res) return null;
+    return { version: res.version, doc: unpackDocFromHistory(res.doc, res.media) };
+  }
+
+  async renameVersion(docKey: string, versionId: string, name: string): Promise<HistoryVersionMeta | null> {
+    const backend = getHistoryBackend();
+    if (!backend) return null;
+    return backend.rename(docKey, versionId, name);
+  }
+
+  async deleteVersion(docKey: string, versionId: string): Promise<{ ok: boolean; remaining?: number }> {
+    const backend = getHistoryBackend();
+    if (!backend) return { ok: false };
+    return backend.deleteVersion(docKey, versionId);
+  }
+
+  async stats(): Promise<HistoryStats> {
+    const backend = getHistoryBackend();
+    if (!backend) return { docCount: 0, versionCount: 0, totalBytes: 0 };
+    return backend.stats();
+  }
+
+  async clearAll(): Promise<{ ok: boolean }> {
+    const backend = getHistoryBackend();
+    this.sentMedia.clear();
+    if (!backend) return { ok: false };
+    return backend.clearAll();
+  }
+}
+
+export const historyManager = new HistoryManager();
+
+/** Human-friendly byte formatter (e.g., "48 KB", "1.4 MB"). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

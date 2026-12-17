@@ -21,6 +21,7 @@ export const P = {
   slots: def('slots', false), // Slots workspace: three slots side by side, each a stack of files; opening a file asks which slot
   confirmClose: def('confirmClose', true),
   crashRecovery: def('crashRecovery', true),
+  versionHistory: def('versionHistory', true),
   recentCount: def('recentCount', 7), // how many files Home lists (1 to recents.ts MAX)
   usageStats: def('usageStats', true), // anonymous feature counts to PostHog (src/ui/analytics.ts)
   newName: def<'untitled' | 'speech' | 'date'>('newName', 'untitled'),

@@ -9,7 +9,7 @@ import { fixTables } from 'prosemirror-tables';
 import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
-import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { pastedText, repairedText, toggleColorMark } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
@@ -247,15 +247,20 @@ export function swapState(view: EditorView, state: EditorState) {
   view.updateState(state);
 }
 
-export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState) {
+export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
     state: doc instanceof EditorState ? doc : createState(doc),
     dispatchTransaction(tr) {
       // a live doc's remote change arrives as a replace of the whole doc: the hook narrows it to what changed
-      const next = view.state.apply(liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr);
+      const applied = liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr;
+      // applyTransaction also hands back what plugins appended (Cut's empty-line cleanup, table fixes...), which the version history journals too
+      const { state: next, transactions } = view.state.applyTransaction(applied);
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
-      if (!tr.getMeta(WINDOW_META)) onChange(view);
+      if (!tr.getMeta(WINDOW_META)) {
+        if (onTransaction) for (const t of transactions) onTransaction(t, view);
+        onChange(view);
+      }
     },
     // read again on every update, so the Check spelling setting applies at once; read mode is never
     // checked (no underlines while reading, and no guesses to click that would edit the locked doc)

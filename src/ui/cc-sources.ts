@@ -53,6 +53,8 @@ export type Ctx = {
   jump: (i: number) => void; peek: (i: number) => void;
   find: (text: string, replace: boolean) => void;
   openSettings: (page: string, query?: string) => void;
+  /** Version history overlay (nameNow opens straight to naming the current version) */
+  openVersionHistory?: (opts?: { nameNow?: boolean }) => void;
   /** open docs and recent files (the command center adds the indexed folders' files), and how to open one */
   docs?: { id: number; name: string; path?: string }[];
   recents?: Recent[];
@@ -89,6 +91,7 @@ const SYN: Record<string, string> = {
   tutorial: 'tour help onboarding guide walkthrough learn', home: 'start recent', settings: 'preferences options config', outline: 'nav pane navigation sidebar', find: 'search text look for',
   zoomIn: 'bigger magnify', zoomOut: 'smaller', zoomReset: '100% reset zoom', new: 'blank file create', open: 'docx file',
   save: 'write disk', saveAs: 'copy rename export', close: 'tab', nextDoc: 'switch tab', prevDoc: 'switch tab', recentDoc: 'switch tab last previous mru ctrl tab', recentDocBack: 'switch tab mru',
+  versionHistory: 'history versions timeline recover previous restore snapshot revision autosave journal google docs',
   pastePlain: 'plain text unformatted', condense: 'paragraph integrity spaces', changeCase: 'uppercase lowercase title caps',
   pocket: 'heading style h1', hat: 'heading style h2', block: 'heading style h3', tag: 'heading style card h4', analytic: 'analysis arg',
   undertag: 'annotation note', cite: 'citation author date', copyCite: 'citation duplicate', emphasis: 'box bold',
@@ -103,6 +106,7 @@ const SYN: Record<string, string> = {
 const TOOL_HINTS = new Map([
   ...[...DOC_TOOLS, ...CARD_TOOLS].flatMap((s) => s.items.map((it) => [it.id, it.hint] as const)),
   ['sendToSpeech', 'Copy the selection, or the card or section at the caret, into the speech doc'],
+  ['versionHistory', 'Browse, compare and restore previous versions of this file'],
   ['compareText', 'Two texts side by side with the differences marked. The selection becomes Text 1'],
 ]);
 const keyWords = (k: string) => (k ? `${k} ${keyText(k)}` : '');
@@ -139,6 +143,9 @@ export function commandEntries(ctx: Ctx): Entry[] {
     { key: 'x:brushH', label: 'Highlight paintbrush', group: 'Format', keywords: 'brush paint drag highlighter', hint: 'Every stretch you select next gets highlighted, or cleared if it already has that color. Esc stops', run: () => ctx.run(brush('highlight')) },
     { key: 'x:brushS', label: 'Background color paintbrush', group: 'Format', keywords: 'brush paint shading', hint: 'Every stretch you select next gets the background color, or loses it if it already has it. Esc stops', run: () => ctx.run(brush('shading')) },
     { key: 'x:speechDoc', label: ctx.isSpeech ? 'Stop using this file as the speech doc' : 'Make this file the speech doc', group: 'Speech', keywords: 'speech doc mark', run: () => { ctx.toggleSpeech(); return true; } },
+    ...(ctx.openVersionHistory ? [
+      { key: 'x:nameVersion', label: 'Name current version', group: 'Files', keywords: 'history version snapshot checkpoint bookmark save timeline', hint: 'Save a named checkpoint of this document in Version history', run: () => { ctx.openVersionHistory?.({ nameNow: true }); return true; } },
+    ] : []),
     { key: 'x:timer', label: 'Start or pause the speech timer', group: 'Speech', keywords: 'clock countdown stopwatch', run: () => { timer({ which: 'speech', op: 'toggle' }); return true; } },
     { key: 'x:timerReset', label: 'Reset the speech timer', group: 'Speech', keywords: 'clock countdown', run: () => { timer({ which: 'speech', op: 'reset' }); return true; } },
     { key: 'x:timerWindow', label: 'Open the timer window', group: 'Speech', keywords: 'clock countdown stopwatch prep round speeches', run: () => { timer({ which: 'speech', op: 'open' }); return true; } },
@@ -210,6 +217,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.beep, 'Timer sound', 'general', 'Two short tones when a timer reaches zero.'),
     tog(P.confirmClose, 'Unsaved changes confirmation', 'general', 'Ask before closing a file or quitting with unsaved changes.'),
     tog(P.crashRecovery, 'Crash recovery', 'general', 'Keep a copy of open files, brought back if Falcon closes unexpectedly.'),
+    tog(P.versionHistory, 'Version history', 'general', 'Save a per-file timeline and crash journal on disk so you can compare and restore previous versions.'),
     { id: P.recentCount.key, label: 'Recent files', page: 'general', query: 'Recent files count Home list', hint: 'Type it in Settings.', link: true, get: () => String(pref(P.recentCount)), set: () => {} },
     pick(P.newName, 'Name new files', 'general', (['untitled', 'speech', 'date'] as const).map((h) => [h, newFileName(h)]), 'What an Untitled document is called when you first save it.'),
     tog(P.aiOn, 'AI features', 'ai', 'Format cites with AI, on your own API key. Off by default.'),

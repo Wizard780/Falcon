@@ -25,6 +25,78 @@ export type WindowOpen = { path?: string; card?: CardSpot; alone?: boolean; back
 /** restore: this launch follows an update's restart, so last session's files come back whatever Restore open files says. */
 export type WindowStart = { slot: string; alone?: boolean; path?: string; card?: CardSpot; backup?: string; caretEnd?: boolean; restore?: boolean };
 export type SpeechAnswer = { ok: boolean; error?: string; docTitle?: string; undo?: string; note?: string };
+export type HistoryVersionKind = 'open' | 'auto' | 'save' | 'named' | 'restore' | 'crash';
+export type HistoryVersionMeta = {
+  id: string;
+  ts: number;
+  kind: HistoryVersionKind;
+  name?: string;
+  hash: string;
+  words: number;
+  paras: number;
+  deltaWords: number;
+  summary: string;
+  size: number;
+};
+export type HistoryJournalMeta = {
+  baseId: string | null;
+  updatedAt: number;
+  steps: number;
+  dirty: boolean;
+};
+export type HistoryListResult = {
+  docKey: string;
+  name: string;
+  path?: string;
+  updatedAt?: number;
+  versions: HistoryVersionMeta[];
+  journal: HistoryJournalMeta | null;
+  totalBytes: number;
+};
+export type HistorySnapshotReq = {
+  docKey: string;
+  docName?: string;
+  filePath?: string;
+  kind: HistoryVersionKind;
+  name?: string;
+  ts?: number;
+  words: number;
+  paras: number;
+  summary?: string;
+  doc: unknown;
+  mediaRefs: string[];
+  media?: Record<string, string>;
+  clearJournal?: boolean;
+};
+export type HistoryLoadResult = {
+  version: HistoryVersionMeta;
+  doc: unknown;
+  media: Record<string, string>;
+} | null;
+export type HistoryJournalLoadResult = {
+  baseId: string;
+  baseDoc: unknown;
+  baseMedia: Record<string, string>;
+  baseVersion: HistoryVersionMeta;
+  batches: { ts: number; steps: unknown[] }[];
+  updatedAt: number;
+  dirty: boolean;
+} | null;
+export type HistoryStats = { docCount: number; versionCount: number; totalBytes: number };
+export type HistoryBridge = {
+  appendJournal: (docKey: string, payload: { baseId: string | null; steps: unknown[]; ts: number; name?: string; path?: string }) => void;
+  clearJournal: (docKey: string) => void;
+  snapshot: (req: HistorySnapshotReq) => Promise<{ version: HistoryVersionMeta; skipped: boolean; promoted?: boolean }>;
+  list: (docKey: string) => Promise<HistoryListResult>;
+  load: (docKey: string, versionId: string) => Promise<HistoryLoadResult>;
+  loadJournal: (docKey: string) => Promise<HistoryJournalLoadResult>;
+  rename: (docKey: string, versionId: string, name: string) => Promise<HistoryVersionMeta | null>;
+  deleteVersion: (docKey: string, versionId: string) => Promise<{ ok: boolean; remaining?: number }>;
+  deleteDoc: (docKey: string) => Promise<{ ok: boolean }>;
+  rekey: (fromKey: string, toKey: string, info?: { name?: string; path?: string }) => Promise<{ ok: boolean; merged?: number }>;
+  stats: () => Promise<HistoryStats>;
+  clearAll: () => Promise<{ ok: boolean }>;
+};
 export type FalconBridge = {
   readClipboardText?: () => Promise<string>;
   /** A picked file; a PDF comes without a path (it opens to read, and "Edit as document" makes a new .docx of it). */
@@ -115,6 +187,8 @@ export type FalconBridge = {
   aiAsk?: (req: { provider: string; system: string; text: string; model: string; maxTokens: number }) => Promise<{ text?: string; error?: string; stop?: boolean }>;
   /** The spelling dictionary (the system's on a Mac, plus Add to Dictionary words). With no dictionary loaded it says false for everything. */
   isWordMisspelled?: (word: string) => boolean;
+  /** Per-file version history + keystroke journaling on disk (electron/history.cjs). */
+  history?: HistoryBridge;
   platform?: string;
 };
 /** The relay is up at `url` (`created`: on a workers.dev subdomain made just now), or why not: an error code, and what Cloudflare said. */

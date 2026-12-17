@@ -112,6 +112,24 @@ const starts = (text: string) => {
   return out;
 };
 
+/** One swapped pair of neighbouring letters at a word start ("hisotry" in "history", "verison" in "version"). */
+function transposed(w: string, text: string): boolean {
+  if (w.length < 4) return false;
+  // every letter has to be there somewhere: most rows stop here, with no allocation
+  for (let k = 0; k < w.length; k++) if (text.indexOf(w[k]) < 0) return false;
+  for (let s = 0; s + w.length <= text.length; s++) {
+    if (isCcBoundary(text.charCodeAt(s)) || (s > 0 && !isCcBoundary(text.charCodeAt(s - 1)))) continue; // word starts only
+    let swapped = false, ok = true;
+    for (let k = 0; k < w.length; k++) {
+      if (text[s + k] === w[k]) continue;
+      if (!swapped && k + 1 < w.length && text[s + k] === w[k + 1] && text[s + k + 1] === w[k]) { swapped = true; k++; }
+      else { ok = false; break; }
+    }
+    if (ok && swapped) return true;
+  }
+  return false;
+}
+
 /** How well one query word hits `text` (lowercase). 0 = not at all. */
 export function wordScore(w: string, text: string): number {
   const i = text.indexOf(w);
@@ -125,7 +143,7 @@ export function wordScore(w: string, text: string): number {
   // Quick subsequence filter before scanning boundaries
   for (let wi = 0, p = 0; wi < wlen; wi++) {
     p = text.indexOf(w[wi], p);
-    if (p < 0) return 0;
+    if (p < 0) return transposed(w, text) ? 25 : 0;
     p++;
   }
   // initials: "sh" is Standardize Highlighting, "cwp" Condense With Pilcrows
@@ -143,7 +161,7 @@ export function wordScore(w: string, text: string): number {
       if (j === wlen) return 30;
     }
   }
-  return 0;
+  return transposed(w, text) ? 25 : 0;
 }
 
 /** Recently run rows, most recent first. Kept per machine, not a setting. */

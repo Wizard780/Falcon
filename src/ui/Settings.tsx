@@ -21,7 +21,8 @@ import { safeSet } from './storage';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { P, onPrefs, pref, resetPrefs, setPref, setWorkspace, workspace, type Pref } from '../editor/prefs';
 import { newFileName, speechFileName } from './files';
-import { bridge, setActiveColor, type IndexFolder, type IndexedFile, type LinkedApp } from '../editor/host';
+import { bridge, setActiveColor, type HistoryStats, type IndexFolder, type IndexedFile, type LinkedApp } from '../editor/host';
+import { formatBytes, historyManager } from '../editor/version-history';
 import { collectHits, hiddenTest, rankHits, type FileHit } from './file-search';
 import { qcPrefix } from '../editor/quick-cards/match';
 import { loadCards } from '../editor/quick-cards/store';
@@ -208,6 +209,14 @@ export function Settings(props: Props) {
   // the spelling dictionary lives in the desktop app's session too
   const [words, setWords] = useState<string[]>([]);
   useEffect(() => { if (props.open && bridge.dictionaryWords) bridge.dictionaryWords().then(setWords, () => {}); }, [props.open]);
+  const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  useEffect(() => {
+    if (!props.open) return;
+    let live = true;
+    void historyManager.stats().then((s) => { if (live) setHistoryStats(s); }, () => {});
+    return () => { live = false; };
+  }, [props.open]);
   useEffect(() => onPrefs(() => setSpecTick((t) => t + 1)), []);
   // apps that asked to send cards in (Nimbus...), kept by the main process
   const [linked, setLinked] = useState<LinkedApp[]>([]);
@@ -463,6 +472,17 @@ export function Settings(props: Props) {
       ['Files', [
         tog(P.confirmClose, 'Unsaved changes confirmation', 'Ask before closing a file or quitting with unsaved changes.'),
         tog(P.crashRecovery, 'Crash recovery', 'Keep a copy of open files, brought back if Falcon closes unexpectedly.'),
+        tog(P.versionHistory, 'Version history', `Save a per-file timeline and keystroke crash journal on disk. Open from ${keyLabel('commands')} (“history”).`),
+        ...(historyStats && historyStats.versionCount > 0 ? [{
+          label: 'Version history storage',
+          hint: `${historyStats.versionCount.toLocaleString('en-US')} ${historyStats.versionCount === 1 ? 'version' : 'versions'} across ${historyStats.docCount} ${historyStats.docCount === 1 ? 'file' : 'files'} · ${formatBytes(historyStats.totalBytes)} on disk.`,
+          control: (
+            <button className="st-btn" disabled={clearingHistory} onClick={() => {
+              setClearingHistory(true);
+              void historyManager.clearAll().then(() => historyManager.stats()).then((s) => { setHistoryStats(s); }).finally(() => setClearingHistory(false));
+            }}>{clearingHistory ? 'Clearing…' : 'Clear history'}</button>
+          ),
+        }] : []),
         { label: 'Recent files', hint: `How many files Home lists, up to ${MAX_RECENTS}.`, control: <CountField key={P.recentCount.key} p={P.recentCount} label="Recent files" min={1} max={MAX_RECENTS} unit="files" /> },
         { label: 'Name new files', hint: 'What an Untitled document is called when you first save it.', control:
           select('Name new files', pref(P.newName), (['untitled', 'speech', 'date'] as const).map((h) => [h, newFileName(h)]), (h) => setPref(P.newName, h as 'untitled')) },

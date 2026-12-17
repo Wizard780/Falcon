@@ -178,6 +178,7 @@ bind('Files', [
   { id: 'markSpeech', label: 'Make this the speech doc, or stop' }, // CardMirror's Mark / Unmark Active Doc as the Speech Doc
   { id: 'maxPane', label: 'Full screen this file in the split, or back' },
   { id: 'save', label: 'Save', key: 'Mod-s' }, { id: 'saveAs', label: 'Save As', key: 'Mod-Shift-s' }, { id: 'close', label: 'Close document', key: 'Mod-w' },
+  { id: 'versionHistory', label: 'Version history' },
   // hold Ctrl and tap Tab to walk the switcher; let go to open the lit doc. A quick tap flips between the last two
   { id: 'recentDoc', label: 'Switch to recent document', key: 'Ctrl-Tab' }, { id: 'recentDocBack', label: 'Switch to recent document, backward', key: 'Ctrl-Shift-Tab' },
   { id: 'nextDoc', label: 'Next open document' }, { id: 'prevDoc', label: 'Previous open document' },
