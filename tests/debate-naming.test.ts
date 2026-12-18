@@ -18,12 +18,15 @@ import {
 } from '../src/debate/naming';
 import {
   formatDebateAccountLabel,
+  formatCircuitLabel,
   friendlyDebateError,
   getActiveRound,
   getDemoRound,
   getScoutCaselist,
+  getWikiScope,
   setActiveRound,
   setScoutCaselist,
+  setWikiScope,
 } from '../src/debate/state';
 
 const M = schema.marks;
@@ -506,6 +509,22 @@ describe('friendlyDebateError and debate state helpers', () => {
     expect(getScoutCaselist()).toBe('hspf26');
     setScoutCaselist('hsld26');
     expect(getScoutCaselist()).toBe('hsld26');
+
+    // Wiki scope defaults to [scoutCaselist, 'openev'] and persists updates
+    expect(getWikiScope()).toEqual(['hsld26', 'openev']);
+    setWikiScope(['hspf26', 'hspolicy26', 'openev']);
+    expect(getWikiScope()).toEqual(['hspf26', 'hspolicy26', 'openev']);
+  });
+
+  it('formats caselist slugs into clean, human-readable circuit labels', () => {
+    expect(formatCircuitLabel('ndtceda26')).toBe('College Policy');
+    expect(formatCircuitLabel('hspolicy26')).toBe('HS Policy');
+    expect(formatCircuitLabel('hsld26')).toBe('HS LD');
+    expect(formatCircuitLabel('hspf26')).toBe('HS PF');
+    expect(formatCircuitLabel('nfald26')).toBe('NFA LD');
+    expect(formatCircuitLabel('openev')).toBe('OpenEv');
+    expect(formatCircuitLabel('openev-2026')).toBe('OpenEv');
+    expect(formatCircuitLabel('custom26', 'Custom Circuit 25–26')).toBe('Custom Circuit');
   });
 
   it('formats the debate account label with display name first and clean email-prefix fallback', () => {

@@ -2453,7 +2453,7 @@ export function App() {
   return (
     <div ref={appRef} className={`app${showOutline ? '' : ' no-outline'}`} style={{ '--ink': ink } as React.CSSProperties}>
       <div className="covered" inert={modal}>
-      <Rail home={homeOpen} settings={settingsOpen} debate={debateOpen} debateActive={!!activeRound} debateLoggedIn={debateLoggedIn}
+      <Rail home={homeOpen} settings={settingsOpen} debate={debateOpen}
         docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc} onMove={moveDoc}
         group={slotsOn ? null : group} onSplit={splitWith} onUnjoin={unjoin} flash={flash}
         sd={sdTabs.map((x) => ({ key: x.key, on: sdLit === x.key, name: x.pdf?.name ?? x.info.room?.name ?? 'SpeechDrop', fresh: x.info.fresh, pdf: !!x.pdf }))} onSd={showSd} onSdClose={closeSd}
@@ -2647,7 +2647,7 @@ const clock = (sec: number) => { const s = Math.round(sec); return `${Math.floor
 type DocRow = { id: number; name: string; path?: string; dirty: boolean; speech: boolean };
 /** A SpeechDrop tab's row: lit or not, the room's name, and how many files came that you haven't seen. */
 type SdRow = { key: number; on: boolean; name: string; fresh: number; pdf?: boolean };
-function Rail(props: { home: boolean; settings: boolean; debate: boolean; debateActive: boolean; debateLoggedIn: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onMove: (id: number, to: number) => void;
+function Rail(props: { home: boolean; settings: boolean; debate: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onMove: (id: number, to: number) => void;
   group: number[] | null; onSplit: (id: number) => void; onUnjoin: () => void; flash: (m: string) => void; sd: SdRow[]; onSd: (key: number) => void; onSdClose: (key: number) => void; onHome: () => void; onSettings: () => void; onDebate: () => void; cards: number; invites: number; onSharing: () => void; update: UpdateInfo | null; onUpdate: () => void; checking: boolean; onCheck?: () => void }) {
   // hovering the file icons slides the files panel out beside the rail, its rows level with the
   // icons, so it reads as the rail widening to show every name
@@ -2884,12 +2884,7 @@ function Rail(props: { home: boolean; settings: boolean; debate: boolean; debate
         </div>
       )}
       <div className="grow" />
-      <button className="fs-b" title="Tabroom & Caselist: rounds, judge paradigms, scouting, wiki search and disclosure"
-        aria-label="Tabroom & Caselist" data-on={props.debate || undefined} onClick={props.onDebate}>
-        <SvgIcon name="globe" />
-        <span className="lbl">Tabroom</span>
-        {(props.debateActive || props.debateLoggedIn) && <i className={`db-rail-dot${props.debateActive ? ' live' : ''}`} aria-hidden="true" />}
-      </button>
+      <DebateButton on={props.debate} onClick={props.onDebate} />
       <SharingButton cards={props.cards} invites={props.invites} onClick={props.onSharing} />
       {props.update ? <UpdateButton u={props.update} onInstall={props.onUpdate} />
         : props.onCheck && <CheckButton checking={!!props.checking} onCheck={props.onCheck} />}
@@ -2899,6 +2894,20 @@ function Rail(props: { home: boolean; settings: boolean; debate: boolean; debate
         title="Rail width: drag to show file names, double-click to reset"
         onPointerDown={grab} onDoubleClick={() => resize(RAIL_MIN)} onKeyDown={step} />}
     </nav>
+  );
+}
+
+/** Tabroom & Caselist: the globe tilts onto its axis and turns its meridians once on hover (debate.css: .debate-b). */
+function DebateButton({ on, onClick }: { on: boolean; onClick: () => void }) {
+  const [spin, setSpin] = useState(false);
+  return (
+    <button className="fs-b debate-b" title="Tabroom & Caselist: rounds, judge paradigms, scouting, wiki search and disclosure"
+      aria-label="Tabroom & Caselist" data-on={on || undefined} data-spin={spin || undefined}
+      onMouseEnter={() => { if (!reducedMotion()) setSpin(true); }}
+      onAnimationEnd={(e) => { if (!e.animationName || e.animationName === 'globe-cross') setSpin(false); }}
+      onClick={onClick}>
+      <SvgIcon name="globe" /><span className="lbl">Tabroom</span>
+    </button>
   );
 }
 
