@@ -41,7 +41,7 @@ function makeMockDebateBridge(uploadSpy: ReturnType<typeof vi.fn>): DebateBridge
         : [{ school: 'HoraceMann', team: 'ErCh', label: 'Horace Mann ErCh' }],
     })),
     scout: vi.fn(async () => ({ ok: true as const, caselist: null, match: null, candidates: [] })),
-    getTeam: vi.fn(async () => ({ ok: true as const, rounds: [], cites: [], notes: '' })),
+    getTeam: vi.fn(async () => ({ ok: true as const, notes: '', rounds: [], cites: [] })),
     searchTeams: vi.fn(async () => ({ ok: true as const, teams: [] })),
     searchLocal: vi.fn(async () => ({ ok: true as const, hits: [], totalIndexed: 0 })),
     syncIndex: vi.fn(async () => ({ ok: true as const, recentCount: 0, openevCount: 0, totalIndexed: 0 })),

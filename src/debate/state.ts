@@ -4,6 +4,7 @@ import type { CaselistTarget, TabroomRound } from './types';
 const ACTIVE_ROUND_KEY = 'falcon.debate.activeRound';
 const CASELIST_TARGET_KEY = 'falcon.debate.caselistTarget';
 const SCOUT_CASELIST_KEY = 'falcon.debate.scoutCaselist';
+const WIKI_SCOPE_KEY = 'falcon.debate.wikiScope';
 const PARADIGM_STRIP_HIDDEN_KEY = 'falcon.debate.paradigmStripHidden';
 const DEFAULT_SCOUT_CASELIST = 'hspf26';
 
@@ -41,6 +42,40 @@ export function setScoutCaselist(c: string): void {
   const v = c.trim();
   if (!v) safeRemove(SCOUT_CASELIST_KEY);
   else safeSet(SCOUT_CASELIST_KEY, v);
+}
+
+export function getWikiScope(): string[] {
+  const saved = readJson<unknown>(WIKI_SCOPE_KEY, null);
+  if (Array.isArray(saved)) {
+    const clean = Array.from(new Set(saved.map((x) => String(x || '').trim()).filter(Boolean)));
+    if (clean.length) return clean;
+  }
+  const primary = getScoutCaselist();
+  return primary === 'openev' ? ['openev'] : [primary, 'openev'];
+}
+
+export function setWikiScope(scope: string[]): void {
+  const clean = Array.from(new Set(scope.map((x) => String(x || '').trim()).filter(Boolean)));
+  if (!clean.length) safeRemove(WIKI_SCOPE_KEY);
+  else safeSet(WIKI_SCOPE_KEY, JSON.stringify(clean));
+}
+
+/** Human-readable circuit label for caselist slugs (e.g. `ndtceda26` -> `College Policy`). */
+export function formatCircuitLabel(name: string, fallbackLabel?: string): string {
+  const raw = String(name || '').trim();
+  const low = raw.toLowerCase();
+  if (!low) return fallbackLabel?.trim() || '';
+  if (/^openev(?:[-_]?\d*)?$/.test(low)) return 'OpenEv';
+  if (/^ndtceda\d*$/.test(low)) return 'College Policy';
+  if (/^hspolicy\d*$/.test(low)) return 'HS Policy';
+  if (/^hsld\d*$/.test(low)) return 'HS LD';
+  if (/^hspf\d*$/.test(low)) return 'HS PF';
+  if (/^nfald\d*$/.test(low)) return 'NFA LD';
+  const fb = (fallbackLabel ?? '').trim();
+  if (fb && fb.toLowerCase() !== low) {
+    return fb.replace(/\s+(?:20\d{2}(?:\s*[-–]\s*(?:20)?\d{2})?|\d{2}\s*[-–]\s*\d{2})$/, '').trim() || fb;
+  }
+  return raw;
 }
 
 export function getParadigmStripHidden(): boolean {

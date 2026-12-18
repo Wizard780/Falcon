@@ -17,16 +17,21 @@ const {
   MAX_UPLOAD_BYTES,
   getRateLimitStatus,
   resetRateLimiter,
+  updateRateLimitFromHeaders,
   parseOpponent,
   codeMatches,
   schoolScore,
   pickTeam,
   parseReport,
+  formatSearchQuery,
+  parseOpenEvTags,
+  humanizeFilename,
   compareCaselistRounds,
   sortCaselistRounds,
   searchTeamsZeroQuota,
   scoutOpponent,
   getTeam,
+  syncRecentAndOpenEv,
   searchWiki,
   formatCaselistFilename,
   uploadRound,
@@ -1034,6 +1039,275 @@ describe('rate-limit-proof search and upload (caselist.cjs)', () => {
     );
     expect(progressEvents.some((e) => e.status === 'waiting' && (e.waitingMs ?? 0) > 0)).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('syncs multiple circuits, parses OpenEv camps/tags, humanizes filenames, enriches recent teams, and skips when fresh', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+    const calledUrls: string[] = [];
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      calledUrls.push(url);
+      if (url.endsWith('/caselists/hspf26/recent')) {
+        return mockResponse([
+          {
+            round_id: 501,
+            tournament: 'TOC 2026',
+            round: '4',
+            side: 'A',
+            opponent: 'Horace Mann ErCh',
+            school_name: 'Cranbrook',
+            school_display_name: 'Cranbrook',
+            team_name: 'FoZh',
+            team_display_name: 'Cranbrook FoZh',
+            opensource: 'hspf26/Cranbrook/FoZh/Cranbrook-FoZh-Aff-CarbonTax-TOC.docx',
+            updated_at: '2026-12-18T12:00:00Z',
+          },
+        ]);
+      }
+      if (url.endsWith('/caselists/hsld26/recent')) {
+        return mockResponse([]);
+      }
+      if (url.endsWith('/openev')) {
+        return mockResponse([
+          {
+            openev_id: 88,
+            name: 'Politics Elections DA',
+            camp: 'UM7',
+            lab: 'Lab A',
+            year: 2026,
+            tags: '{"da":true,"pol":true,"aff":false}',
+            path: 'openev/2026/UM7/Politics_Elections_DA.docx',
+            updated_at: '2026-08-01T00:00:00Z',
+          },
+        ]);
+      }
+      if (url.endsWith('/caselists/hspf26/schools/Cranbrook/teams/FoZh/rounds')) {
+        return mockResponse([
+          {
+            round_id: 501,
+            tournament: 'TOC 2026',
+            round: '4',
+            side: 'A',
+            opponent: 'Horace Mann ErCh',
+            judge: 'Anthony Trufanov',
+            report: '1AC -- Carbon Tax Advantage, Grid Resilience\n2AR -- Carbon Tax Advantage\n[W]',
+            opensource: 'hspf26/Cranbrook/FoZh/Cranbrook-FoZh-Aff-CarbonTax-TOC.docx',
+            updated_at: '2026-12-18T12:00:00Z',
+          },
+        ]);
+      }
+      if (url.endsWith('/caselists/hspf26/schools/Cranbrook/teams/FoZh/cites')) {
+        return mockResponse([
+          {
+            cite_id: 901,
+            round_id: 501,
+            title: 'Grid Resilience Impact',
+            cites: 'Nordhaus 25 — decarbonization prevents tipping points',
+            side: 'A',
+            tournament: 'TOC 2026',
+            round: '4',
+          },
+        ]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const first = await syncRecentAndOpenEv(
+      'tok',
+      { caselists: ['hspf26', 'hsld26', 'openev'], ifStale: true },
+      { store, fetchImpl },
+    );
+    expect(first.skipped).toBe(false);
+    expect(first.recentCount).toBe(1);
+    expect(first.openevCount).toBe(1);
+    expect(first.enrichedTeams).toBe(1);
+    // 1 OpenEv + 1 deduplicated round (upgraded in place from /recent by getTeam) + 1 cite = 3 total
+    expect(first.totalIndexed).toBe(3);
+    expect(calledUrls.some((u) => u.includes('/search'))).toBe(false);
+
+    // OpenEv JSON tags and camp codes are expanded into readable text, never raw JSON
+    expect(parseOpenEvTags('{"da":true,"pol":true,"aff":false}')).toEqual(['Disadvantages', 'Politics']);
+    expect(humanizeFilename('hspf26/Cranbrook/FoZh/Cranbrook-FoZh-Aff-CarbonTax.docx')).toBe(
+      'Cranbrook Fo Zh Aff Carbon Tax',
+    );
+    const openEvHits = await store.searchLocalIndex({ query: 'Michigan Disadvantages', caselists: ['openev'] });
+    expect(openEvHits.hits).toHaveLength(1);
+    expect(openEvHits.hits[0].snippet).toContain('Michigan');
+    expect(openEvHits.hits[0].snippet).toContain('Disadvantages');
+    expect(openEvHits.hits[0].snippet).not.toContain('{"da"');
+
+    // Enriched round report and cites are searchable locally without hitting /v1/search
+    const citeHits = await store.searchLocalIndex({ query: 'Nordhaus tipping', caselists: ['hspf26'] });
+    expect(citeHits.hits).toHaveLength(1);
+    expect(citeHits.hits[0].title).toBe('Grid Resilience Impact');
+
+    const roundHits = await store.searchLocalIndex({ query: 'Grid Resilience', caselists: ['hspf26'] });
+    expect(roundHits.hits.length).toBeGreaterThanOrEqual(2); // both enriched round + cite
+
+    // Subsequent stale-check sync skips all network calls while fresh
+    const callsBeforeSkip = fetchImpl.mock.calls.length;
+    const skipped = await syncRecentAndOpenEv(
+      'tok',
+      { caselists: ['hspf26', 'hsld26', 'openev'], ifStale: true },
+      { store, fetchImpl },
+    );
+    expect(skipped.skipped).toBe(true);
+    expect(skipped.totalIndexed).toBe(3);
+    expect(fetchImpl.mock.calls.length).toBe(callsBeforeSkip);
+
+    // Force re-syncing /recent does NOT downgrade enriched round snippet back to sparse stub
+    await syncRecentAndOpenEv(
+      'tok',
+      { caselists: ['hspf26'], enrichTeams: false, force: true },
+      { store, fetchImpl },
+    );
+    const afterRecent = await store.searchLocalIndex({ query: 'Carbon Tax Advantage', caselists: ['hspf26'] });
+    expect(afterRecent.hits).toHaveLength(1);
+    expect(afterRecent.hits[0].kind).toBe('round');
+    expect(afterRecent.hits[0].snippet).toContain('Carbon Tax Advantage');
+  });
+
+  it('reuses full superset cache for narrower circuit scopes, maps openev shard, persists live hits locally, and sanitizes queries', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+
+    expect(formatSearchQuery('US-China? trade + tariffs!')).toBe('"US-China trade tariffs"');
+    expect(formatSearchQuery('warming')).toBe('warming');
+
+    const shardsRequested: string[] = [];
+    const fetchImpl = vi.fn(async (url: string) => {
+      const parsed = new URL(url);
+      shardsRequested.push(parsed.searchParams.get('shard') ?? '');
+      return mockResponse([
+        {
+          type: 'file',
+          caselist: 'hspf26',
+          school: 'Cranbrook',
+          team: 'FoZh',
+          team_display_name: 'Cranbrook FoZh',
+          download_path: 'hspf26/Cranbrook/FoZh/NuclearDet.docx',
+          title: 'Nuclear Deterrence Aff',
+          snippet: '<b>nuclear</b> stability prevents escalation',
+        },
+        {
+          type: 'team',
+          caselist: 'hsld26',
+          school: 'Greenhill',
+          team: 'XY',
+          team_display_name: 'Greenhill XY',
+          path: 'hsld26/Greenhill/XY',
+        },
+        {
+          type: 'file',
+          shard: 'openev-2026',
+          year: 2026,
+          download_path: 'openev/2026/DDI/Nuclear_DA.docx',
+          title: 'Nuclear DA',
+          snippet: '<b>nuclear</b> war impact file',
+        },
+      ]);
+    });
+
+    const wide = await searchWiki(
+      'tok',
+      { query: 'nuclear', caselists: ['hspf26', 'hsld26', 'openev'], includeLocal: false },
+      { store, fetchImpl },
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(shardsRequested[0]).toMatch(/^\(hsld26 OR hspf26 OR openev-\d{4}\)$/);
+    expect(wide.hits.find((h: { type: string }) => h.type === 'team')).toEqual(
+      expect.objectContaining({ type: 'team', caselist: 'hsld26', school: 'Greenhill', team: 'XY', path: null }),
+    );
+    expect(wide.hits.find((h: { caselist: string }) => h.caselist === 'openev')).toEqual(
+      expect.objectContaining({ type: 'openev', caselist: 'openev', title: 'Nuclear DA' }),
+    );
+
+    // Narrowing to a subset of circuits reuses the full superset cache with 0 network calls
+    const pfSubset = await searchWiki(
+      'tok',
+      { query: 'nuclear', caselists: ['hspf26'], includeLocal: false },
+      { store, fetchImpl },
+    );
+    expect(pfSubset.fromCache).toBe(true);
+    expect(pfSubset.hits.map((h: { caselist: string }) => h.caselist)).toEqual(['hspf26']);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const openEvSubset = await searchWiki(
+      'tok',
+      { query: 'nuclear', caselists: ['openev'], includeLocal: false },
+      { store, fetchImpl },
+    );
+    expect(openEvSubset.fromCache).toBe(true);
+    expect(openEvSubset.hits.map((h: { caselist: string }) => h.caselist)).toEqual(['openev']);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Live hits were persisted into the local index for instant future lookups
+    const localAfter = await store.searchLocalIndex({ query: 'stability escalation', caselists: ['hspf26'] });
+    expect(localAfter.hits).toHaveLength(1);
+    expect(localAfter.hits[0].path).toBe('hspf26/Cranbrook/FoZh/NuclearDet.docx');
+  });
+
+  it('deduplicates concurrent identical searches, respects server limits > 4, and degrades gracefully on persistent 429', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+
+    // Missing rate-limit headers must not clobber remaining to 0 (Number(null) === 0 bug)
+    updateRateLimitFromHeaders('api', new Headers());
+    expect(getRateLimitStatus().api.remaining).toBe(1500);
+    updateRateLimitFromHeaders('search', new Headers());
+    expect(getRateLimitStatus().search.remaining).toBe(4);
+
+    // Respect higher server-advertised x-ratelimit-limit without hard-clamping to 4
+    updateRateLimitFromHeaders('search', new Headers({
+      'x-ratelimit-limit': '10',
+      'x-ratelimit-remaining': '9',
+      'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+    }));
+    expect(getRateLimitStatus().search.limit).toBe(10);
+    expect(getRateLimitStatus().search.remaining).toBe(9);
+    resetRateLimiter();
+
+    // Concurrent identical searchWiki calls coalesce into a single /v1/search request
+    let resolveReq!: () => void;
+    const gate = new Promise<void>((r) => { resolveReq = r; });
+    const sharedFetch = vi.fn(async () => {
+      await gate;
+      return mockResponse([{ type: 'file', download_path: 'hspf26/A/AB/Coalesced.docx', title: 'Coalesced' }]);
+    });
+    const p1 = searchWiki('tok', { query: 'coalesce', caselists: ['hspf26'], includeLocal: false }, { store, fetchImpl: sharedFetch });
+    const p2 = searchWiki('tok', { query: 'coalesce', caselists: ['hspf26'], includeLocal: false }, { store, fetchImpl: sharedFetch });
+    resolveReq();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(sharedFetch).toHaveBeenCalledTimes(1);
+    expect(r1.hits).toEqual(r2.hits);
+
+    // Persistent 429 preserves instant local hits instead of throwing them away
+    resetRateLimiter();
+    await store.upsertLocalEntries([
+      {
+        id: 'openev:77',
+        kind: 'openev',
+        caselist: 'openev',
+        title: 'AI Governance Aff',
+        snippet: 'Dartmouth DDI · Affirmatives · 2026',
+        path: 'openev/2026/DDI/AI_Gov.docx',
+      },
+    ]);
+    const always429 = vi.fn(async () =>
+      mockResponse({ message: 'Too many requests' }, {
+        status: 429,
+        headers: { 'retry-after': '0.02', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Date.now() + 20) },
+      }),
+    );
+    const degraded = await searchWiki(
+      'tok',
+      { query: 'AI Governance', caselists: ['openev'], includeLocal: true },
+      { store, fetchImpl: always429 },
+    );
+    expect(degraded.rateLimited).toBe(true);
+    expect(degraded.localHits).toHaveLength(1);
+    expect(degraded.localHits[0].title).toBe('AI Governance Aff');
   });
 
   it('uploads JSON payload with base64 opensource and redirect: manual, and handles >10MB, 302, and 400 errors', async () => {
