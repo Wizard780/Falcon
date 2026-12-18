@@ -76,8 +76,8 @@ svg { flex: none; }
 /* the files panel: hovering the file icons slides it out beside the rail, every row level with its icon */
 .files { position: fixed; z-index: 1; top: 8px; bottom: 8px; left: calc(var(--strip-w) + 4px); width: 280px; border-radius: 20px; background: var(--u-deep);
   box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px;
-  opacity: 0; pointer-events: none; transition: opacity 150ms ease-out; }
-.files[data-open] { opacity: 1; pointer-events: auto; }
+  opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, visibility 0s 150ms; }
+.files[data-open] { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, visibility 0s; }
 .files-h { position: absolute; left: 22px; right: 22px; height: 36px; display: flex; align-items: center; justify-content: space-between; }
 .files-h b { font-size: 16px; font-weight: 500; }
 .files-h span { font: 12px var(--mono); color: var(--u-mut); }
@@ -127,8 +127,8 @@ svg { flex: none; }
 .upd[data-state="error"] .upd-dot { background: var(--ink-ui); }
 .upd-card { position: fixed; z-index: 1; left: calc(var(--strip-w) + 4px); width: 340px; padding: 18px 20px; border-radius: 20px; background: var(--u-deep);
   box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px; line-height: 1.45;
-  opacity: 0; transform: translateX(-8px); pointer-events: none; transition: opacity 150ms ease-out, transform 220ms var(--u-ease); }
-.upd-card[data-open] { opacity: 1; transform: none; pointer-events: auto; }
+  opacity: 0; transform: translateX(-8px); pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s 220ms; }
+.upd-card[data-open] { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s; }
 .upd-card b { display: block; font-size: 16px; font-weight: 500; }
 .upd-v { display: block; margin-top: 4px; font: 12px var(--mono); color: var(--u-mut); }
 .upd-card ul { margin: 14px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: var(--u-tx2); }
@@ -198,8 +198,10 @@ svg { flex: none; }
 
 /* the outline: attached to the document, docked on the page's left edge */
 .olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: var(--ol-w); z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); user-select: none; contain: layout style;
-  transform: translateX(-100%); opacity: 0; pointer-events: none; transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease); }
-.olp.shown { transform: none; opacity: 1; pointer-events: auto; }
+  transform: translateX(-100%); opacity: 0; pointer-events: none; visibility: hidden; content-visibility: hidden;
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s 220ms, content-visibility 0s 220ms allow-discrete; }
+.olp.shown { transform: none; opacity: 1; pointer-events: auto; visibility: visible; content-visibility: visible;
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s, content-visibility 0s allow-discrete; }
 /* the outline's right edge drags it wider or narrower, like the rail's */
 .ol-grip { position: absolute; z-index: 2; top: 0; bottom: 0; right: 0; width: 6px; /* inside the pane: the page's edge stays the page's */ cursor: col-resize; touch-action: none; outline: none; }
 .ol-grip::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background 150ms ease-out; }
@@ -301,11 +303,12 @@ button.b:active { transform: scale(.97); }
 .pop .sw.none::before { content: ''; position: absolute; left: 1px; right: 1px; top: 9px; height: 2px; background: #e11d48; transform: rotate(-45deg); }
 
 /* page */
-.f-scroll { grid-column: 3; grid-row: 2; overflow: auto; background: var(--page); min-height: 0; }
+.editor-col { grid-column: 3; grid-row: 2; position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.f-scroll { grid-column: 3; grid-row: 2; flex: 1; overflow: auto; background: var(--page); min-height: 0; }
 /* joined files: one page per file side by side, set apart by the chrome around them, each with its name on top */
 .split { display: none; }
 .app[data-split] .f-main { display: none; }
-.app[data-split] .split { grid-column: 3; grid-row: 2; min-height: 0; min-width: 0; /* a wide doc must not widen the column: the panes share the window */ display: flex; gap: 6px; background: var(--u-deep); }
+.app[data-split] .split { grid-column: 3; grid-row: 2; flex: 1; min-height: 0; min-width: 0; /* a wide doc must not widen the column: the panes share the window */ display: flex; gap: 6px; background: var(--u-deep); }
 .split .pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
 .split .pane-h { flex: none; touch-action: none; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 14px; font: 12px var(--ui-font); color: var(--u-mut); user-select: none; cursor: default; transition: color 150ms ease-out; }
 .split .pane[data-on] .pane-h { color: var(--u-tx); }
@@ -384,10 +387,11 @@ button.b:active { transform: scale(.97); }
 /* home: the start screen and ⌘T. Plain graphite, nothing behind it: the file you point at, drawn as a page in
    Verbatim's styles, is the one lit thing. (A dot-field canvas, glows and a blur here cost ~100 MB of GPU memory.) */
 .home { position: absolute; top: 0; bottom: 0; left: var(--strip-w); right: 0; z-index: 260; overflow: hidden; background: var(--u-deep); color: var(--u-tx); font: 14px/1.4 var(--ui-font); user-select: none;
-  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; display: none;
-  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms, display 0s 300ms allow-discrete; }
+  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; content-visibility: hidden; display: none;
+  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms, content-visibility 0s 300ms allow-discrete, display 0s 300ms allow-discrete; }
 /* closed, Home is display:none, not just invisible: hidden but displayed it kept ~100 MB of graphics memory under the open file */
-.home.open { display: block; opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s, display 0s; }
+.home.open { display: block; opacity: 1; transform: none; pointer-events: auto; visibility: visible; content-visibility: visible;
+  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s, content-visibility 0s allow-discrete, display 0s allow-discrete; }
 /* fade in from display:none (⌘T), but not at launch: a launch fade left the GPU holding ~100 MB more in a third of runs */
 @starting-style { .home.open[data-fade] { opacity: 0; transform: translateY(8px); } }
 .ai-busy { background: color-mix(in srgb, #00DAFF 25%, transparent); border-radius: 2px; }
@@ -459,6 +463,7 @@ button.b:active { transform: scale(.97); }
 /* the desk: a page for the file, a second sheet under it, and a caption over its foot */
 /* as tall as the window leaves room for, so the caption stays on screen */
 .hm-desk { position: relative; height: clamp(400px, calc(100vh - 340px), 640px); margin-top: 36px; }
+.home:not(.open) .hm-page { animation: none; }
 .hm-sheet { position: absolute; top: 0; bottom: 56px; left: 50%; width: min(100%, 480px); translate: -50% 0; border-radius: 3px; background: var(--page); }
 .hm-under { transform: rotate(2.6deg) translate(16px, 8px); opacity: .35; }
 .hm-page { overflow: hidden; padding: 34px 38px; color: var(--doc-ink); font-family: var(--doc-font); cursor: default;
@@ -499,9 +504,9 @@ button.b:active { transform: scale(.97); }
 @container (max-width: 640px) { .hm-perch { width: 50px; height: 52px; } .hm-head { grid-template-columns: 1fr; } .hm-clock { display: none; } .hm-in { padding: 48px 24px; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .olp, .lv-hl, .sb-row.ol .nm, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go { transition: none !important; }
+  .olp, .olp.shown, .lv-hl, .sb-row.ol .nm, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go { transition: none !important; }
   .hm-page { animation: none !important; }
-  .files, .upd-card { transition: none !important; }
+  .files, .files[data-open], .upd-card, .upd-card[data-open] { transition: none !important; }
   /* fewer and gentler, not none: dialogs and tips still fade, they just don't move */
   @keyframes tip-in { from { opacity: 0; } }
   @keyframes tip-up { from { opacity: 0; } }
@@ -516,8 +521,9 @@ button.b:active { transform: scale(.97); }
 .desktop .fs-docs { -webkit-app-region: no-drag; }
 /* the closed files panel still has a box under the page, and Electron drags by box not by what's on top, so as drag it ate clicks on line starts */
 /* Electron cuts drag areas in page order, so the toolbar (later in the page) would turn the open files
-   panel's rows over it back into window drags; it gives up dragging while the panel is open */
-.desktop .app:has(.files[data-open]) .toolbar { -webkit-app-region: no-drag; }
+   panel's rows over it back into window drags; it gives up dragging while the panel is open.
+   Scoped to the rail wrapper so .app (wrapping the editor) is never tainted by :has() invalidation. */
+.desktop .app > .covered:has(> .fstrip > .files[data-open]) + .covered .toolbar { -webkit-app-region: no-drag; }
 /* page */
 .page { zoom: var(--zoom); padding: 36px 20px 50vh 30px; color: var(--doc-ink); }
 .ProseMirror { outline: none; font-family: var(--doc-font); font-size: 11pt; line-height: 1.3; white-space: pre-wrap; word-wrap: break-word; caret-color: #000; min-height: 60vh; text-decoration-skip-ink: none; }
@@ -550,7 +556,7 @@ button.b:active { transform: scale(.97); }
    paint may spill a little past the box, the same as when the caret's paragraph turns it off. */
 /* only paragraphs near the screen are drawn (src/editor/window.ts picks them); the rest keep their last height.
    The page's editor only: the footnote editor is a ProseMirror too, and a hidden paragraph there takes no caret. */
-.f-page-text > * { content-visibility: hidden; contain-intrinsic-size: auto 1.3em; overflow-clip-margin: 0.5em; }
+.f-page-text > * { content-visibility: hidden; contain: style; contain-intrinsic-size: auto 1.3em; overflow-clip-margin: 0.5em; }
 .f-page-text > .f-near, .f-page-text > .f-live, .f-page-text > .ProseMirror-widget { content-visibility: visible; }
 /* a far plain paragraph is an empty placeholder (window.ts) whose inline height is the border box it drew at. Not
    display-locked: there's nothing in it to skip, and 15k locked children make every caret hit test (posAtCoords) ~3 ms.
@@ -583,7 +589,10 @@ button.b:active { transform: scale(.97); }
 .f-read p.f-read-flow { margin-left: 0 !important; }
 .f-read p.f-read-flow.f-cur-card::before { content: none; }
 .f-read p.f-read-flow::after { content: ' '; }
-/* styled-run empty hide rule in read mode is injected on demand by src/editor/read.ts so normal editing pays zero :has() cost */
+/* styled-run empty hide rule in read mode is injected on demand by src/editor/read.ts so normal editing pays zero :has() cost;
+   display: contents drops non-border wrapper struts without :has() while preserving tables (>) and .f-read-caret */
+.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-underline, .f-cite, .f-size, strong, em) { display: contents; }
+.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) .f-underline .f-read-shown { text-decoration: underline; }
 .f-read { caret-color: transparent; }
 
 .f-find { background: rgba(255, 170, 0, 0.35); border-radius: 2px; }
@@ -594,6 +603,7 @@ button.b:active { transform: scale(.97); }
 
 /* settings: a section list on the left, cards of rows on the right (the prototype's layout) */
 .st-back { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; }
+.st-back[hidden], .st-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-in { from { opacity: 0; transform: scale(.94); filter: blur(4px); } }
 @keyframes st-out { to { opacity: 0; transform: scale(.96); filter: blur(4px); } }
@@ -698,6 +708,7 @@ button.b:active { transform: scale(.97); }
 
 /* warnings: Falcon's own confirm dialog, in place of the OS alert */
 .cf-back { position: fixed; inset: 0; z-index: 3100; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; -webkit-app-region: no-drag; }
+.cf-back[hidden], .cf-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .cf { width: min(380px, calc(100vw - 48px)); padding: 22px 22px 18px; border-radius: 16px; background: var(--u-card); color: var(--u-tx);
   box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 200ms var(--u-ease); user-select: none; }
 .cf h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; line-height: 20px; }

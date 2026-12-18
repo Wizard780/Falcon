@@ -16,7 +16,7 @@ import { safeSet } from './storage';
 
 const NS = 'falcon.';
 /** Stored values that aren't settings: open documents, recents, the last session. Never exported or imported. */
-const NOT_SETTINGS = ['autosave.', 'recents.', 'cc.recent', 'qc.cards', 'session', 'meta', 'pageDark', 'lineHeightMoved'];
+const NOT_SETTINGS = ['autosave.', 'recents.', 'cc.recent', 'qc.cards', 'session', 'meta', 'pageDark', 'lineHeightMoved', 'debate.'];
 /**
  * App state matched whole (`rail` is not `railResize`): marked files, SpeechDrop's rooms and uploads, the rail's width,
  * Compare Text's options. Never exported, and an import (or Restore defaults' Undo) leaves them be.

@@ -50,20 +50,18 @@ async function imageFrom(file: Blob): Promise<PMNode | null> {
 
 /** Whether `view` still shows the document an async picture job started on: not closed, not switched to another tab
  *  (another tab's state has its own plugin state), not in read mode. */
-const stillOn = (view: EditorView, tab: object | undefined) => !view.isDestroyed && tab !== undefined && imagePlugin.getState(view.state)?.tab === tab && !isReading(view.state);
+const stillOn = (view: EditorView, docId: symbol | undefined) => !view.isDestroyed && docId !== undefined && imagePlugin.getState(view.state)?.docId === docId && !isReading(view.state);
 
-async function insertFiles(view: EditorView, files: File[], pos?: number, tab = view.isDestroyed ? undefined : imagePlugin.getState(view.state)?.tab) {
-  if (!files.length || !stillOn(view, tab)) return;
-  const doc = view.state.doc;
+async function insertFiles(view: EditorView, files: File[], pos?: number, docId = view.isDestroyed ? undefined : imagePlugin.getState(view.state)?.docId) {
+  if (!files.length || !stillOn(view, docId)) return;
   const nodes = (await Promise.all(files.map(imageFrom))).filter((n): n is PMNode => !!n);
-  if (!nodes.length || !stillOn(view, tab)) return;
-  // the drop point was found in the doc as it was: an edit since may have moved the end of the doc before it
-  if (pos !== undefined && view.state.doc !== doc) pos = Math.max(0, Math.min(pos, view.state.doc.content.size));
+  if (!nodes.length || !stillOn(view, docId)) return;
   const tr = view.state.tr;
-  if (pos === undefined) tr.replaceSelectionWith(nodes[0], false);
-  else tr.insert(pos, nodes[0]);
+  const safePos = pos === undefined ? undefined : Math.max(0, Math.min(pos, tr.doc.content.size));
+  if (safePos === undefined) tr.replaceSelectionWith(nodes[0], false);
+  else tr.insert(safePos, nodes[0]);
   // the rest go after the first, in order
-  let at = pos === undefined ? tr.selection.from : tr.mapping.map(pos);
+  let at = safePos === undefined ? tr.selection.from : tr.mapping.map(safePos);
   for (const n of nodes.slice(1)) { tr.insert(at, n); at += n.nodeSize; }
   view.dispatch(tr.scrollIntoView());
 }
@@ -71,12 +69,12 @@ async function insertFiles(view: EditorView, files: File[], pos?: number, tab = 
 /** Doc menu: pick picture files and put them at the cursor. */
 export const insertPicture: Command = (_state, dispatch, view) => {
   if (!dispatch || !view) return true;
-  const tab = imagePlugin.getState(view.state)?.tab;
+  const docId = imagePlugin.getState(view.state)?.docId;
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/png,image/jpeg,image/gif,image/webp,image/bmp';
   input.multiple = true;
-  input.addEventListener('change', () => { void insertFiles(view, Array.from(input.files ?? []), undefined, tab); });
+  input.addEventListener('change', () => { void insertFiles(view, Array.from(input.files ?? []), undefined, docId); });
   input.click();
   return true;
 };
@@ -156,14 +154,16 @@ class ImageView implements NodeView {
     this.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
   }
   private async ownSize() {
-    const src = this.node.attrs.src, tab = imagePlugin.getState(this.view.state)?.tab;
+    if (isReading(this.view.state)) return;
+    const src = this.node.attrs.src, docId = imagePlugin.getState(this.view.state)?.docId;
     const own = await naturalSize(src);
     // the picture may have been closed, changed or moved to read mode while its size loaded
-    if (!stillOn(this.view, tab) || !this.dom.isConnected || this.node.attrs.src !== src) return;
+    if (!own || !stillOn(this.view, docId) || !this.dom.isConnected || this.node.attrs.src !== src) return;
     const c = this.node.attrs.crop as { l: number; r: number } | null;
-    if (own) this.commit(Math.min(own.w * (c ? 1 - c.l - c.r : 1), this.maxWidth()));
+    this.commit(Math.min(own.w * (c ? 1 - c.l - c.r : 1), this.maxWidth()));
   }
   private startResize(e: PointerEvent) {
+    if (isReading(this.view.state)) return;
     e.preventDefault();
     e.stopPropagation();
     // the page is CSS-zoomed: the pointer moves in screen pixels, the width is set in page pixels
@@ -206,15 +206,14 @@ class ImageView implements NodeView {
  * carries the picture itself; when a site refuses, the picture stays linked (Word shows linked pictures too).
  */
 const needsEmbed = (src: string) => /^https?:/i.test(src) || !WORD_TYPES.test(src);
-function embedWebImages(view: EditorView, srcs: readonly string[]) {
-  const tab = imagePlugin.getState(view.state)?.tab;
+function embedWebImages(view: EditorView, srcs: readonly string[], docId: symbol) {
   for (const src of srcs) {
     fetch(src).then((r) => (r.ok ? r.blob() : null)).then(async (blob) => {
-      if (!blob || !/^image\//.test(blob.type) || !stillOn(view, tab)) return;
+      if (!blob || !/^image\//.test(blob.type) || !stillOn(view, docId)) return;
       const raw = await readAsDataUrl(blob);
       const size = await naturalSize(raw);
       const data = size && await wordSafe(raw, size);
-      if (!data || !stillOn(view, tab)) return;
+      if (!data || !stillOn(view, docId)) return;
       const tr = view.state.tr;
       view.state.doc.descendants((n, pos) => {
         if (n.type.name !== 'image' || n.attrs.src !== src) return true;
@@ -228,27 +227,27 @@ function embedWebImages(view: EditorView, srcs: readonly string[]) {
 }
 
 /** Pictures: resizable, pasted or dropped as files (screenshots too), web pictures embedded. */
+type ImageState = { docId: symbol; srcs: readonly string[] };
 const NONE: readonly string[] = [];
-/** `srcs`: the pictures a paste or drop just brought in. `tab`: made once per document's state, so an async job can tell
- *  its tab from another one swapped into the same view. */
-type Pending = { tab: object; srcs: readonly string[] };
 /** Lists already fetched: switching back to a tab whose last change was that paste mustn't fetch them again. */
 const fetched = new WeakSet<readonly string[]>();
-export const imagePlugin = new Plugin<Pending>({
+export const imagePlugin = new Plugin<ImageState>({
   // the pictures a paste or drop just brought in: only those are fetched, never the ones a file was opened with
   state: {
-    init: () => ({ tab: {}, srcs: NONE }),
-    apply: (tr, pending) => {
-      const keep = (srcs: readonly string[]) => (srcs === pending.srcs ? pending : { tab: pending.tab, srcs });
+    init: () => ({ docId: Symbol('imageDoc'), srcs: NONE }),
+    apply: (tr, prev) => {
       // a plugin's follow-up to the paste (the table plugin adding a paragraph after a table) keeps the list for the view
-      if (!/^(paste|drop)$/.test(tr.getMeta('uiEvent') ?? '')) return keep(tr.getMeta('appendedTransaction') ? pending.srcs : NONE);
+      if (!/^(paste|drop)$/.test(tr.getMeta('uiEvent') ?? '')) {
+        if (tr.getMeta('appendedTransaction') || prev.srcs === NONE) return prev;
+        return { docId: prev.docId, srcs: NONE };
+      }
       const srcs = new Set<string>();
       for (const step of tr.steps) {
         if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
           step.slice.content.descendants((n) => { if (n.type.name === 'image' && needsEmbed(n.attrs.src)) srcs.add(n.attrs.src); });
         }
       }
-      return keep(srcs.size ? [...srcs] : NONE);
+      return { docId: prev.docId, srcs: srcs.size ? [...srcs] : NONE };
     },
   },
   props: {
@@ -274,8 +273,12 @@ export const imagePlugin = new Plugin<Pending>({
   },
   view: () => ({
     update: (v, prev) => {
-      const srcs = imagePlugin.getState(v.state)!.srcs;
-      if (srcs.length && srcs !== imagePlugin.getState(prev)?.srcs && !fetched.has(srcs)) { fetched.add(srcs); embedWebImages(v, srcs); }
+      const cur = imagePlugin.getState(v.state)!;
+      const old = imagePlugin.getState(prev);
+      if (cur.srcs.length && cur.srcs !== old?.srcs && cur.docId === old?.docId && !fetched.has(cur.srcs)) {
+        fetched.add(cur.srcs);
+        embedWebImages(v, cur.srcs, cur.docId);
+      }
     },
   }),
 });

@@ -128,13 +128,24 @@ export const Home = memo(function Home(props: {
       </div>
     </section>
   );
+}, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  return prev.open === next.open
+    && prev.recents === next.recents
+    && prev.onNew === next.onNew
+    && prev.onNewSpeech === next.onNewSpeech
+    && prev.onSpeechDrop === next.onSpeechDrop
+    && prev.onOpen === next.onOpen
+    && prev.onRecent === next.onRecent
+    && prev.onClear === next.onClear
+    && prev.onPeek === next.onPeek;
 });
 
 // a small seeded random, so the blank page looks the same every time it's drawn
 const rnd = (s: string) => { let x = [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 2147483647, 7) || 7; return () => (x = (x * 16807) % 2147483647) / 2147483647; };
 
 /** A file's first page, drawn the way the editor draws it and shrunk to fit, like a Finder preview. */
-function Sheet({ r }: { r?: Recent }) {
+const Sheet = memo(function Sheet({ r }: { r?: Recent }) {
   if (r) return (
     <article className="hm-sheet hm-page">
       {r.preview
@@ -143,7 +154,7 @@ function Sheet({ r }: { r?: Recent }) {
     </article>
   );
   return <Blank />;
-}
+});
 
 /** No file yet: a page with stand-in cards, cut and highlighted. */
 function Blank() {

@@ -13,6 +13,13 @@
   animation: vh-in 160ms var(--u-ease) both;
   -webkit-app-region: no-drag;
 }
+.vh-overlay[hidden],
+.vh-overlay[aria-hidden="true"] {
+  visibility: hidden;
+  content-visibility: hidden;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 @keyframes vh-in { from { opacity: 0; } }
 .vh-overlay svg { width: 15px; height: 15px; flex: none; }
 
@@ -252,6 +259,9 @@
 .vh-blk {
   position: relative;
   border-radius: 3px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 24px;
+  overflow-clip-margin: 0.5em;
 }
 .vh-blk.vh-added {
   background: rgba(34, 197, 94, 0.14);
@@ -440,6 +450,8 @@
   text-align: left;
   cursor: pointer;
   transition: background 120ms ease-out;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
 }
 .vh-row:hover { background: var(--u-hover); }
 .vh-row[data-on] {
@@ -601,3 +613,4 @@
 @media (prefers-reduced-motion: reduce) {
   .vh-overlay { animation: none !important; }
 }
+.reduce-motion .vh-overlay { animation: none !important; }

@@ -95,45 +95,124 @@ export function quickWordCount(doc: PMNode): number {
   return words;
 }
 
+/**
+ * WeakMap keyed by immutable ProseMirror image PMNode so image hashes are cached O(1) across snapshots
+ * with zero strong references retained after a document closes.
+ */
+const imageNodeHashCache = new WeakMap<PMNode, { src: string; hash: string }>();
+
+function hashImageNode(node: PMNode, src: string, localCache: Map<string, string>): string {
+  const nodeHit = imageNodeHashCache.get(node);
+  if (nodeHit && nodeHit.src === src) return nodeHit.hash;
+  let h = localCache.get(src);
+  if (h === undefined) {
+    h = fastHashHex(src);
+    localCache.set(src, h);
+  }
+  imageNodeHashCache.set(node, { src, hash: h });
+  return h;
+}
+
+function hasPackedMedia(n: JsonNode): boolean {
+  const content = n.content;
+  if (!content) {
+    return n.type === 'image' && typeof n.attrs?.src === 'string' && n.attrs.src.startsWith(MEDIA_PREFIX);
+  }
+  for (let i = 0; i < content.length; i++) {
+    const c = content[i];
+    if (c.type === 'text') continue;
+    if (c.type === 'image') {
+      if (typeof c.attrs?.src === 'string' && c.attrs.src.startsWith(MEDIA_PREFIX)) return true;
+    } else if (c.content && hasPackedMedia(c)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Pack a ProseMirror doc into JSON with image data URLs replaced by content-addressed hash refs. */
 export function packDocForHistory(
   doc: PMNode,
   sentMedia?: Set<string>
 ): { doc: JsonNode; mediaRefs: string[]; media: Record<string, string> } {
-  const mediaRefsSet = new Set<string>();
+  let mediaRefsSet: Set<string> | null = null;
+  let localCache: Map<string, string> | null = null;
   const media: Record<string, string> = {};
-  const walk = (n: JsonNode) => {
-    const src = n.attrs?.src;
-    if (n.type === 'image' && typeof src === 'string' && src.startsWith('data:')) {
-      const h = fastHashHex(src);
-      mediaRefsSet.add(h);
-      if (!sentMedia || !sentMedia.has(h)) {
-        media[h] = src;
-        sentMedia?.add(h);
+  const walkPair = (pmNode: PMNode, jsonNode: JsonNode) => {
+    const content = jsonNode.content;
+    if (!content) {
+      if (pmNode.type.name === 'image') {
+        const src = jsonNode.attrs?.src;
+        if (typeof src === 'string' && src.startsWith('data:')) {
+          const h = hashImageNode(pmNode, src, (localCache ??= new Map()));
+          (mediaRefsSet ??= new Set()).add(h);
+          if (!sentMedia || !sentMedia.has(h)) {
+            media[h] = src;
+            sentMedia?.add(h);
+          }
+          jsonNode.attrs = { ...jsonNode.attrs, src: `${MEDIA_PREFIX}${h}` };
+        }
       }
-      n.attrs = { ...n.attrs, src: `${MEDIA_PREFIX}${h}` };
+      return;
     }
-    if (n.content) for (const c of n.content) walk(c);
+    for (let i = 0; i < content.length; i++) {
+      const pmChild = pmNode.child(i);
+      if (pmChild.isText) continue;
+      const jsonChild = content[i];
+      if (pmChild.type.name === 'image') {
+        const src = jsonChild.attrs?.src;
+        if (typeof src === 'string' && src.startsWith('data:')) {
+          const h = hashImageNode(pmChild, src, (localCache ??= new Map()));
+          (mediaRefsSet ??= new Set()).add(h);
+          if (!sentMedia || !sentMedia.has(h)) {
+            media[h] = src;
+            sentMedia?.add(h);
+          }
+          jsonChild.attrs = { ...jsonChild.attrs, src: `${MEDIA_PREFIX}${h}` };
+        }
+      } else if (jsonChild.content) {
+        walkPair(pmChild, jsonChild);
+      }
+    }
   };
   const json = doc.toJSON() as JsonNode;
-  walk(json);
-  return { doc: json, mediaRefs: [...mediaRefsSet], media };
+  walkPair(doc, json);
+  return { doc: json, mediaRefs: mediaRefsSet ? [...mediaRefsSet] : [], media };
 }
 
 /** Restore a packed history JSON + media map back into a live ProseMirror `PMNode`. */
 export function unpackDocFromHistory(docJson: unknown, media?: Record<string, string>): PMNode {
-  const clone = structuredClone(docJson) as JsonNode;
-  if (media) {
-    const walk = (n: JsonNode) => {
-      const src = n.attrs?.src;
-      if (n.type === 'image' && typeof src === 'string' && src.startsWith(MEDIA_PREFIX)) {
-        const h = src.slice(MEDIA_PREFIX.length);
-        n.attrs = { ...n.attrs, src: media[h] ?? '' };
-      }
-      if (n.content) for (const c of n.content) walk(c);
-    };
-    walk(clone);
+  if (!hasPackedMedia(docJson as JsonNode)) {
+    return PMNode.fromJSON(schema, docJson);
   }
+  const clone = structuredClone(docJson) as JsonNode;
+  const walk = (n: JsonNode) => {
+    const content = n.content;
+    if (!content) {
+      if (n.type === 'image') {
+        const src = n.attrs?.src;
+        if (typeof src === 'string' && src.startsWith(MEDIA_PREFIX)) {
+          const h = src.slice(MEDIA_PREFIX.length);
+          n.attrs = { ...n.attrs, src: media?.[h] ?? '' };
+        }
+      }
+      return;
+    }
+    for (let i = 0; i < content.length; i++) {
+      const c = content[i];
+      if (c.type === 'text') continue;
+      if (c.type === 'image') {
+        const src = c.attrs?.src;
+        if (typeof src === 'string' && src.startsWith(MEDIA_PREFIX)) {
+          const h = src.slice(MEDIA_PREFIX.length);
+          c.attrs = { ...c.attrs, src: media?.[h] ?? '' };
+        }
+      } else if (c.content) {
+        walk(c);
+      }
+    }
+  };
+  walk(clone);
   return PMNode.fromJSON(schema, clone);
 }
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { bridge, type IndexedFile } from '../editor/host';
 import { collectHits, folderChildren, folderIndex, folderTrail, isUnder, rankHits, shortDate, type FileHit } from './file-search';
 import type { Recent } from './recents';
@@ -38,7 +38,7 @@ function Roll({ text }: { text: string }) {
 }
 
 /** Cmd-K: search open documents, recent files and the folders allowed in Settings, and open one; or browse those folders. */
-export function Palette(props: {
+export const Palette = memo(function Palette(props: {
   open: boolean;
   onClose: () => void;
   docs: { id: number; name: string; path?: string }[];
@@ -128,7 +128,7 @@ export function Palette(props: {
   }, [open, all, index, kids, byPath, typing, query, shown]);
   const trail = useMemo(() => folderTrail(index, dir), [index, dir]);
   const cur = Math.min(at, hits.length - 1);
-  useEffect(() => { listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [cur, hits]);
+  useEffect(() => { if (open) listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [open, cur, hits]);
 
   // a folder just opened: its name glides from the row up into the breadcrumb
   useLayoutEffect(() => {
@@ -320,4 +320,4 @@ export function Palette(props: {
       </div>
     </div>
   );
-}
+});

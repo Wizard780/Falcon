@@ -6,10 +6,33 @@ const path = require('node:path');
 const MAX_DEPTH = 12;
 const MAX_FILES = 20000; // per folder: a whole home folder stays bounded
 const STALE_MS = 15000; // a list older than this is scanned again (in the background) when asked for
-const SKIP_DIRS = new Set(['node_modules', 'Library', 'AppData', '$RECYCLE.BIN', 'System Volume Information']);
-
 const WALK_CONCURRENCY = 16;
 const STAT_CONCURRENCY = 32;
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'Library',
+  'AppData',
+  '$RECYCLE.BIN',
+  'System Volume Information',
+  '__pycache__',
+  'Photos Library.photoslibrary',
+  'Virtual Machines.localized',
+  'Trash',
+  'Windows',
+  'Program Files',
+  'Program Files (x86)',
+  'ProgramData',
+  'venv',
+  'Pods',
+]);
+
+function isDocxName(name) {
+  return (
+    name.length > 5 &&
+    !(name.charCodeAt(0) === 126 && name.charCodeAt(1) === 36) &&
+    name.slice(-5).toLowerCase() === '.docx'
+  );
+}
 
 /** Every .docx under `root`, skipping hidden folders, Word's ~$ lock files and app folders. */
 async function scan(root) {
@@ -30,7 +53,7 @@ async function scan(root) {
             if (name.charCodeAt(0) === 46) continue; // '.'
             if (e.isDirectory()) {
               if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
-            } else if (e.isFile() && name.length > 5 && name.slice(-5).toLowerCase() === '.docx' && !(name.charCodeAt(0) === 126 && name.charCodeAt(1) === 36)) {
+            } else if (e.isFile() && isDocxName(name)) {
               if (files.length < MAX_FILES) files.push(path.join(dir, name));
             }
           }
@@ -45,6 +68,7 @@ async function scan(root) {
     pump();
   });
 
+  if (!files.length) return [];
   // Bounded parallel stat for modified times and sizes (avoids opening 20k concurrent stat requests)
   const out = new Array(files.length);
   let idx = 0;
@@ -67,13 +91,21 @@ function inside(root, p) {
 
 function createIndex(storeFile) {
   let folders = null; // string[] once loaded
+  let loadPromise = null;
+  let cachedAllFiles = null; // memoized flat list of { path, root, mtime, size? }
   const cache = new Map(); // folder -> { files, at, scanning: Promise | null, error }
 
   async function load() {
     if (folders) return folders;
-    try { folders = JSON.parse(await fs.readFile(storeFile, 'utf8')).filter((p) => typeof p === 'string'); }
-    catch { folders = []; }
-    return folders;
+    if (loadPromise) return loadPromise;
+    loadPromise = (async () => {
+      try { folders = JSON.parse(await fs.readFile(storeFile, 'utf8')).filter((p) => typeof p === 'string'); }
+      catch { folders = []; }
+      return folders;
+    })().finally(() => {
+      loadPromise = null;
+    });
+    return loadPromise;
   }
   const store = () => fs.writeFile(storeFile, JSON.stringify(folders)).catch(() => {});
 
@@ -87,6 +119,7 @@ function createIndex(storeFile) {
       c.files = ok ? await scan(folder) : [];
       c.at = Date.now();
       c.scanning = null;
+      cachedAllFiles = null;
     })();
     return c.scanning;
   }
@@ -110,25 +143,38 @@ function createIndex(storeFile) {
         for (const f of list.filter((f) => inside(p, f))) { list.splice(list.indexOf(f), 1); cache.delete(f); }
         list.push(p);
       }
+      cachedAllFiles = null;
       await store();
       await Promise.all(list.map((f) => (cache.get(f)?.at ? null : rescan(f))));
     },
     async remove(p) {
       const list = await load();
       const i = list.indexOf(p);
-      if (i >= 0) { list.splice(i, 1); cache.delete(p); await store(); }
+      if (i >= 0) {
+        list.splice(i, 1);
+        cache.delete(p);
+        cachedAllFiles = null;
+        await store();
+      }
     },
     /** Every indexed file. Answers from the last scan right away (a folder never scanned is waited for
      * once), and scans stale folders again in the background so the next ask is current. */
     async files() {
       const list = await load();
+      const now = Date.now();
+      let waited = false;
       await Promise.all(list.map((f) => {
         const c = cache.get(f);
-        if (!c || !c.at) return rescan(f);
-        if (Date.now() - c.at > STALE_MS) void rescan(f);
+        if (!c || !c.at) { waited = true; return rescan(f); }
+        if (now - c.at > STALE_MS) void rescan(f);
         return null;
       }));
-      return list.flatMap((root) => (cache.get(root)?.files ?? []).map((f) => (f.size == null ? { path: f.path, root, mtime: f.mtime } : { path: f.path, root, mtime: f.mtime, size: f.size })));
+      if (waited || !cachedAllFiles) {
+        cachedAllFiles = list.flatMap((root) =>
+          (cache.get(root)?.files ?? []).map((f) => (f.size == null ? { path: f.path, root, mtime: f.mtime } : { path: f.path, root, mtime: f.mtime, size: f.size }))
+        );
+      }
+      return cachedAllFiles;
     },
     /** May the page open `p` by path? Only a .docx inside an allowed folder. */
     async allows(p) {

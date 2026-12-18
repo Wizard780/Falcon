@@ -1,10 +1,11 @@
 // Falcon main process: the windows, native file dialogs, and the clipboard bridge.
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, net, safeStorage, shell, utilityProcess } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, net, safeStorage, session, shell, utilityProcess } = require('electron');
 const crypto = require('node:crypto');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createIndex } = require('./indexer.cjs');
+const { registerDebateIpc } = require('./debate/ipc.cjs');
 const updater = require('./updater.cjs');
 const { registerHistoryIpc } = require('./history.cjs');
 const speechdrop = require('./speechdrop.cjs');
@@ -55,9 +56,15 @@ let nextSlot = 0;
 const focusWin = (win) => { globalThis.falconFocused = win.id; if (!HEADLESS) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } };
 /** The window a request with no window of its own goes to: the focused one, or else the newest. */
 function frontPage(ok = () => true) {
-  const live = [...windows].filter(([wc, w]) => !wc.isDestroyed() && ok(w));
+  const live = [...windows].filter(([wc, w]) => !wc.isDestroyed() && !(typeof wc.isCrashed === 'function' && wc.isCrashed()) && !w.win.isDestroyed() && ok(w));
   return (live.find(([, w]) => w.win.isFocused()) ?? live[live.length - 1])?.[0] ?? null;
 }
+const getWin = () => {
+  const wc = frontPage();
+  const w = wc ? windows.get(wc)?.win : null;
+  if (w && !w.isDestroyed()) return w;
+  return BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) || null;
+};
 /** Tell every page what the others hold: the files for Restore open files, and whether they have the speech doc. */
 function tellWindows() {
   const session = [...new Set([...windows.values()].flatMap((w) => w.paths))];
@@ -95,8 +102,10 @@ function createWindow(start = null) {
   const entry = { win, slot: windows.size ? `${Date.now().toString(36)}-${nextSlot++}` : '', paths: start?.path ? [start.path] : [], unsaved: [], speech: start?.speech ?? null, start, listening: false, isReady: () => {} };
   entry.ready = new Promise((resolve) => { entry.isReady = resolve; });
   windows.set(page, entry);
+  const unlisten = () => { entry.listening = false; entry.answers = false; };
   if (entry.speech) { speechHolder = page; tellWindows(); } // now, not when its page is up: a send meanwhile must find it
   win.once('closed', () => {
+    unlisten();
     windows.delete(page);
     entry.isReady();
     if (speechHolder === page) speechHolder = null;
@@ -140,13 +149,16 @@ function createWindow(start = null) {
     const items = contextMenu(win.webContents, p);
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
-  // a reload or crash drops the page's listener: hold OS opens until the new page asks again
-  const unlisten = () => { entry.listening = false; entry.answers = false; };
-  win.webContents.on('did-start-loading', unlisten);
-  win.webContents.on('render-process-gone', unlisten);
+  // a reload, navigation, crash, or close drops the page's listener: hold OS opens until the new page asks again
+  page.on('did-start-loading', unlisten);
+  page.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) unlisten();
+  });
+  page.on('render-process-gone', unlisten);
+  page.on('destroyed', unlisten);
   // the app is one page: block every navigation away from it
-  win.webContents.on('will-navigate', (e, url) => {
-    if (url !== win.webContents.getURL()) e.preventDefault();
+  page.on('will-navigate', (e, url) => {
+    if (url !== page.getURL()) e.preventDefault();
   });
   return win;
 }
@@ -237,10 +249,13 @@ const templatePaths = () => (templateLoad ??= fs.readFile(templateFile(), 'utf8'
 const pendingOpens = [];
 async function requestOpen(paths) {
   const docx = paths.filter((p) => typeof p === 'string' && p.toLowerCase().endsWith('.docx')).map((p) => path.resolve(p));
-  for (const p of docx) await rememberPath(p);
   const pdfs = paths.filter((p) => typeof p === 'string' && isPdfPath(p)).map((p) => path.resolve(p));
+  if (!docx.length && !pdfs.length) return;
+  for (const p of docx) await rememberPath(p);
   for (const p of pdfs) pdfOpens.add(p);
-  pendingOpens.push(...docx, ...pdfs);
+  for (const p of [...docx, ...pdfs]) {
+    if (!pendingOpens.includes(p)) pendingOpens.push(p);
+  }
   flushOpens();
 }
 function flushOpens() {
@@ -251,7 +266,14 @@ function flushOpens() {
     return;
   }
   focusWin(windows.get(target).win);
-  target.send('falcon:open-paths', pendingOpens.splice(0));
+  const batch = pendingOpens.slice();
+  try {
+    target.send('falcon:open-paths', batch);
+    pendingOpens.splice(0, batch.length);
+  } catch {
+    const w = windows.get(target);
+    if (w) w.listening = false;
+  }
 }
 if (primary) {
   app.on('open-file', (e, p) => { e.preventDefault(); void requestOpen([p]); });
@@ -260,7 +282,12 @@ if (primary) {
     const target = frontPage();
     if (target) focusWin(windows.get(target).win);
   });
-  ipcMain.on('falcon:open-paths-ready', (e) => { const w = windows.get(e.sender); if (w) w.listening = true; flushOpens(); });
+  ipcMain.on('falcon:open-paths-ready', (e) => {
+    if (!e.sender || e.sender.isDestroyed()) return;
+    const w = windows.get(e.sender);
+    if (w) w.listening = true;
+    flushOpens();
+  });
   // the page is up but the app isn't (the crash screen): hold opens until Reload brings a listener back
   ipcMain.on('falcon:open-paths-gone', (e) => { const w = windows.get(e.sender); if (w) w.listening = false; });
   void requestOpen(process.argv.slice(1));
@@ -304,11 +331,32 @@ const searchCards = (query, limit, hide) => new Promise((resolve, reject) => {
   sendCardAsk(a);
 });
 
+let debateStore = null;
+let debateFlushing = null;
+let debateFlushed = false;
 let quitting = false; // the window is closing because the app is quitting (Cmd-Q), not just the window
 // a quit keeps the list of open files, for Restore open files. Windows close while others still ask about unsaved
 // work, so this lasts past `quitting`, until a page reports in: then a window said Cancel and the app is in use
 let keepSession = false;
-app.on('before-quit', () => { quitting = true; keepSession = true; });
+app.on('before-quit', () => {
+  quitting = true;
+  keepSession = true;
+  if (debateStore?.flush && (!debateStore.hasPending || debateStore.hasPending())) {
+    const p = debateStore.flush().catch(() => {}).finally(() => { if (debateFlushing === p) debateFlushing = null; });
+    debateFlushing = p;
+  }
+});
+app.on('will-quit', (e) => {
+  if (debateFlushed || !debateStore?.flush) return;
+  if (!debateFlushing && debateStore.hasPending && !debateStore.hasPending()) {
+    debateFlushed = true;
+    return;
+  }
+  e.preventDefault();
+  debateFlushed = true;
+  const p = debateFlushing ?? debateStore.flush().catch(() => {});
+  void p.finally(() => setImmediate(() => app.quit()));
+});
 ipcMain.on('falcon:force-close', (e, quit) => {
   const win = BrowserWindow.fromWebContents(e.sender);
   if (!win) return;
@@ -844,6 +892,14 @@ ipcMain.on('falcon:track', (_e, event, props) => {
   const t = getTelemetry();
   if (t.enabled({ dev: DEV, headless: HEADLESS })) t.track(event, props);
 });
+
+// Tabroom + openCaselist integration (electron/debate/*)
+debateStore = registerDebateIpc(ipcMain, {
+  getWin,
+  userDataDir: app.getPath('userData'),
+  session,
+  BrowserWindow,
+}).store;
 
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
 const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });

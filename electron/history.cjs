@@ -23,6 +23,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const MIN_15_MS = 15 * 60 * 1000;
 const DEDUP_SAVE_WINDOW_MS = 60 * 1000;
+const VALID_KINDS = new Set(['open', 'auto', 'save', 'named', 'restore', 'crash']);
 
 function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
@@ -336,22 +337,29 @@ function createHistoryStore(rootDir) {
       pinMedia(toPin);
       try {
       await ensureBase();
-      await fs.mkdir(blobsPath(docKey), { recursive: true });
       if (req.media) await storeMediaMap(req.media);
 
       const payloadObj = {
         doc: req.doc,
         mediaRefs: refs,
       };
-      const rawJson = JSON.stringify(payloadObj);
-      const hash = sha256(rawJson);
+      // Serialize once into a UTF-8 Buffer: reuse the exact same Buffer for hashing and async gzip
+      const payloadBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+      const hash = sha256(payloadBuf);
       const now = typeof req.ts === 'number' ? req.ts : Date.now();
-      const kind = ['open', 'auto', 'save', 'named', 'restore', 'crash'].includes(req.kind) ? req.kind : 'auto';
+      const kind = VALID_KINDS.has(req.kind) ? req.kind : 'auto';
       const customName = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 120) : undefined;
 
       const meta = await readMeta(docKey);
-      if (typeof req.docName === 'string' && req.docName) meta.name = req.docName;
-      if (typeof req.filePath === 'string' && req.filePath) meta.path = req.filePath;
+      let metaChanged = false;
+      if (typeof req.docName === 'string' && req.docName && meta.name !== req.docName) {
+        meta.name = req.docName;
+        metaChanged = true;
+      }
+      if (typeof req.filePath === 'string' && req.filePath && meta.path !== req.filePath) {
+        meta.path = req.filePath;
+        metaChanged = true;
+      }
 
       const latest = meta.versions[0];
       // Content deduplication: if identical to latest snapshot
@@ -359,6 +367,7 @@ function createHistoryStore(rootDir) {
         // Clear stale journal since current doc matches latest snapshot
         if (req.clearJournal !== false) {
           meta.journal = null;
+          metaChanged = true;
           await fs.rm(journalPath(docKey), { force: true }).catch(() => {});
         }
         if (kind === 'named' && customName) {
@@ -376,18 +385,19 @@ function createHistoryStore(rootDir) {
           await writeMeta(docKey, meta);
           return { version: latest, skipped: false, promoted: true };
         }
-        await writeMeta(docKey, meta);
+        if (metaChanged) await writeMeta(docKey, meta);
         return { version: latest, skipped: true };
       }
 
       // Write compressed blob if not already present (content-addressed)
+      await fs.mkdir(blobsPath(docKey), { recursive: true });
       const targetBlob = blobFile(docKey, hash);
       let compressedSize = 0;
       try {
         const st = await fs.stat(targetBlob);
         compressedSize = st.size;
       } catch {
-        const gz = await gzip(Buffer.from(rawJson, 'utf8'), { level: 6 });
+        const gz = await gzip(payloadBuf, { level: 6 });
         await atomicWrite(targetBlob, gz);
         compressedSize = gz.length;
       }
@@ -633,9 +643,10 @@ function createHistoryStore(rootDir) {
     let totalBytes = 0;
     try {
       const dirs = await fs.readdir(docsDir);
-      for (const d of dirs) {
-        if (!validDocKey(d)) continue;
-        const meta = await readMeta(d);
+      const metas = await Promise.all(
+        dirs.filter(validDocKey).map((d) => readMeta(d))
+      );
+      for (const meta of metas) {
         if (!meta.versions.length) continue;
         docCount++;
         versionCount += meta.versions.length;

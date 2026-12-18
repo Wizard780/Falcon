@@ -12,9 +12,9 @@ afterEach(async () => {
 
 /** A stylesheet with its comments taken out. */
 const sheet = (p: string) => fs.readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-/** The body of the rule whose selector list includes `sel` exactly. */
+/** The combined bodies of every rule whose selector list includes `sel` exactly. */
 const rule = (css: string, sel: string) =>
-  [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find(([, s]) => s.split(',').map((x) => x.trim()).includes(sel))?.[2] ?? '';
+  [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(([, s]) => s.split(',').map((x) => x.trim()).includes(sel)).map((m) => m[2]).join(' ');
 const zOf = (css: string, sel: string) => Number(/z-index:\s*(\d+)/.exec(rule(css, sel))?.[1] ?? NaN);
 
 describe('UISC-1: closing Settings with Reduce motion on', () => {

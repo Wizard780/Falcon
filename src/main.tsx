@@ -6,6 +6,7 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import './ui/fonts/carlito.css';
 import './ui/fonts/geist.css';
 import './styles.css';
+import './ui/debate.css';
 import { bridge } from './editor/host';
 import { installQuiet } from './ui/quiet';
 

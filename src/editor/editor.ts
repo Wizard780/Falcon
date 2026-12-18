@@ -51,8 +51,10 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
       mouseup: (view, ev) => {
         const kind = brushKey.getState(view.state)?.kind;
         if (!kind || isReading(view.state)) return false;
+        const docAtDown = view.state.doc;
         // let the selection settle, then paint it
         setTimeout(() => {
+          if (view.isDestroyed || view.state.doc !== docAtDown || isReading(view.state)) return;
           const { to, empty } = view.state.selection;
           if (empty) return;
           const strip = (ev as MouseEvent).altKey || (IS_MAC && (ev as MouseEvent).ctrlKey);

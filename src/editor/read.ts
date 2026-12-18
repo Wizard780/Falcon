@@ -17,6 +17,7 @@ type ReadState = { on: false; visible?: undefined }
 export const readKey = new PluginKey<ReadState>('read');
 /** Meta for an edit Read mode allows (its own reading markers). Anything else that changes the doc is refused while reading. */
 export const READ_EDIT = 'falcon.readEdit';
+export const READ_ALLOW_META = 'falcon-read-allow';
 /**
  * Doc changes that still go through in Read mode: leaving Read mode, its own markers (and structural table fixups),
  * live-session remote updates (loro-prosemirror's sync key, by name since live collab loads on demand), full-doc
@@ -29,7 +30,7 @@ const isLoroRemote = (tr: Transaction) => {
 const isDiskReload = (tr: Transaction, state: EditorState) => !!tr.getMeta('closeHistory$')
   && tr.steps.length === 1 && tr.steps[0] instanceof ReplaceStep
   && tr.steps[0].from === 0 && tr.steps[0].to === state.doc.content.size;
-const readAllowed = (tr: Transaction, state: EditorState) => tr.getMeta(readKey) === false || !!tr.getMeta(READ_EDIT)
+const readAllowed = (tr: Transaction, state: EditorState) => tr.getMeta(readKey) === false || !!tr.getMeta(READ_EDIT) || !!tr.getMeta(READ_ALLOW_META)
   || isLoroRemote(tr) || isDiskReload(tr, state) || !!tr.getMeta('fix-tables$')
   || tr.steps.some((s) => s instanceof DocAttrStep && s.attr === 'references');
 
@@ -41,11 +42,11 @@ export const isMarker = (marks: readonly { type: { name: string }; attrs: Record
     return c === '#FF0000' || c === pref(P.markerColor).toUpperCase();
   });
 const MARKER_TEXT = /^ ?Marked( \d{1,2}:\d{2})? ?$/;
-/** Read mode shows red text (as it always has) and markers in the color Settings picks, but not other text in that color. */
-const shownMarker = (n: PMNode) => n.marks.some((m) => m.type.name === 'color' && String(m.attrs.color).toUpperCase() === '#FF0000') || (isMarker(n.marks) && MARKER_TEXT.test(n.text ?? ''));
 
 /** What read mode shows of one paragraph: a flag per child node, and whether it runs into the shown paragraph above. */
 export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean };
+
+const readViewCache = new WeakMap<PMNode, { key: string; view: ReadPara[] }>();
 
 /**
  * The read-mode view of the doc, one entry per paragraph. Headings show whole. In a card, cites,
@@ -55,9 +56,26 @@ export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean };
  * The on-screen read mode and the Read Doc export both come from this, so they never disagree.
  */
 export function readView(doc: PMNode): ReadPara[] {
+  const keepParas = pref(P.readParas), wholeCite = pref(P.readWholeCite), undertags = pref(P.readUndertags), shading = pref(P.readShading), markerCol = pref(P.markerColor).toUpperCase();
+  const key = `${keepParas ? 1 : 0}${wholeCite ? 1 : 0}${undertags ? 1 : 0}${shading ? 1 : 0}:${markerCol}`;
+  const hit = readViewCache.get(doc);
+  if (hit && hit.key === key) return hit.view;
+
   const out: ReadPara[] = [];
-  const keepParas = pref(P.readParas), wholeCite = pref(P.readWholeCite), undertags = pref(P.readUndertags), shading = pref(P.readShading);
-  const isRead = (n: PMNode) => n.marks.some((m) => m.type.name === 'highlight' || m.type.name === 'cite' || (shading && m.type.name === 'shading')) || shownMarker(n);
+  const isRead = (n: PMNode) => {
+    let hasMarkerColor = false;
+    for (let i = 0; i < n.marks.length; i++) {
+      const m = n.marks[i];
+      const name = m.type.name;
+      if (name === 'highlight' || name === 'cite' || (shading && name === 'shading')) return true;
+      if (name === 'color') {
+        const c = String(m.attrs.color).toUpperCase();
+        if (c === '#FF0000') return true;
+        if (c === markerCol) hasMarkerColor = true;
+      }
+    }
+    return hasMarkerColor && MARKER_TEXT.test(n.text ?? '');
+  };
   let inCard = false, cardHasShown = false;
   doc.forEach((para) => {
     // a table shows whole, like a heading, and doesn't change which card the text after it belongs to
@@ -73,6 +91,7 @@ export function readView(doc: PMNode): ReadPara[] {
     out.push({ heading: false, shown, flow: any && cardHasShown && !keepParas });
     if (any && !under) cardHasShown = true;
   });
+  readViewCache.set(doc, { key, view: out });
   return out;
 }
 
@@ -295,6 +314,6 @@ export const toggleMarker: Command = (state, dispatch) => {
     tr.insert(at, schema.text(text, [schema.marks.color.create({ color: pref(P.markerColor) })]));
     tr.setSelection(TextSelection.create(tr.doc, at + text.length)).setStoredMarks([]);
   }
-  dispatch(tr.scrollIntoView());
+  dispatch(tr.setMeta(READ_ALLOW_META, true).scrollIntoView());
   return true;
 };

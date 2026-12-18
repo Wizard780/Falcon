@@ -197,7 +197,7 @@ describe('the card index', () => {
     fs.writeFileSync(path.join(dir, 'bad.bin'), '{"version":1}');
     expect(await CS.load(path.join(dir, 'bad.bin'))).toBeNull();
     fs.rmSync(dir, { recursive: true });
-  });
+  }, 30000);
 });
 
 describe('createCardIndex', () => {

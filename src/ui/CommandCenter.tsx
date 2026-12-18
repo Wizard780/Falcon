@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { redo, undo } from '../editor/live-hooks';
 import { IS_MAC, keyParts } from '../editor/keybinds';
 import { PREFIXES, loadRecent, matchRanges, noteRecent, parseArgs, parseQuery, rank, type Entry, type SourceId } from './command-center';
@@ -45,7 +45,7 @@ const HELP: Entry[] = [
  * Mod-Shift-Space, CardMirror's Search Everything: a launcher high over the page, the search box over its results.
  * Runs any command, toggles or cycles any setting, and jumps to any heading or card in the file.
  */
-export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: Ctx; flash: (m: string) => void; saveScroll: () => () => void; start?: FileHit | null }) {
+export const CommandCenter = memo(function CommandCenter(props: { open: boolean; onClose: () => void; ctx: Ctx; flash: (m: string) => void; saveScroll: () => () => void; start?: FileHit | null }) {
   const { open, ctx } = props;
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
@@ -67,13 +67,31 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   // .docx files in the folders Settings > File search allows (desktop only)
   const [indexed, setIndexed] = useState<IndexedFile[]>([]);
   const peeked = useRef(false);
-  const closedHere = useRef(false); // closed through close(), which already chose whether to put the page back
+  const committedRef = useRef(false);
+  const peekDocIdRef = useRef<number | undefined>(undefined);
+  const wasOpenRef = useRef(false);
+  const activeDocIdRef = useRef(ctx.activeDocId);
+  activeDocIdRef.current = ctx.activeDocId;
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        if (!committedRef.current && peeked.current && peekDocIdRef.current === activeDocIdRef.current) {
+          restore.current?.();
+        }
+        restore.current = null;
+        peeked.current = false;
+        committedRef.current = false;
+        peekDocIdRef.current = undefined;
+      }
+      return;
+    }
+    wasOpenRef.current = true;
     setQuery(''); setAt(0); setSub(null); setLimit(PAGE); setChoose(null); setInside(null);
     peeked.current = false;
-    closedHere.current = false;
+    committedRef.current = false;
+    peekDocIdRef.current = activeDocIdRef.current;
     // Cmd-K's Search blocks lands straight in the file, and Esc goes to the files list
     if (props.start) enterBlocks(props.start, { query: 'f ', at: 0 });
     restore.current = props.saveScroll();
@@ -90,8 +108,6 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     addEventListener('resize', fit);
     return () => {
       live = false; reading.current++; removeEventListener('resize', fit);
-      // closed from outside (its own shortcut again): like Esc, the page goes back to where it was before peeking
-      if (!closedHere.current && peeked.current) restore.current?.();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -120,7 +136,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const hits = useMemo(() => (open ? collectHits(ctx.docs ?? [], ctx.recents ?? [], indexed) : []), [open, ctx.docs?.length, ctx.recents, indexed]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const files = useMemo(() => fileEntries(ctx, hits), [hits]);
+  const files = useMemo(() => (open ? fileEntries(ctx, hits) : []), [open, hits]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const templates = useMemo(() => (open ? templateEntries(ctx) : []), [open]);
@@ -190,12 +206,13 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sub, choose, inside, blocks, folded, query, base, headings, files, templates, quick, recent]);
 
-  const shown = rows.slice(0, limit);
+  const shown = useMemo(() => rows.slice(0, limit), [rows, limit]);
   const cur = Math.max(0, Math.min(at, shown.length - 1));
   const row = shown[cur]?.e;
 
   // one lit pill slides to the current row, like the outline's
   useLayoutEffect(() => {
+    if (!open) return;
     const list = listRef.current, act = actRef.current;
     if (!list || !act) return;
     const el = list.querySelector<HTMLElement>('.cc-row[data-on]');
@@ -207,7 +224,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     act.style.opacity = '1';
     if (act.style.transition) { void act.offsetHeight; act.style.transition = ''; }
     el.scrollIntoView({ block: 'nearest' });
-  });
+  }, [open, cur, shown, sub, choose, inside, place]);
   // arrowing onto a heading shows it on the page behind
   useEffect(() => {
     if (!open || !row?.peek) return;
@@ -218,9 +235,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   if (!open) return null;
 
   const close = (keepPlace: boolean) => {
-    closedHere.current = true;
-    // closed without going anywhere: the page goes back to where it was before peeking
-    if (!keepPlace && peeked.current) restore.current?.();
+    if (keepPlace) committedRef.current = true;
     props.onClose();
   };
   const settingsFor = (e: Entry) => { if (e.settings) { close(true); ctx.openSettings(e.settings.page, e.settings.query); } };
@@ -235,6 +250,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     if (!v) { props.flash('Open a file to insert into'); return; }
     if (isReading(v.state)) { props.flash('Turn read mode off to insert'); return; }
     ctx.run((state, dispatch) => { dispatch?.(atEnd ? insertAtEnd(state, content) : insertIntoSpeech(state, content).scrollIntoView()); return true; });
+    committedRef.current = true;
     peeked.current = false; // the page moved on purpose: closing keeps it there
     props.flash(`Inserted ${e.label}${atEnd ? ' at the end' : ''}`);
     inputRef.current?.focus();
@@ -255,7 +271,16 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     if (e.fill !== undefined) { if (e.fill) { setQuery(e.fill); setAt(0); } inputRef.current?.focus(); return; }
     if (!e.run) return;
     if (e.source === 'cmd' || e.source === 'set' || e.source === 'file' || e.source === 'tpl' || e.source === 'qc') noteRecent(sub ? sub.entry.key : e.key);
-    if (!stay) close(e.source === 'doc' || e.source === 'arg');
+    const keepPlace = e.source === 'doc' || e.source === 'arg' || e.source === 'file' || e.source === 'tpl' || e.source === 'qc';
+    if (keepPlace) committedRef.current = true;
+    if (!stay) {
+      // Restore peeked scroll before running non-navigation commands so the command's own scroll/tab-switch wins
+      if (!committedRef.current && peeked.current && peekDocIdRef.current === activeDocIdRef.current) {
+        restore.current?.();
+        peeked.current = false;
+      }
+      props.onClose();
+    }
     const did = e.run();
     if (did === false) props.flash(e.can && !e.can() ? `${e.label}: nothing to do here` : `${e.label} didn't change anything`);
     if (stay) { setTick((t) => t + 1); inputRef.current?.focus(); }
@@ -286,7 +311,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
       if (choose && mod) {
         const h = choose.hit;
         if (ctx.blocked('open')) { props.flash(`Open ${h.name}: nothing to do here`); return; }
-        noteRecent(`file:${h.path ?? h.key}`); close(false); ctx.openFile?.(h); return;
+        noteRecent(`file:${h.path ?? h.key}`); close(true); ctx.openFile?.(h); return;
       }
       if (inside && e.repeat) return; // a held Enter inserts once, not once per key repeat
       activate(row, e.shiftKey, mod, e.altKey);
@@ -415,4 +440,4 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
       </div>
     </div>
   );
-}
+});

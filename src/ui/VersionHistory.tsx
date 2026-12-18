@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import type { HistoryListResult, HistoryVersionKind, HistoryVersionMeta } from '../editor/host';
 import { diffDocs, type DiffBlock } from '../editor/doc-diff';
@@ -108,7 +108,25 @@ export type VersionHistoryProps = {
   flash: (msg: string) => void;
 };
 
-export function VersionHistory(props: VersionHistoryProps) {
+function propsEqual(a: VersionHistoryProps, b: VersionHistoryProps): boolean {
+  if (!a.open && !b.open) return true;
+  return (
+    a.open === b.open &&
+    a.onClose === b.onClose &&
+    a.docId === b.docId &&
+    a.docName === b.docName &&
+    a.docPath === b.docPath &&
+    a.dirty === b.dirty &&
+    a.getCurrentDoc === b.getCurrentDoc &&
+    a.initialVersionId === b.initialVersionId &&
+    a.initialNameMode === b.initialNameMode &&
+    a.onRestore === b.onRestore &&
+    a.onCopyToTab === b.onCopyToTab &&
+    a.flash === b.flash
+  );
+}
+
+const VersionHistoryInner = memo(function VersionHistoryInner(props: VersionHistoryProps) {
   const { open, onClose, docId, docName, docPath, dirty, getCurrentDoc, initialVersionId, initialNameMode, onRestore, onCopyToTab, flash } = props;
 
   // the list is tagged with the tab + path it was read for: switching tabs or Save As never shows/diffs another doc's history
@@ -149,8 +167,20 @@ export function VersionHistory(props: VersionHistoryProps) {
   const nameInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const docCacheRef = useRef<Map<string, PMNode>>(new Map());
+  const openRef = useRef(open);
+  openRef.current = open;
+  const previewSeqRef = useRef(0);
+  const activeDocKeyRef = useRef<string | null>(null);
 
   useEffect(() => onPrefs(() => setHistoryEnabled(pref(P.versionHistory))), []);
+
+  useEffect(() => () => {
+    openRef.current = false;
+    listSeqRef.current++;
+    previewSeqRef.current++;
+    activeDocKeyRef.current = null;
+    docCacheRef.current.clear();
+  }, []);
 
   const refreshList = useCallback(async (pickId?: string) => {
     const seq = ++listSeqRef.current;
@@ -162,7 +192,8 @@ export function VersionHistory(props: VersionHistoryProps) {
       } catch {
         res = { docKey: '', name: docName, path: docPath, versions: [], journal: null, totalBytes: 0 };
       }
-      if (seq !== listSeqRef.current) return; // a newer refresh (or another tab) superseded this one
+      if (seq !== listSeqRef.current || !openRef.current) return; // a newer refresh (or another tab / close) superseded this one
+      activeDocKeyRef.current = res.docKey;
       setListState({ docId, docPath, data: res });
       if (pickId) {
         setSelectedId(pickId);
@@ -176,9 +207,11 @@ export function VersionHistory(props: VersionHistoryProps) {
     }
   }, [docId, docName, docPath]);
 
+  const listDocIdRef = useRef<number | null>(null);
   // Drop cached list state whenever the active tab or file path changes
   useEffect(() => {
     listSeqRef.current++;
+    activeDocKeyRef.current = null;
     setListState(null);
   }, [docId, docPath]);
 
@@ -189,13 +222,23 @@ export function VersionHistory(props: VersionHistoryProps) {
     setCompareDoc(null);
     setLoadingDoc(false);
     if (!open) {
+      listSeqRef.current++;
+      previewSeqRef.current++;
       docCacheRef.current.clear();
       setLoadingList(false);
       setNamingLive(false);
       setRenamingId(null);
       return;
     }
+    previewSeqRef.current++;
     docCacheRef.current.clear();
+    if (listDocIdRef.current !== docId) {
+      listDocIdRef.current = docId;
+      activeDocKeyRef.current = null;
+      setListState(null);
+    }
+    setSelectedState(null);
+    setCompareDoc(null);
     setSelectedId(initialVersionId ?? LIVE_ID);
     setFilterNamed(false);
     setChangesOnly(false);
@@ -219,6 +262,7 @@ export function VersionHistory(props: VersionHistoryProps) {
     }
   }, [renamingId]);
 
+  const docKey = listData?.docKey ?? null;
   const versions = listData?.versions ?? [];
   const visibleVersions = useMemo(
     () => (filterNamed ? versions.filter((v) => v.kind === 'named' || !!v.name) : versions),
@@ -230,26 +274,44 @@ export function VersionHistory(props: VersionHistoryProps) {
     [selectedId, versions]
   );
 
-  const loadCached = useCallback(async (docKey: string, versionId: string): Promise<PMNode | null> => {
-    const key = `${docId}:${docKey}:${versionId}`; // scoped per tab + docKey so switches never collide
-    const cached = docCacheRef.current.get(key);
-    if (cached) return cached;
-    const loaded = await historyManager.loadVersion(docKey, versionId);
+  const compareTargetId = useMemo<string | null>(() => {
+    if (!showChanges || !docKey) return null;
+    if (selectedId === LIVE_ID) return versions[0]?.id ?? null;
+    if (compareMode === 'current') return LIVE_ID;
+    const idx = versions.findIndex((v) => v.id === selectedId);
+    return idx >= 0 ? (versions[idx + 1]?.id ?? null) : null;
+  }, [showChanges, docKey, selectedId, compareMode, versions]);
+
+  const loadCached = useCallback(async (targetDocKey: string, versionId: string): Promise<PMNode | null> => {
+    const cacheKey = `${docId}:${targetDocKey}:${versionId}`; // scoped per tab + docKey so switches never collide
+    const cached = docCacheRef.current.get(cacheKey);
+    if (cached) {
+      docCacheRef.current.delete(cacheKey);
+      docCacheRef.current.set(cacheKey, cached);
+      return cached;
+    }
+    const loaded = await historyManager.loadVersion(targetDocKey, versionId);
     if (!loaded) return null;
+    // Never refill cache after the panel closed or switched to another document
+    if (!openRef.current || activeDocKeyRef.current !== targetDocKey) return null;
     // Keep at most 12 cached versions in RAM during an active Version History session
     if (docCacheRef.current.size >= 12) {
       const firstKey = docCacheRef.current.keys().next().value;
-      if (firstKey) docCacheRef.current.delete(firstKey);
+      if (firstKey !== undefined) docCacheRef.current.delete(firstKey);
     }
-    docCacheRef.current.set(key, loaded.doc);
+    docCacheRef.current.set(cacheKey, loaded.doc);
     return loaded.doc;
   }, [docId]);
 
-  // Load selected version & its comparison baseline lazily on selection change
+  // Load selected version & its comparison baseline lazily on selection/target change.
+  // Keyed on primitive docKey/selectedId/compareTargetId so renaming or deleting unrelated
+  // versions preserves the currently displayed preview without wiping or reloading it.
   useEffect(() => {
-    if (!open || !listData) return;
-    let cancelled = false;
+    if (!open || !docKey) return;
+    const seq = ++previewSeqRef.current;
     const curLive = getCurrentDoc();
+
+    const isStale = () => seq !== previewSeqRef.current || !openRef.current || activeDocKeyRef.current !== docKey;
 
     const run = async () => {
       setExpandedFolds(new Set());
@@ -257,57 +319,72 @@ export function VersionHistory(props: VersionHistoryProps) {
 
       if (selectedId === LIVE_ID) {
         setSelectedState(curLive ? { id: LIVE_ID, doc: curLive } : null);
-        if (!showChanges || !versions.length) {
+        if (!compareTargetId) {
           setCompareDoc(null);
           setLoadingDoc(false);
           return;
         }
+        const cachedPrev = docCacheRef.current.get(`${docKey}:${compareTargetId}`);
+        if (cachedPrev) {
+          setCompareDoc(cachedPrev);
+          setLoadingDoc(false);
+          return;
+        }
         setLoadingDoc(true);
-        const prevVer = versions[0];
-        const prevDoc = await loadCached(listData.docKey, prevVer.id);
-        if (!cancelled) {
+        const prevDoc = await loadCached(docKey, compareTargetId);
+        if (!isStale()) {
           setCompareDoc(prevDoc);
           setLoadingDoc(false);
         }
         return;
       }
 
-      setLoadingDoc(true);
-      setCompareDoc(null);
-      const doc = await loadCached(listData.docKey, selectedId);
-      if (cancelled) return;
-      setSelectedState(doc ? { id: selectedId, doc } : null);
+      const cachedSel = docCacheRef.current.get(`${docKey}:${selectedId}`);
+      let doc: PMNode | null;
+      if (cachedSel) {
+        doc = cachedSel;
+        setSelectedState({ id: selectedId, doc });
+        setLoadingDoc(false);
+      } else {
+        setLoadingDoc(true);
+        setCompareDoc(null);
+        doc = await loadCached(docKey, selectedId);
+        if (isStale()) return;
+        setSelectedState(doc ? { id: selectedId, doc } : null);
+      }
 
-      if (!showChanges) {
+      if (!compareTargetId) {
         setCompareDoc(null);
         setLoadingDoc(false);
         return;
       }
 
-      if (compareMode === 'current') {
+      if (compareTargetId === LIVE_ID) {
         setCompareDoc(curLive);
         setLoadingDoc(false);
-      } else {
-        const idx = versions.findIndex((v) => v.id === selectedId);
-        const older = idx >= 0 ? versions[idx + 1] : undefined;
-        if (!older) {
-          setCompareDoc(null);
-          setLoadingDoc(false);
-        } else {
-          const olderDoc = await loadCached(listData.docKey, older.id);
-          if (!cancelled) {
-            setCompareDoc(olderDoc);
-            setLoadingDoc(false);
-          }
-        }
+        return;
+      }
+
+      const cachedCmp = docCacheRef.current.get(`${docKey}:${compareTargetId}`);
+      if (cachedCmp) {
+        setCompareDoc(cachedCmp);
+        setLoadingDoc(false);
+        return;
+      }
+
+      if (!cachedSel) setLoadingDoc(true);
+      const olderDoc = await loadCached(docKey, compareTargetId);
+      if (!isStale()) {
+        setCompareDoc(olderDoc);
+        setLoadingDoc(false);
       }
     };
 
     void run();
     return () => {
-      cancelled = true;
+      if (previewSeqRef.current === seq) previewSeqRef.current++;
     };
-  }, [open, listData, selectedId, showChanges, compareMode, versions, getCurrentDoc, loadCached]);
+  }, [open, docKey, selectedId, compareTargetId, getCurrentDoc, loadCached]);
 
   // Compute fast two-level diff only when Show Changes is active and we have both docs
   const diff = useMemo(() => {
@@ -403,7 +480,7 @@ export function VersionHistory(props: VersionHistoryProps) {
     changeElsRef.current = changeEls;
     host.appendChild(frag);
     // loadingDoc swaps the container out and back in: the new, empty one has to be filled again
-  }, [open, selectedDoc, diff, changesOnly, expandedFolds, compareMode, selectedId, loadingDoc]);
+  }, [open, loadingDoc, selectedDoc, diff, changesOnly, expandedFolds, compareMode, selectedId]);
 
   const jumpToChange = useCallback((nextIdx: number) => {
     const els = changeElsRef.current;
@@ -433,21 +510,33 @@ export function VersionHistory(props: VersionHistoryProps) {
     if (!listData) return;
     // Enter then blur commit once; a cancelled (Escape) or already-committed rename doesn't commit on blur
     if (renamingRef.current !== versionId || committingRef.current === versionId) return;
+    const targetKey = listData.docKey;
     committingRef.current = versionId;
+    let updated: Awaited<ReturnType<typeof historyManager.renameVersion>> = null;
     try {
-      await historyManager.renameVersion(listData.docKey, versionId, renameDraft);
+      updated = await historyManager.renameVersion(targetKey, versionId, renameDraft);
     } finally {
       if (committingRef.current === versionId) committingRef.current = null;
     }
     // another version's rename may have opened meanwhile: only close this one
     if (renamingRef.current === versionId) setRenamingId(null);
+    if (!openRef.current || activeDocKeyRef.current !== targetKey) return;
+    if (updated) {
+      setListState((prev) =>
+        prev && prev.data.docKey === targetKey
+          ? { ...prev, data: { ...prev.data, versions: prev.data.versions.map((v) => (v.id === versionId ? updated! : v)) } }
+          : prev
+      );
+    }
     await refreshList(selectedId);
   }, [listData, renameDraft, refreshList, selectedId, setRenamingId]);
 
   const handleDeleteVersion = useCallback(async (versionId: string) => {
     if (!listData) return;
-    await historyManager.deleteVersion(listData.docKey, versionId);
-    docCacheRef.current.delete(`${docId}:${listData.docKey}:${versionId}`);
+    const targetKey = listData.docKey;
+    await historyManager.deleteVersion(targetKey, versionId);
+    docCacheRef.current.delete(`${docId}:${targetKey}:${versionId}`);
+    if (!openRef.current || activeDocKeyRef.current !== targetKey) return;
     const nextSel = selectedId === versionId ? LIVE_ID : selectedId;
     await refreshList(nextSel);
   }, [docId, listData, selectedId, refreshList]);
@@ -525,7 +614,7 @@ export function VersionHistory(props: VersionHistoryProps) {
     if (!open) return 0;
     const d = getCurrentDoc();
     return d ? quickWordCount(d) : 0;
-  }, [getCurrentDoc, open, listData]);
+  }, [getCurrentDoc, open, docKey]);
 
   if (!open) return null;
 
@@ -791,4 +880,12 @@ export function VersionHistory(props: VersionHistoryProps) {
       </div>
     </div>
   );
+}, propsEqual);
+
+/**
+ * Memoized Version History overlay. Exported as a function wrapper over the memoized
+ * inner component so consumers checking `typeof VersionHistory === 'function'` remain compatible.
+ */
+export function VersionHistory(props: VersionHistoryProps) {
+  return <VersionHistoryInner {...props} />;
 }

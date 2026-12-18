@@ -6,6 +6,7 @@ import { searchOutline, type OutlineItem } from '../editor/outline';
 import { alphabetize, canDrop, deleteSections, moveSections, sectionsSlice, selectSections, topSections } from '../editor/nav/sections';
 import { copySlice } from '../editor/nav/clipboard';
 import { clearNavScope, getNavScope, numberMarks, setNavScope, toggleRestart, toggleRole } from '../editor/nav/numbering';
+import { READ_ALLOW_META } from '../editor/read';
 import { copyModifier } from '../editor/nav/page-drag';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { onPrefs } from '../editor/prefs';
@@ -49,7 +50,7 @@ type SectionProps = Props & { label: string; focused: boolean; onFocus?: () => v
 
 // ---------- the outline: attached to the document, docked on the page's left edge ----------
 
-export function OutlinePane(props: Props & { sections: OutlineSectionData[] | null }) {
+export const OutlinePane = memo(function OutlinePane(props: Props & { sections: OutlineSectionData[] | null }) {
   const { shown, sections } = props;
   // split files: each file's share of the pane (its flex-grow; none set = an even share) and which are folded to their name bar.
   // Kept for one set of files: join or unjoin one and they start even again, so a new file never lands as a sliver
@@ -135,7 +136,7 @@ export function OutlinePane(props: Props & { sections: OutlineSectionData[] | nu
       </div>
     </aside>
   );
-}
+});
 
 function OutlineSection(props: SectionProps) {
   const { shown, items, cur } = props;
@@ -153,6 +154,7 @@ function OutlineSection(props: SectionProps) {
   const hlRef = useRef<HTMLSpanElement>(null);
   // the 1-4 highlight slides to the chosen level
   useLayoutEffect(() => {
+    if (!shown) return;
     const b = lvRef.current?.querySelector<HTMLElement>(`[data-lv="${props.depth}"]`);
     if (b && hlRef.current) hlRef.current.style.transform = `translateX(${b.offsetLeft - 2}px)`;
   }, [props.depth, shown]);
@@ -270,6 +272,15 @@ export function outlineRows(items: OutlineItem[], depth: number, folded: Readonl
   return rows;
 }
 
+function sameHeadings(a: OutlineItem[], b: OutlineItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].level !== b[i].level || a[i].text !== b[i].text || a[i].key !== b[i].key) return false;
+  }
+  return true;
+}
+
 const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits, hide, step, numbers, getView, onJump, flash, visible, follow }: RowsProps) {
   // folds and opens by hand last until the depth changes or a 1-4 button is pressed. They belong to that depth and press,
   // so the render that brings the heading you're in to the top already has them cleared (an effect would clear them a
@@ -300,8 +311,16 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   // folds follow the heading's key (its text under its parents), so typing above it doesn't move them
   const keyOf = (item: OutlineItem) => item.key;
   const seenRelevel = useRef(relevel); // a new 1-4 click brings the heading you're in to the top of the list, like CardMirror
-  // the doc changed: row numbers point elsewhere now
-  useEffect(() => { setSel((s) => (s.size ? new Set() : s)); setMenu((m) => (m ? null : m)); }, [items]);
+  // only clear selection when headings were added, removed, renamed, or reordered (not when typing in card bodies)
+  const prevItemsRef = useRef(items);
+  useEffect(() => {
+    const prev = prevItemsRef.current;
+    prevItemsRef.current = items;
+    if (!sameHeadings(prev, items)) {
+      setSel((s) => (s.size ? new Set() : s));
+      setMenu((m) => (m ? null : m));
+    }
+  }, [items]);
 
   // the numbering keys act on a multi-selection here
   const selRef = useRef(sel);
@@ -399,6 +418,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
 
   // the spine bends out beside the active row (and glides there)
   useLayoutEffect(() => {
+    if (!visible) return;
     const list = listRef.current, sp = spineRef.current;
     if (!list || !sp) return;
     const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`), was = list.querySelector('.sb-row.ol[data-on]');
@@ -410,7 +430,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       sp.lit(litRow < 0 ? null : row?.isConnected ? row.offsetTop + row.offsetHeight / 2 : litRow * ROW_H + ROW_H / 2, ready);
     };
     placeRef.current();
-  });
+  }, [visible, lit, litRow, rows, ready, win]);
 
   // scroll the list to keep the active row in view only when what's lit, the depth, or visibility changes —
   // not on a virtual-window scroll update, fold, selection or menu open (which would snap the user back)
@@ -455,7 +475,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     const fresh = heads.every((p, k) => p !== undefined && p < v.state.doc.content.size && v.state.doc.nodeAt(p)?.textContent.trim() === items[rowsIdx[k]].text);
     return fresh ? { v, heads: heads as number[] } : null;
   };
-  const apply = (v: EditorView, tr: Transaction | null) => { if (tr) v.dispatch(tr); v.focus(); };
+  const apply = (v: EditorView, tr: Transaction | null) => { if (tr) v.dispatch(tr.setMeta(READ_ALLOW_META, true)); v.focus(); };
   const runOn = (rowsIdx: number[], cmd: Command) => {
     const h = headsOf(rowsIdx);
     if (!h) return;
@@ -576,7 +596,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       if (!d.on && rowsIdx.length > 1) setSel(new Set()); // a plain click on a selected row selects just it
       if (!ok || !d.on || d.gap === null || !v || isReading(v.state)) return;
       const tr = moveSections(v.state, d.heads, d.gap, !!ev && copyModifier(ev));
-      if (tr) { v.dispatch(tr); setSel(new Set()); }
+      if (tr) { v.dispatch(tr.setMeta(READ_ALLOW_META, true)); setSel(new Set()); }
       v.focus();
     };
     d.end = end;

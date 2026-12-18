@@ -1,4 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
+import type { DebateBridge } from '../debate/types';
 import { insertPlainText } from './commands';
 
 /** The active pens for the highlight and background-color buttons (null = the "no color" pen). */
@@ -166,6 +167,8 @@ export type FalconBridge = {
   attention?: () => void;
   /** Anonymous usage count (electron/telemetry.cjs drops unknown events and any non-word value). */
   track?: (event: string, props?: Record<string, string | number | boolean>) => void;
+  /** Tabroom & openCaselist integration bridge. */
+  debate?: DebateBridge;
   /** SpeechDrop (electron/speechdrop.cjs): rooms, live file lists, uploads and downloads. */
   speechdrop?: SpeechDropBridge;
   /** Other debate apps (electron/editor-bridge.cjs): kind is ping, docs, insert, jump or consent. Returns an unsubscribe. */

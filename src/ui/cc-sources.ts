@@ -53,8 +53,14 @@ export type Ctx = {
   jump: (i: number) => void; peek: (i: number) => void;
   find: (text: string, replace: boolean) => void;
   openSettings: (page: string, query?: string) => void;
+  /** Tabroom & openCaselist drawer + round speech doc actions */
+  openDebate?: (tab?: 'round' | 'scout' | 'wiki' | 'disclose') => void;
+  newRoundSpeechDoc?: () => void;
+  toggleParadigmStrip?: () => void;
   /** Version history overlay (nameNow opens straight to naming the current version) */
   openVersionHistory?: (opts?: { nameNow?: boolean }) => void;
+  /** active document id (guards peek scroll restoration across tab switches) */
+  activeDocId?: number;
   /** open docs and recent files (the command center adds the indexed folders' files), and how to open one */
   docs?: { id: number; name: string; path?: string }[];
   recents?: Recent[];
@@ -148,6 +154,18 @@ export function commandEntries(ctx: Ctx): Entry[] {
     ...(ctx.openVersionHistory ? [
       { key: 'x:nameVersion', label: 'Name current version', group: 'Files', keywords: 'history version snapshot checkpoint bookmark save timeline', hint: 'Save a named checkpoint of this document in Version history', run: () => { ctx.openVersionHistory?.({ nameNow: true }); return true; } },
     ] : []),
+    ...(ctx.openDebate ? [
+      { key: 'x:debate', label: 'Tabroom & Caselist', group: 'Speech', keywords: 'tabroom caselist round judge paradigm debate', run: () => { ctx.openDebate?.(); return true; } },
+      { key: 'x:scout', label: 'Scout Opponent on Caselist', group: 'Speech', keywords: 'scout opponent team opencaselist caselist', run: () => { ctx.openDebate?.('scout'); return true; } },
+      { key: 'x:wiki', label: 'Search Caselist Wiki', group: 'Speech', keywords: 'wiki search solr caselist openev cards', run: () => { ctx.openDebate?.('wiki'); return true; } },
+      { key: 'x:disclose', label: 'Upload to Caselist', group: 'Speech', keywords: 'disclose upload caselist round report', run: () => { ctx.openDebate?.('disclose'); return true; } },
+    ] : []),
+    ...(ctx.newRoundSpeechDoc ? [
+      { key: 'x:newRoundSpeech', label: 'New Speech Doc from Active Round', group: 'Speech', keywords: 'speech doc auto name round tabroom', run: () => { ctx.newRoundSpeechDoc?.(); return true; } },
+    ] : []),
+    ...(ctx.toggleParadigmStrip ? [
+      { key: 'x:paradigmStrip', label: 'Toggle Judge Paradigm Strip', group: 'Speech', keywords: 'judge paradigm strip tabroom show hide', run: () => { ctx.toggleParadigmStrip?.(); return true; } },
+    ] : []),
     { key: 'x:timer', label: 'Start or pause the speech timer', group: 'Speech', keywords: 'clock countdown stopwatch', run: () => { timer({ which: 'speech', op: 'toggle' }); return true; } },
     { key: 'x:timerReset', label: 'Reset the speech timer', group: 'Speech', keywords: 'clock countdown', run: () => { timer({ which: 'speech', op: 'reset' }); return true; } },
     { key: 'x:timerWindow', label: 'Open the timer window', group: 'Speech', keywords: 'clock countdown stopwatch prep round speeches', run: () => { timer({ which: 'speech', op: 'open' }); return true; } },
@@ -167,8 +185,20 @@ export function commandEntries(ctx: Ctx): Entry[] {
     { key: 'x:about', label: `Falcon ${version}`, group: 'About', keywords: 'version about install update', run: () => { ctx.openSettings('general'); return true; } },
   ] as Extra[]).map((e): Entry => ({ ...e, source: 'cmd' }));
   // one heading per group: Send to speech (a key binding) sits with the other Speech rows
-  const all = [...out, ...extra];
-  return [...new Set(all.map((e) => e.group))].flatMap((g) => all.filter((e) => e.group === g));
+  const byGroup = new Map<string, Entry[]>();
+  for (const e of out) {
+    let bucket = byGroup.get(e.group);
+    if (!bucket) { bucket = []; byGroup.set(e.group, bucket); }
+    bucket.push(e);
+  }
+  for (const e of extra) {
+    let bucket = byGroup.get(e.group);
+    if (!bucket) { bucket = []; byGroup.set(e.group, bucket); }
+    bucket.push(e);
+  }
+  const grouped: Entry[] = [];
+  for (const bucket of byGroup.values()) grouped.push(...bucket);
+  return grouped;
 }
 
 // ---------- settings ----------
@@ -323,6 +353,8 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     pick(P.wpm1Tags, 'Reader 1: tags and analytics', 'speech', speeds(P.wpm1Tags, 'Same as cards'), 'How fast Reader 1 reads tags, analytics and cites.'),
     pick(P.wpm2, 'Reader 2: cards', 'speech', speeds(P.wpm2), 'How fast Reader 2 reads highlighted card text.'),
     pick(P.wpm2Tags, 'Reader 2: tags and analytics', 'speech', speeds(P.wpm2Tags, 'Same as cards'), 'How fast Reader 2 reads tags, analytics and cites.'),
+    tog(P.autoNameSpeech, 'Auto-name speech docs from round', 'speech', 'Automatically name new speech docs using your active Tabroom round.'),
+    { id: P.speechNameTemplate.key, label: 'Speech doc name template', page: 'speech', query: 'Speech doc name template', hint: 'Type it in Settings.', link: true, get: () => pref(P.speechNameTemplate), set: () => {} },
   ];
 }
 

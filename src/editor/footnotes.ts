@@ -6,6 +6,7 @@ import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection, type Comm
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { AttrStep } from 'prosemirror-transform';
 import { footnoteText, noteNodes, schema, type FootnoteContent } from './schema';
+import { isReading } from './read';
 
 const FN = schema.nodes.footnote;
 type Note = { pos: number; node: PMNode };
@@ -50,7 +51,8 @@ const touchesFootnote = (tr: Transaction, prevEmpty: boolean) => tr.steps.some((
 
 /** Transactions that open a footnote's editor (a click, Insert Footnote, the list). Arrowing onto one doesn't. */
 const OPEN = 'footnoteOpen';
-type FnState = { decos: DecorationSet; open: boolean };
+type FnState = { decos: DecorationSet; open: boolean; openPos: number; openId: number; docId: symbol };
+let nextOpenId = 1;
 
 /** The notes listed under the document, each one clickable to open it. */
 function listWidget(notes: Note[]) {
@@ -66,6 +68,7 @@ function listWidget(notes: Note[]) {
       li.title = 'Edit this footnote';
       li.addEventListener('mousedown', (e) => {
         e.preventDefault();
+        if (isReading(view.state)) return;
         const at = notesOf(view.state.doc)[i];
         if (at) view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at.pos)).setMeta(OPEN, true).scrollIntoView());
       });
@@ -91,7 +94,7 @@ const numberAt = (state: EditorState, pos: number) => key.getState(state)!.decos
 
 /** Footnote reference at the cursor (Word's Alt-Mod-F); its editor opens right away. */
 export const insertFootnote: Command = (state, dispatch) => {
-  if (!state.selection.$from.parent.inlineContent) return false;
+  if (isReading(state) || !state.selection.$from.parent.inlineContent) return false;
   if (!dispatch) return true;
   // the selection ends up just after the new reference
   const tr = state.tr.replaceSelectionWith(FN.create({ content: [] }), false);
@@ -107,6 +110,8 @@ class NoteEditor {
   dom = document.createElement('div');
   private inner: EditorView | null = null;
   private pos = -1;
+  private openId = -1;
+  private docId: symbol | null = null;
   private num = document.createElement('span');
   constructor(private view: EditorView) {
     this.dom.className = 'f-note-pop';
@@ -122,10 +127,12 @@ class NoteEditor {
   }
   private onScroll() { if (!this.dom.hidden) this.place(); }
   private selected(): Note | null {
+    if (isReading(this.view.state)) return null;
     const sel = this.view.state.selection;
     return key.getState(this.view.state)?.open && sel instanceof NodeSelection && sel.node.type === FN ? { pos: sel.from, node: sel.node } : null;
   }
   private place() {
+    if (this.pos < 0 || this.pos > this.view.state.doc.content.size) return;
     const c = this.view.coordsAtPos(this.pos);
     const w = Math.min(420, window.innerWidth - 24);
     this.dom.style.width = `${w}px`;
@@ -133,18 +140,23 @@ class NoteEditor {
     this.dom.style.top = `${Math.round(c.bottom + 8)}px`;
   }
   private close(back: boolean) {
+    const pos = this.pos;
     this.inner?.destroy();
     this.inner = null;
     this.dom.hidden = true;
-    if (back) {
-      const after = Math.min(this.pos + 1, this.view.state.doc.content.size);
+    this.pos = -1;
+    this.openId = -1;
+    this.docId = null;
+    if (back && !this.view.isDestroyed && pos >= 0) {
+      const after = Math.min(pos + 1, this.view.state.doc.content.size);
       this.view.dispatch(this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, after)));
       this.view.focus();
     }
-    this.pos = -1;
   }
-  private open(note: Note) {
+  private open(note: Note, st: FnState) {
     this.pos = note.pos;
+    this.openId = st.openId;
+    this.docId = st.docId;
     const content = noteNodes(note.node.attrs.content);
     const doc = schema.node('doc', null, [schema.nodes.paragraph.create(null, content)]);
     const leave: Command = () => { this.close(true); return true; };
@@ -162,6 +174,7 @@ class NoteEditor {
       attributes: { class: 'f-note-text', spellcheck: 'false', 'aria-label': 'Footnote text' },
       dispatchTransaction: (tr) => {
         const inner = this.inner!;
+        if (this.view.isDestroyed || isReading(this.view.state) || key.getState(this.view.state)?.docId !== this.docId) return;
         inner.updateState(inner.state.apply(tr));
         if (!tr.docChanged) return;
         const json = this.innerJson();
@@ -186,18 +199,23 @@ class NoteEditor {
     return json;
   }
   update() {
+    const st = key.getState(this.view.state);
+    if (this.inner && (!st || st.docId !== this.docId || isReading(this.view.state))) this.close(false);
     const note = this.selected();
-    if (!note) { if (this.inner) this.close(false); return; }
-    if (this.inner && note.pos === this.pos) {
+    if (!note || !st) { if (this.inner) this.close(false); return; }
+    if (this.inner && st.docId === this.docId && st.openId === this.openId) {
+      const moved = note.pos !== this.pos;
+      this.pos = note.pos;
       // undo or another change from outside: show what the footnote holds now
       // compared the way the little editor holds it (it merges neighbouring runs with the same marks)
       const want = schema.nodes.paragraph.create(null, noteNodes(note.node.attrs.content)).content.toJSON() ?? [];
-      if (JSON.stringify(want) !== JSON.stringify(this.innerJson())) { this.close(false); this.open(note); }
+      if (JSON.stringify(want) !== JSON.stringify(this.innerJson())) { this.close(false); this.open(note, st); }
+      else if (moved) this.place();
       this.num.textContent = `Footnote ${numberAt(this.view.state, note.pos)}`;
       return;
     }
     if (this.inner) this.close(false);
-    this.open(note);
+    this.open(note, st);
     this.num.textContent = `Footnote ${numberAt(this.view.state, note.pos)}`;
   }
   destroy() {
@@ -211,7 +229,7 @@ class NoteEditor {
 export const footnotePlugin = new Plugin<FnState>({
   key,
   state: {
-    init: (_c, state) => ({ decos: decorate(state.doc), open: false }),
+    init: (_c, state) => ({ decos: decorate(state.doc), open: false, openPos: -1, openId: 0, docId: Symbol('fnDoc') }),
     apply(tr, prev, _old, state) {
       let decos = prev.decos;
       if (tr.docChanged) {
@@ -222,11 +240,21 @@ export const footnotePlugin = new Plugin<FnState>({
           else decos = prev.decos.map(tr.mapping, tr.doc);
         }
       }
+      if (isReading(state)) return { decos, open: false, openPos: -1, openId: prev.openId, docId: prev.docId };
       const sel = state.selection;
       const onNote = sel instanceof NodeSelection && sel.node.type === FN;
       // a click selects with ProseMirror's 'pointer' meta; edits from the editor keep it open
-      const open = onNote && (!!tr.getMeta(OPEN) || !!tr.getMeta('pointer') || (prev.open && !tr.selectionSet));
-      return { decos, open };
+      if (onNote && (!!tr.getMeta(OPEN) || !!tr.getMeta('pointer'))) {
+        const same = prev.open && !tr.getMeta(OPEN) && sel.from === prev.openPos;
+        return { decos, open: true, openPos: sel.from, openId: same ? prev.openId : nextOpenId++, docId: prev.docId };
+      }
+      if (prev.open && !tr.selectionSet) {
+        const mapped = tr.docChanged ? tr.mapping.mapResult(prev.openPos, 1) : { pos: prev.openPos, deleted: false };
+        if (!mapped.deleted && onNote && sel.from === mapped.pos) {
+          return { decos, open: true, openPos: mapped.pos, openId: prev.openId, docId: prev.docId };
+        }
+      }
+      return { decos, open: false, openPos: -1, openId: prev.openId, docId: prev.docId };
     },
   },
   props: { decorations: (state) => key.getState(state)?.decos },

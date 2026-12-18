@@ -1,6 +1,6 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin, PluginKey, type Command, type EditorState, type Transaction } from 'prosemirror-state';
-import { ReplaceStep } from 'prosemirror-transform';
+import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
 import { drawnBlocks, startsOf, topIndex, topSet } from '../window';
@@ -84,13 +84,15 @@ const moved = new WeakMap<PMNode, NumMark>();
 
 /** Carry each mark to where its heading went. A moved heading (cut out and put back in) is the same
  *  node object, so it's found again by identity; a restyled one by its level and text. */
-function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode) {
+function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode): { marks: Map<number, NumMark>; shifted: boolean } {
   const out = new Map<number, NumMark>();
   const lost = new Map<NumMark, PMNode>();
   const doc = tr.doc;
+  let shifted = true;
   for (const [pos, m] of marks) {
     const r = tr.mapping.mapResult(pos, 1);
     if (!r.deleted) { out.set(r.pos, m); continue; } // the usual case, typing: no lookups
+    shifted = false;
     const oldIndex = topIndex(oldDoc, pos);
     if (oldIndex < 0) continue;
     const old = oldDoc.child(oldIndex), index = topIndex(doc, r.pos);
@@ -111,8 +113,8 @@ function remap(marks: Map<number, NumMark>, tr: Transaction, oldDoc: PMNode) {
   // what's still missing was deleted: remember it by node, so undo brings the number back (a moved
   // heading isn't remembered, or undoing the move would bring back a number removed since)
   for (const [m, n] of lost) ghosts.set(n, m);
-  revive(tr, out);
-  return out;
+  if (revive(tr, out)) shifted = false;
+  return { marks: out, shifted };
 }
 
 /** Deleted headings, by node: putting the same node back (undo) restores its mark. */
@@ -135,6 +137,37 @@ function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
   return found;
 }
 
+/** Whether every touched top-level block kept the same outline level (and no ReplaceAroundStep/structural split happened). */
+function levelsUnchanged(tr: Transaction): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    const prevDoc = tr.docs[i];
+    const nextDoc = i + 1 < tr.docs.length ? tr.docs[i + 1] : tr.doc;
+    if (step instanceof AttrStep) {
+      const $p = prevDoc.resolve(step.pos);
+      if ($p.depth === 0) {
+        const a = prevDoc.nodeAt(step.pos), b = nextDoc.nodeAt(step.pos);
+        if (!a || !b || levelOf(a) !== levelOf(b)) return false;
+      }
+      continue;
+    }
+    if (!(step instanceof ReplaceStep) || prevDoc.childCount !== nextDoc.childCount) return false;
+    let same = true;
+    step.getMap().forEach((oldFrom, oldTo, newFrom, newTo) => {
+      if (!same) return;
+      const n = prevDoc.childCount;
+      const lo = Math.min(prevDoc.resolve(oldFrom).index(0), nextDoc.resolve(newFrom).index(0));
+      const hi = Math.min(n - 1, Math.max(prevDoc.resolve(oldTo).index(0), nextDoc.resolve(newTo).index(0)));
+      for (let k = lo; k <= hi; k++) {
+        if (levelOf(prevDoc.child(k)) !== levelOf(nextDoc.child(k))) { same = false; return; }
+      }
+    });
+    if (!same) return false;
+  }
+  return true;
+}
+
 export const numberingPlugin = new Plugin<NumState>({
   key: numberingKey,
   state: {
@@ -147,7 +180,12 @@ export const numberingPlugin = new Plugin<NumState>({
         const back = new Map<number, NumMark>();
         return revive(tr, back) ? compute(tr.doc, back, prev.outline) : prev;
       }
-      return compute(tr.doc, remap(prev.marks, tr, oldState.doc), prev.outline);
+      const { marks, shifted } = remap(prev.marks, tr, oldState.doc);
+      // Fast path for in-place typing/marking: block indices and heading levels didn't change, so page & outline labels still hold
+      if (shifted && tr.doc.childCount === oldState.doc.childCount && levelsUnchanged(tr)) {
+        return { marks, page: prev.page, outline: prev.outline };
+      }
+      return compute(tr.doc, marks, prev.outline);
     },
   },
   props: { decorations: numberDecorations },

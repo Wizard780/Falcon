@@ -111,6 +111,8 @@ export const P = {
   markerColor: def('markerColor', '#FF0000'),
   markerTime: def('markerTime', true),
   // Speech and timers
+  autoNameSpeech: def('autoNameSpeech', true),
+  speechNameTemplate: def('speechNameTemplate', '{round} {side} vs {opponent} - {speech}'),
   showPrep: def('showPrep', false),
   showSend: def('showSend', false), // the Send button beside the timer; the send key works either way
   prepMin: def('prepMin', 8),

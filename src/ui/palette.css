@@ -1,11 +1,12 @@
 /* Cmd-K file search, in the command center's look (command-center.css): one search row over one list, high like a launcher */
 .pk-back { position: fixed; inset: 0; z-index: 3050; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh;
   background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: pk-fade 150ms ease-out; }
+.pk-back[hidden], .pk-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .pk { width: min(600px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: min(540px, 76vh); border-radius: 16px; overflow: hidden;
   background: var(--u-pop); color: var(--u-tx); user-select: none; animation: pk-lift 200ms cubic-bezier(.22, 1, .36, 1);
   box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 24px 60px -12px rgba(0, 0, 0, calc(.6 * var(--u-sh))); }
 .reduce-motion .pk-back, .reduce-motion .pk { animation: none; }
-@media (prefers-reduced-motion: reduce) { .pk { animation-name: pk-fade; } }
+@media (prefers-reduced-motion: reduce) { .pk-back, .pk { animation: none !important; } .pk-chev { transition: none !important; } }
 @keyframes pk-fade { from { opacity: 0; } }
 @keyframes pk-lift { from { opacity: 0; translate: 0 10px; scale: .98; filter: blur(4px); } }
 .pk svg { width: 16px; height: 16px; flex: none; }
@@ -14,7 +15,7 @@
 .pk-search input::placeholder { color: var(--u-mut); }
 .pk-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; }
 .pk-head { padding: 10px 10px 4px; font: 12px/16px var(--ui-font); color: var(--u-mut); }
-.pk-row { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 10px; color: var(--u-tx2); font-size: 14px; cursor: pointer; }
+.pk-row { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 10px; color: var(--u-tx2); font-size: 14px; cursor: pointer; contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 40px; }
 .pk-row svg { color: var(--u-mut); }
 .pk-row[data-on] { background: var(--u-raised); color: var(--u-tx); box-shadow: var(--u-top), inset 2px 0 0 var(--ink-ui, #00e5ff); }
 .pk-row[data-on] svg { color: var(--u-tx); }
@@ -27,7 +28,7 @@
 .pk-star { flex: none; width: 20px; display: grid; place-items: center; margin-right: -4px; color: #e2b33c; }
 .pk-row .pk-star svg, .pk-row[data-on] .pk-star svg { width: 14px; height: 14px; fill: currentColor; color: inherit; }
 /* Search cards: the tag over its cite and where it lives */
-.pk-card { height: auto; min-height: 52px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 7px 12px; }
+.pk-card { height: auto; min-height: 52px; contain-intrinsic-size: auto 52px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 7px 12px; }
 .pk-card .pk-nm { flex: none; color: var(--u-tx); }
 .pk-sub { display: flex; gap: 12px; min-width: 0; font-size: 13px; color: var(--u-mut); }
 .pk-cite { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-tx2); }
@@ -38,7 +39,7 @@
 .pk-files .pk-list { min-height: 272px; }
 /* a chosen file offers just two rows, so the box hugs them instead of holding the browser's height */
 .pk-files .pk-choice { min-height: 0; }
-.pk-files .pk-row { height: 44px; }
+.pk-files .pk-row { height: 44px; contain-intrinsic-size: auto 44px; }
 .pk-tile { flex: none; width: 28px; height: 28px; margin-left: -4px; display: grid; place-items: center; border-radius: 7px; background: var(--u-ctl); box-shadow: var(--u-top); }
 .pk .pk-tile svg { width: 15px; height: 15px; }
 .pk-meta { flex: none; font-size: 13px; color: var(--u-mut); font-variant-numeric: tabular-nums; }

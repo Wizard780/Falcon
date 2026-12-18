@@ -150,7 +150,16 @@ export function collectHits(
 }
 
 const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
-const isBoundary = (c: number) => c <= 32 || c === 45 || c === 95 || c === 46 || c === 183 || c === 40 || c === 41 || c === 91 || c === 93;
+/** Fast inline equivalent of `/[\s\-_.·()[\]]/` using character codes. */
+function isBoundary(cc: number): boolean {
+  if (cc < 128) {
+    return cc <= 32
+      ? (cc === 32 || (cc >= 9 && cc <= 13))
+      : (cc === 45 || cc === 95 || cc === 46 || cc === 40 || cc === 41 || cc === 91 || cc === 93);
+  }
+  return cc === 183 || cc === 160 || cc === 0xfeff || cc === 0x1680 || (cc >= 0x2000 && cc <= 0x200a)
+    || cc === 0x2028 || cc === 0x2029 || cc === 0x202f || cc === 0x205f || cc === 0x3000;
+}
 
 type Indexed = { lower: string; wordOf: Uint16Array | null; isStart: Uint8Array | null };
 const hitCache = new WeakMap<FileHit, { name: Indexed; folder: Indexed }>();
@@ -192,9 +201,14 @@ function wordScore(w: string, ix: Indexed): number {
   // word ("cpda" for "China CP DA"), so letters scattered across words ("cap" in "China CP DA") don't count
   const wlen = w.length;
   if (wlen < 2 || text.length < wlen) return 0;
-  // Quick character-presence filter before allocating/walking boundary arrays
+  // Quick character-presence filter (first char must start a word) before allocating/walking boundary arrays
   for (let wi = 0, p = 0; wi < wlen; wi++) {
     p = text.indexOf(w[wi], p);
+    if (wi === 0) {
+      while (p >= 0 && (isBoundary(text.charCodeAt(p)) || (p > 0 && !isBoundary(text.charCodeAt(p - 1))))) {
+        p = text.indexOf(w[0], p + 1);
+      }
+    }
     if (p < 0) return 0;
     p++;
   }
