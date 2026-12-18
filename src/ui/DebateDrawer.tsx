@@ -32,6 +32,7 @@ import {
   speechPresetsForSide,
   type CaselistFilenameMissingField,
 } from '../debate/naming';
+import { formatDecisionBadge } from '../debate/decisions';
 import {
   citePreviewText,
   filterCites,
@@ -729,6 +730,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [scoutCandidates, setScoutCandidates] = useState<CaselistTeam[]>([]);
   const [scoutRounds, setScoutRounds] = useState<CaselistRound[]>([]);
   const [scoutCites, setScoutCites] = useState<CaselistCite[]>([]);
+  const [decisionsLoading, setDecisionsLoading] = useState(false);
+  const [decisionsAuthRequired, setDecisionsAuthRequired] = useState(false);
   const [scoutTeamNotes, setScoutTeamNotes] = useState('');
   const [scoutNotesMeta, setScoutNotesMeta] = useState<{ updatedBy?: string | null; updatedAt?: string | null } | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
@@ -967,10 +970,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         return;
       }
       setRounds(r.rounds);
-      if (r.rounds.length && !activeRound) {
-        const firstCurrent = r.rounds.find((x) => x.current) ?? r.rounds[0];
-        onSetActiveRound(firstCurrent);
-        onToggleStrip(false);
+      if (r.rounds.length) {
+        if (!activeRound) {
+          const firstCurrent = r.rounds.find((x) => x.current) ?? r.rounds[0];
+          onSetActiveRound(firstCurrent);
+          onToggleStrip(false);
+        } else {
+          const refreshed = r.rounds.find((x) => String(x.id) === String(activeRound.id));
+          if (refreshed) onSetActiveRound(refreshed);
+        }
       }
       if (!r.rounds.length) {
         flash('No active or recent Tabroom rounds found.');
@@ -1043,6 +1051,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     wikiSearchActiveRef.current = false;
     scoutSeqRef.current++;
     setScoutLoading(false);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setWikiStatus('idle');
     setWikiWaitDeadline(0);
     try {
@@ -1062,6 +1072,60 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       () => flash(`Could not copy ${label}`),
     );
   }, [flash]);
+
+  const resolveScoutDecisions = useCallback(async (
+    cl: string,
+    team: CaselistTeam,
+    loadedRounds: CaselistRound[],
+    seq: number,
+    refresh = false,
+  ) => {
+    if (!debate?.resolveDecisions || !loadedRounds.length) {
+      if (scoutSeqRef.current === seq) {
+        setDecisionsLoading(false);
+        setDecisionsAuthRequired(false);
+      }
+      return;
+    }
+    setDecisionsLoading(true);
+    setDecisionsAuthRequired(false);
+    try {
+      const r = await debate.resolveDecisions({
+        caselist: cl,
+        school: team.school,
+        schoolLabel: team.schoolLabel,
+        team: team.team,
+        teamLabel: team.label,
+        debaters: team.debaters,
+        names: team.names,
+        refresh,
+        rounds: loadedRounds.map((rd) => ({
+          id: rd.id,
+          tournament: rd.tournament,
+          round: rd.round,
+          side: rd.side,
+          opponent: rd.opponent,
+          judge: rd.judge,
+          report: rd.report,
+        })),
+      });
+      if (scoutSeqRef.current !== seq) return;
+      if (!r.ok) return;
+      setDecisionsAuthRequired(Boolean(r.authRequired));
+      setScoutRounds((prev) =>
+        prev.map((rd) => {
+          const key = String(rd.id);
+          if (!(key in r.decisions)) return rd;
+          const resolved = r.decisions[key];
+          return { ...rd, decision: resolved ?? rd.decision ?? null };
+        }),
+      );
+    } catch {
+      /* keep report-derived decisions and explicit N/A fallback */
+    } finally {
+      if (scoutSeqRef.current === seq) setDecisionsLoading(false);
+    }
+  }, [debate]);
 
   const applyTeamData = useCallback(
     (teamData: CaselistTeamData, baseTeam: CaselistTeam, opts: { preserveSubtab?: boolean } = {}) => {
@@ -1100,6 +1164,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
           (teamData.rounds?.length ?? 0) === 0 && (teamData.cites?.length ?? 0) > 0 ? 'cites' : 'rounds',
         );
       }
+      return mergedTeam;
     },
     [],
   );
@@ -1108,6 +1173,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     if (!debate) return;
     const seq = ++scoutSeqRef.current;
     setScoutLoading(true);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setScoutError(null);
     setScoutLoadedCaselist(cl);
     if (!refresh) {
@@ -1133,15 +1200,16 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         setScoutError(friendlyDebateError(r.error, r.message));
         return;
       }
-      applyTeamData(r, team, { preserveSubtab: refresh });
+      const mergedTeam = applyTeamData(r, team, { preserveSubtab: refresh });
       void refreshIndexCount();
+      void resolveScoutDecisions(cl, mergedTeam, r.rounds ?? [], seq, refresh);
     } catch (e) {
       if (scoutSeqRef.current !== seq) return;
       setScoutError((e as Error).message || 'Could not load team.');
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, refreshIndexCount, applyTeamData]);
+  }, [debate, refreshIndexCount, applyTeamData, resolveScoutDecisions]);
 
   const runScout = useCallback(async (opp: string, clOverride?: string) => {
     if (!debate) return;
@@ -1149,12 +1217,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     if (!query) {
       scoutSeqRef.current++;
       setScoutLoading(false);
+      setDecisionsLoading(false);
       setScoutError('Enter an opponent team name to scout.');
       return;
     }
     const seq = ++scoutSeqRef.current;
     const cl = clOverride || scoutCaselist;
     setScoutLoading(true);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setScoutError(null);
     setTeamSuggestions([]);
     try {
@@ -1169,7 +1240,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         const resolvedCl = r.caselist?.name || cl;
         setScoutLoadedCaselist(resolvedCl);
         if (r.teamData) {
-          applyTeamData(r.teamData, r.match);
+          const mergedTeam = applyTeamData(r.teamData, r.match);
+          void resolveScoutDecisions(resolvedCl, mergedTeam, r.teamData.rounds ?? [], seq);
         } else {
           setScoutMatch(r.match);
           setScoutRounds([]);
@@ -1188,7 +1260,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
             setScoutError(friendlyDebateError(teamRes.error, teamRes.message));
             return;
           }
-          applyTeamData(teamRes, r.match);
+          const mergedTeam = applyTeamData(teamRes, r.match);
+          void resolveScoutDecisions(resolvedCl, mergedTeam, teamRes.rounds ?? [], seq);
         }
       } else {
         setScoutMatch(null);
@@ -1205,7 +1278,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, scoutCaselist, refreshIndexCount, applyTeamData]);
+  }, [debate, scoutCaselist, refreshIndexCount, applyTeamData, resolveScoutDecisions]);
 
   const citesByRound = useMemo(() => groupCitesByRound(scoutCites), [scoutCites]);
   const citeSideCounts = useMemo(() => {
@@ -2003,6 +2076,12 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                     style={{ flex: 1 }}
                     onClick={() => {
                       const sameJudge = activeRound && activeRound.judge.trim().toLowerCase() === draftRound.judge.trim().toLowerCase();
+                      const sameIdentity = Boolean(
+                        activeRound &&
+                        activeRound.tournament.trim().toLowerCase() === draftRound.tournament.trim().toLowerCase() &&
+                        activeRound.round.trim().toLowerCase() === draftRound.round.trim().toLowerCase() &&
+                        activeRound.opponent.trim().toLowerCase() === draftRound.opponent.trim().toLowerCase(),
+                      );
                       onSetActiveRound({
                         id: activeRound?.id ?? `manual-${Date.now()}`,
                         tournament: draftRound.tournament.trim(),
@@ -2014,6 +2093,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         room: draftRound.room.trim(),
                         current: activeRound?.current ?? true,
                         manual: true,
+                        decision: sameIdentity ? (activeRound?.decision ?? null) : null,
                       });
                       onToggleStrip(false);
                       setEditOpen(false);
@@ -2036,6 +2116,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                   {rounds.map((r) => {
                     const isActive = activeRound && String(activeRound.id) === String(r.id);
                     const rdLabel = /^\d+$/.test((r.round ?? '').trim()) ? `Rd ${r.round.trim()}` : r.round;
+                    const badge = formatDecisionBadge(r.decision, {
+                      isCurrent: r.current,
+                      authRequired: auth.hasTabroomCookies === false && !r.decisionChecked,
+                    });
                     return (
                       <button
                         key={String(r.id)}
@@ -2048,6 +2132,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       >
                         <div className="db-item-top">
                           {r.current && <span className="db-badge live">Live</span>}
+                          <span
+                            className={`db-badge ${badge.tone}`}
+                            title={badge.title}
+                            aria-label={badge.ariaLabel}
+                          >
+                            {badge.label}
+                          </span>
                           <span className="db-item-title">
                             {[rdLabel, normalizeSideLabel(r.side) || r.side, r.opponent ? `vs ${r.opponent}` : ''].filter(Boolean).join(' · ') || 'Round'}
                           </span>
@@ -2228,6 +2319,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       onChange={(e) => {
                         scoutSeqRef.current++;
                         setScoutLoading(false);
+                        setDecisionsLoading(false);
+                        setDecisionsAuthRequired(false);
                         setScoutCaselistState(e.target.value);
                         setScoutCaselist(e.target.value);
                         setTeamSuggestions([]);
@@ -2383,6 +2476,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       )}
                     </div>
                     <div className="db-team-head-actions">
+                      {decisionsLoading && (
+                        <span className="db-item-mut" title="Looking up Tabroom results for round decisions">
+                          Checking Tabroom…
+                        </span>
+                      )}
                       <span className="db-badge">{formatCircuitLabel(scoutLoadedCaselist)}</span>
                       <button
                         type="button"
@@ -2457,14 +2555,21 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                           const roundCites = citesByRound.get(rdKey) ?? [];
                           const roundCitesOpen = !!expandedRoundCites[rdKey];
                           const hasParsed = rd.parsed.own.length > 0 || rd.parsed.final.length > 0;
+                          const badge = formatDecisionBadge(rd.decision, {
+                            legacyResult: rd.parsed.result,
+                            checking: decisionsLoading && !rd.decision && !rd.parsed.result,
+                            authRequired: decisionsAuthRequired,
+                          });
                           return (
                             <div key={rdKey} className="db-item db-item-static">
                               <div className="db-item-top">
-                                {rd.parsed.result && (
-                                  <span className={`db-badge ${rd.parsed.result === 'W' ? 'w' : 'l'}`}>
-                                    {rd.parsed.result}
-                                  </span>
-                                )}
+                                <span
+                                  className={`db-badge ${badge.tone}`}
+                                  title={badge.title}
+                                  aria-label={badge.ariaLabel}
+                                >
+                                  {badge.label}
+                                </span>
                                 {sideLabel && <span className="db-badge">{sideLabel}</span>}
                                 <span className="db-item-title">
                                   {[rd.tournament, rd.round ? `Rd ${rd.round}` : ''].filter(Boolean).join(' · ') || 'Round'}

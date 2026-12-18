@@ -11,10 +11,12 @@ const {
   fetchTabroomUserProfile,
   fetchJudgeParadigm,
   isValidDisplayName,
+  resolveTeamDecisionsFromTabroom,
 } = require('./tabroom.cjs');
 const {
   getRateLimitStatus,
   getRounds,
+  decisionFromReport,
   listCaselists,
   listSchools,
   listTeams,
@@ -317,6 +319,7 @@ function toRoundItem(r) {
     video: r.video || null,
     updated: r.updated_at || r.created_at || r.updated || null,
     parsed: r.parsedReport || r.parsed || { own: [], final: [], result: null },
+    decision: r.decision ?? decisionFromReport(r.report, r.side) ?? null,
   };
 }
 
@@ -391,13 +394,39 @@ function formatRateLimit(localIndexed = 0) {
   };
 }
 
-  // ---- Tabroom Rounds & Judge Paradigms ----
-  handle('falcon:debate-rounds', async () => {
+  // ---- Tabroom Rounds, Decisions & Judge Paradigms ----
+  handle('falcon:debate-rounds', async ({ refresh } = {}) => {
     const auth = await loadAuthSynced();
     if (!auth || (!auth.caselistToken && !auth.tabroomCookies)) {
       throw new Error('not_logged_in');
     }
-    return getRounds(auth, fetchOpt);
+    return getRounds(auth, { store, refresh: refresh === true, ...fetchOpt });
+  });
+
+  handle('falcon:debate-resolve-decisions', async (payload) => {
+    const auth = await loadAuthSynced();
+    const res = await resolveTeamDecisionsFromTabroom(payload, {
+      auth,
+      store,
+      refresh: payload?.refresh === true,
+      ...fetchOpt,
+    });
+    const decisions = { ...(res.decisions || {}) };
+    const rounds = Array.isArray(payload?.rounds) ? payload.rounds : [];
+    for (const r of rounds) {
+      if (!r || r.id == null) continue;
+      const key = String(r.id);
+      if (!decisions[key] && r.report) {
+        const fromRep = decisionFromReport(r.report, r.side);
+        if (fromRep) decisions[key] = fromRep;
+      }
+      if (!(key in decisions)) decisions[key] = null;
+    }
+    return {
+      decisions,
+      tabroomChecked: Boolean(res.tabroomChecked),
+      authRequired: Boolean(res.authRequired),
+    };
   });
 
   handle('falcon:debate-paradigm', async ({ name, judgeId, refresh }) => {
