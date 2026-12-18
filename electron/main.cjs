@@ -899,6 +899,8 @@ debateStore = registerDebateIpc(ipcMain, {
   userDataDir: app.getPath('userData'),
   session,
   BrowserWindow,
+  safeStorage,
+  localKey: process.platform === 'darwin' ? macMachineId : undefined,
 }).store;
 
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)

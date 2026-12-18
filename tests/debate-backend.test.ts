@@ -12,7 +12,7 @@ const caselistMod = require('../electron/debate/caselist.cjs');
 const ipcMod = require('../electron/debate/ipc.cjs');
 
 const { createDebateStore } = storeMod;
-const { parseStudentRoundsHtml, parseParadigmHtml, summarizeParadigm } = tabroomMod;
+const { TABROOM_PARTITION, parseStudentRoundsHtml, parseParadigmHtml, summarizeParadigm } = tabroomMod;
 const {
   MAX_UPLOAD_BYTES,
   getRateLimitStatus,
@@ -880,5 +880,307 @@ describe('debate IPC registration and error formatting (ipc.cjs)', () => {
     expect(await handlers.get('falcon:debate-caselists')!({}, {})).toEqual(
       expect.objectContaining({ ok: false, error: 'not_logged_in' }),
     );
+  });
+
+  it('uses a non-persistent Tabroom session partition so Chromium never prompts macOS Keychain', () => {
+    expect(TABROOM_PARTITION).toBe('falcon-tabroom');
+    expect(TABROOM_PARTITION.startsWith('persist:')).toBe(false);
+  });
+
+  it('stores macOS debate auth in a hardened local AES-256-GCM vault without touching safeStorage', async () => {
+    const dir = makeTempDir();
+    const machineA = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:501:alice';
+    const machineB = () => 'darwin:99999999-AAAA-BBBB-CCCC-DDDDDDDDDDDD:501:alice';
+    const otherUser = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:502:guest';
+    const baseSs = makeMockSafeStorage();
+    const ss = {
+      isEncryptionAvailable: vi.fn(baseSs.isEncryptionAvailable),
+      encryptString: vi.fn(baseSs.encryptString),
+      decryptString: vi.fn(baseSs.decryptString),
+    };
+
+    const store = createDebateStore(dir, { safeStorage: ss, localKey: machineA });
+    await store.setAuth({
+      email: 'debater@example.com',
+      name: 'Jane Doe',
+      userId: 42,
+      caselistToken: 'secret-jwt-token-123',
+      tabroomCookies: 'TabroomToken=super-secret-cookie',
+    });
+
+    const authFile = path.join(dir, 'debate-auth.json');
+    const vaultDir = path.join(dir, 'debate-secrets');
+    const vaultKeyFile = path.join(vaultDir, '.vault-key');
+    const raw1 = fs.readFileSync(authFile, 'utf8');
+    const onDisk1 = JSON.parse(raw1);
+
+    expect(onDisk1.caselistToken).toMatch(/^flc1:/);
+    expect(onDisk1.tabroomCookies).toMatch(/^flc1:/);
+    expect(raw1).not.toContain('secret-jwt-token-123');
+    expect(raw1).not.toContain('super-secret-cookie');
+    expect(fs.existsSync(vaultKeyFile)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.lstatSync(vaultDir).mode & 0o777).toBe(0o700);
+      expect(fs.lstatSync(vaultKeyFile).mode & 0o777).toBe(0o600);
+      expect(fs.lstatSync(authFile).mode & 0o777).toBe(0o600);
+    }
+
+    // Fresh IV every save
+    await store.setAuth({
+      email: 'debater@example.com',
+      name: 'Jane Doe',
+      userId: 42,
+      caselistToken: 'secret-jwt-token-123',
+      tabroomCookies: 'TabroomToken=super-secret-cookie',
+    });
+    const onDisk2 = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+    expect(onDisk2.caselistToken).not.toBe(onDisk1.caselistToken);
+    expect(onDisk2.tabroomCookies).not.toBe(onDisk1.tabroomCookies);
+
+    // Reload across restarts with zero safeStorage calls
+    const reloaded = createDebateStore(dir, { safeStorage: ss, localKey: machineA });
+    expect(await reloaded.getAuth()).toEqual(
+      expect.objectContaining({
+        email: 'debater@example.com',
+        caselistToken: 'secret-jwt-token-123',
+        tabroomCookies: 'TabroomToken=super-secret-cookie',
+      }),
+    );
+
+    // Different machine, different user, or missing machine ID cannot decrypt and never touches safeStorage
+    expect((await createDebateStore(dir, { safeStorage: ss, localKey: machineB }).getAuth())?.caselistToken).toBe('');
+    expect((await createDebateStore(dir, { safeStorage: ss, localKey: otherUser }).getAuth())?.tabroomCookies).toBe('');
+    expect((await createDebateStore(dir, { safeStorage: ss, localKey: () => '' }).getAuth())?.caselistToken).toBe('');
+
+    // Swapping caselistToken <-> tabroomCookies fails GCM AAD verification
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({ ...onDisk2, caselistToken: onDisk2.tabroomCookies, tabroomCookies: onDisk2.caselistToken }),
+      'utf8',
+    );
+    const swappedAuth = await createDebateStore(dir, { safeStorage: ss, localKey: machineA }).getAuth();
+    expect(swappedAuth?.caselistToken).toBe('');
+    expect(swappedAuth?.tabroomCookies).toBe('');
+
+    // Flipping a bit in ciphertext fails GCM authentication
+    const rawBuf = Buffer.from(onDisk2.caselistToken.slice('flc1:'.length), 'base64');
+    rawBuf[rawBuf.length - 1] ^= 0x01;
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({ ...onDisk2, caselistToken: `flc1:${rawBuf.toString('base64')}` }),
+      'utf8',
+    );
+    expect((await createDebateStore(dir, { safeStorage: ss, localKey: machineA }).getAuth())?.caselistToken).toBe('');
+
+    // clearAuth removes both auth file and vault directory
+    await reloaded.clearAuth();
+    expect(fs.existsSync(authFile)).toBe(false);
+    expect(fs.existsSync(vaultDir)).toBe(false);
+
+    // Refuse symlinked debate-auth.json
+    if (process.platform !== 'win32') {
+      const outside = path.join(os.tmpdir(), `falcon-debate-sym-${Date.now()}`);
+      fs.writeFileSync(outside, JSON.stringify({ email: 'stolen@x.com', caselistToken: 'tok' }), 'utf8');
+      fs.symlinkSync(outside, authFile);
+      expect(await createDebateStore(dir, { safeStorage: ss, localKey: machineA }).getAuth()).toBeNull();
+      await expect(
+        createDebateStore(dir, { safeStorage: ss, localKey: machineA }).setAuth({
+          email: 'a@b.com',
+          caselistToken: 'tok',
+        }),
+      ).rejects.toThrow('symlink target refused');
+      fs.rmSync(authFile, { force: true });
+      fs.rmSync(outside, { force: true });
+    }
+
+    expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
+    expect(ss.encryptString).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('skips legacy safeStorage enc: entries without prompting Keychain on macOS and upgrades plaintext entries', async () => {
+    const dir = makeTempDir();
+    const machineA = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:501:alice';
+    const baseSs = makeMockSafeStorage();
+
+    // Legacy safeStorage-encrypted debate-auth.json from an older Falcon build
+    await createDebateStore(dir, { safeStorage: baseSs }).setAuth({
+      email: 'legacy@example.com',
+      caselistToken: 'old-keychain-token',
+      tabroomCookies: 'TabroomToken=old-keychain-cookie',
+    });
+
+    const ss = {
+      isEncryptionAvailable: vi.fn(baseSs.isEncryptionAvailable),
+      encryptString: vi.fn(baseSs.encryptString),
+      decryptString: vi.fn(baseSs.decryptString),
+    };
+    const macStore = createDebateStore(dir, { safeStorage: ss, localKey: machineA });
+    const legacyAuth = await macStore.getAuth();
+    expect(legacyAuth).toBeNull();
+    expect(toAuthStatus(legacyAuth).loggedIn).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'debate-auth.json'))).toBe(false);
+    expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
+
+    // Legacy plaintext debate-auth.json (e.g. saved when user denied Keychain) is read and upgraded to flc1:
+    const authFile = path.join(dir, 'debate-auth.json');
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({
+        email: 'plain@example.com',
+        caselistToken: 'plain-token',
+        tabroomCookies: 'TabroomToken=plain-cookie',
+      }),
+      'utf8',
+    );
+    const upgradedStore = createDebateStore(dir, { safeStorage: ss, localKey: machineA });
+    const upgraded = await upgradedStore.getAuth();
+    expect(upgraded?.caselistToken).toBe('plain-token');
+    expect(upgraded?.tabroomCookies).toBe('TabroomToken=plain-cookie');
+    const rewritten = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+    expect(rewritten.caselistToken).toMatch(/^flc1:/);
+    expect(rewritten.tabroomCookies).toMatch(/^flc1:/);
+    expect(ss.encryptString).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('completes IPC login, restart authStatus, and logout without touching safeStorage or persist: partitions', async () => {
+    const dir = makeTempDir();
+    const machineA = () => 'darwin:53DC5032-1BB0-5C57-BC51-464CEA3F5902:501:alice';
+    const baseSs = makeMockSafeStorage();
+    const ss = {
+      isEncryptionAvailable: vi.fn(baseSs.isEncryptionAvailable),
+      encryptString: vi.fn(baseSs.encryptString),
+      decryptString: vi.fn(baseSs.decryptString),
+    };
+    const requestedPartitions: string[] = [];
+    const cookieJar: Array<{ name: string; value: string; domain: string; path: string; secure: boolean }> = [];
+    const mockSession = {
+      fromPartition: (partition: string) => {
+        requestedPartitions.push(partition);
+        return {
+          cookies: {
+            set: async (c: { name: string; value: string; domain?: string; path?: string; secure?: boolean }) => {
+              cookieJar.push({
+                name: c.name,
+                value: c.value,
+                domain: c.domain || '.tabroom.com',
+                path: c.path || '/',
+                secure: Boolean(c.secure),
+              });
+            },
+            get: async () => [...cookieJar],
+            remove: async (_url: string, name: string) => {
+              const idx = cookieJar.findIndex((c) => c.name === name);
+              if (idx >= 0) cookieJar.splice(idx, 1);
+            },
+          },
+        };
+      },
+    };
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('api.opencaselist.com/v1/login')) {
+        return mockResponse({ token: 'cl-jwt-xyz', userId: 9, name: 'Jane Doe' });
+      }
+      if (url.includes('login_save.mhtml')) {
+        return mockResponse('', {
+          status: 302,
+          headers: { 'set-cookie': 'TabroomToken=tr-cookie-xyz; Path=/; Secure' },
+        });
+      }
+      return mockResponse('<html></html>');
+    });
+
+    const handlers1 = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    const stalePartitionDir = path.join(dir, 'Partitions', 'falcon-tabroom');
+    fs.mkdirSync(stalePartitionDir, { recursive: true });
+    fs.writeFileSync(path.join(stalePartitionDir, 'Cookies'), 'legacy-pre-login', 'utf8');
+
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers1.set(ch, fn); } },
+      { userDataDir: dir, session: mockSession, fetchImpl, safeStorage: ss, localKey: machineA },
+    );
+
+    const loginRes = await handlers1.get('falcon:debate-login')!({}, {
+      email: 'debater@example.com',
+      password: 'not-stored-password',
+    });
+    expect(loginRes).toEqual(expect.objectContaining({
+      ok: true,
+      loggedIn: true,
+      email: 'debater@example.com',
+      hasCaselistToken: true,
+      hasTabroomCookies: true,
+    }));
+    expect(requestedPartitions).toEqual(['falcon-tabroom']);
+    expect(fs.existsSync(stalePartitionDir)).toBe(false);
+
+    // Simulate app restart with a fresh IPC registration
+    const handlers2 = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers2.set(ch, fn); } },
+      { userDataDir: dir, session: mockSession, fetchImpl, safeStorage: ss, localKey: machineA },
+    );
+    const statusRes = await handlers2.get('falcon:debate-auth-status')!({}, {});
+    expect(statusRes).toEqual(expect.objectContaining({
+      ok: true,
+      loggedIn: true,
+      email: 'debater@example.com',
+      hasCaselistToken: true,
+      hasTabroomCookies: true,
+    }));
+
+    // Logout removes auth, local vault, and any legacy Partitions/falcon-tabroom directory
+    const legacyPartitionDir = path.join(dir, 'Partitions', 'falcon-tabroom');
+    fs.mkdirSync(legacyPartitionDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyPartitionDir, 'Cookies'), 'legacy', 'utf8');
+
+    expect(await handlers2.get('falcon:debate-logout')!({}, {})).toEqual({ ok: true });
+    expect(fs.existsSync(path.join(dir, 'debate-auth.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'debate-secrets'))).toBe(false);
+    expect(fs.existsSync(legacyPartitionDir)).toBe(false);
+
+    expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
+    expect(ss.encryptString).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('never writes plaintext tokens or cookies to disk when encryption is unavailable', async () => {
+    // 1. Non-macOS with unavailable safeStorage: keeps session in memory only, writes nothing to disk
+    const dirNoEnc = makeTempDir();
+    const disabledSs = {
+      isEncryptionAvailable: () => false,
+      encryptString: vi.fn(),
+      decryptString: vi.fn(),
+    };
+    const storeNoEnc = createDebateStore(dirNoEnc, { safeStorage: disabledSs });
+    await storeNoEnc.setAuth({
+      email: 'linux@example.com',
+      caselistToken: 'must-never-hit-disk',
+      tabroomCookies: 'TabroomToken=must-never-hit-disk',
+    });
+    expect((await storeNoEnc.getAuth())?.caselistToken).toBe('must-never-hit-disk');
+    expect(fs.existsSync(path.join(dirNoEnc, 'debate-auth.json'))).toBe(false);
+
+    // 2. macOS localKey returning '' (e.g. ioreg unavailable): never writes plaintext AND never falls back to Keychain
+    const dirNoMacId = makeTempDir();
+    const baseSs = makeMockSafeStorage();
+    const ss = {
+      isEncryptionAvailable: vi.fn(baseSs.isEncryptionAvailable),
+      encryptString: vi.fn(baseSs.encryptString),
+      decryptString: vi.fn(baseSs.decryptString),
+    };
+    const storeNoMacId = createDebateStore(dirNoMacId, { safeStorage: ss, localKey: () => '' });
+    await storeNoMacId.setAuth({
+      email: 'mac@example.com',
+      caselistToken: 'must-stay-in-ram',
+      tabroomCookies: 'TabroomToken=must-stay-in-ram',
+    });
+    expect((await storeNoMacId.getAuth())?.caselistToken).toBe('must-stay-in-ram');
+    expect(fs.existsSync(path.join(dirNoMacId, 'debate-auth.json'))).toBe(false);
+    expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
+    expect(ss.encryptString).not.toHaveBeenCalled();
+    expect(ss.decryptString).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,17 @@
-// Persistent auth (safeStorage-encrypted), disk-backed TTL caches, and local searchable wiki index.
+// Persistent auth (local AES-256-GCM vault on macOS, safeStorage elsewhere), disk-backed TTL caches, and local searchable wiki index.
+const crypto = require('node:crypto');
+const { constants: fsConstants } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {
+  encryptLocal,
+  decryptLocal,
+  isLocalVaultBlob,
+  VAULT_KEY_FILE,
+} = require('../secrets.cjs');
 
 const ENC_PREFIX = 'enc:';
+const LOCAL_PREFIX = 'flc1:';
 const MAX_LOCAL_ENTRIES = 5000;
 
 const BUCKET_DEFAULTS = {
@@ -33,19 +42,37 @@ function canEncrypt(ss) {
   }
 }
 
-function encryptSecret(value, ss) {
+// Returns '' for empty input, encrypted string on success, or null if no encryption backend can
+// protect the secret (callers must never write plaintext secrets to disk).
+function encryptSecret(value, ss, local, allowSafeStorage = true) {
   if (!value || typeof value !== 'string') return '';
-  if (!canEncrypt(ss)) return value;
+  if (local && local.machine) {
+    return LOCAL_PREFIX + encryptLocal(value, local.id, local.vaultDir, local.machine).toString('base64');
+  }
+  if (!allowSafeStorage || !canEncrypt(ss)) return null;
   try {
     return ENC_PREFIX + ss.encryptString(value).toString('base64');
   } catch {
-    return value;
+    return null;
   }
 }
 
-function decryptSecret(value, ss) {
+function decryptSecret(value, ss, local, allowSafeStorage = true) {
   if (!value || typeof value !== 'string') return '';
+  if (value.startsWith(LOCAL_PREFIX)) {
+    if (!local || !local.machine) return '';
+    try {
+      const buf = Buffer.from(value.slice(LOCAL_PREFIX.length), 'base64');
+      if (!isLocalVaultBlob(buf)) return '';
+      return decryptLocal(buf, local.id, local.vaultDir, local.machine);
+    } catch {
+      return '';
+    }
+  }
   if (!value.startsWith(ENC_PREFIX)) return value;
+  // On macOS local-vault mode, never invoke safeStorage (Keychain) for legacy enc: blobs so
+  // startup auth checks and sign-in never trigger macOS Keychain password prompts.
+  if (!allowSafeStorage || (local && local.machine)) return '';
   if (!canEncrypt(ss)) return '';
   try {
     const buf = Buffer.from(value.slice(ENC_PREFIX.length), 'base64');
@@ -163,9 +190,22 @@ function scoreLocalEntry(entry, phrase, tokens) {
 
 function createDebateStore(userDataDir, opts = {}) {
   const ss = loadSafeStorage(opts.safeStorage);
+  const localKey = opts.localKey;
+  const allowSafeStorage = !localKey;
   const authPath = path.join(userDataDir, 'debate-auth.json');
+  const vaultDir = path.join(userDataDir, 'debate-secrets');
   const cacheDir = path.join(userDataDir, 'debate-cache');
   const localIndexPath = path.join(cacheDir, 'local-wiki-index.json');
+  const resolveMachine = () => {
+    if (!localKey) return '';
+    try {
+      const m = typeof localKey === 'function' ? localKey() : localKey;
+      return typeof m === 'string' && m.trim() ? m.trim() : '';
+    } catch {
+      return '';
+    }
+  };
+  const localCtx = (id, machine) => (machine ? { id, vaultDir, machine } : null);
   const cacheFlushDelayMs = Number.isFinite(opts.cacheFlushDelayMs)
     ? Math.max(0, opts.cacheFlushDelayMs)
     : Number.isFinite(opts.flushDelayMs)
@@ -190,19 +230,44 @@ function createDebateStore(userDataDir, opts = {}) {
     return next;
   }
 
-  async function atomicWriteJson(filePath, data) {
-    return queueWrite(filePath, async () => {
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
-      const payload = JSON.stringify(data);
+  async function writeJsonAtomicUnlocked(filePath, data, { mode, refuseSymlink = false } = {}) {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    if (refuseSymlink) {
       try {
-        await fs.writeFile(tmp, payload, 'utf8');
-        await fs.rename(tmp, filePath);
+        if ((await fs.lstat(filePath)).isSymbolicLink()) {
+          throw new Error('symlink target refused');
+        }
       } catch (err) {
-        await fs.rm(tmp, { force: true }).catch(() => {});
-        throw err;
+        if (err?.code !== 'ENOENT') throw err;
       }
-    });
+    }
+    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+    const payload = JSON.stringify(data);
+    let fh = null;
+    try {
+      if (mode !== undefined || refuseSymlink) {
+        const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0);
+        fh = await fs.open(tmp, flags, mode ?? 0o600);
+        await fh.writeFile(payload, 'utf8');
+        await fh.sync();
+        await fh.close();
+        fh = null;
+        if (mode !== undefined && process.platform !== 'win32') {
+          await fs.chmod(tmp, mode);
+        }
+      } else {
+        await fs.writeFile(tmp, payload, 'utf8');
+      }
+      await fs.rename(tmp, filePath);
+    } catch (err) {
+      if (fh) await fh.close().catch(() => {});
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  async function atomicWriteJson(filePath, data, writeOpts) {
+    return queueWrite(filePath, () => writeJsonAtomicUnlocked(filePath, data, writeOpts));
   }
 
   // Coalesced dirty-write scheduler: collapses bursts of updates into a single atomic write
@@ -273,12 +338,23 @@ function createDebateStore(userDataDir, opts = {}) {
     return { schedule, flushNow, cancel, isPending };
   }
 
-  async function readJsonSafe(filePath, fallback) {
+  async function readJsonSafe(filePath, fallback, { refuseSymlink = false } = {}) {
+    let fh = null;
     try {
+      if (refuseSymlink) {
+        const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+        fh = await fs.open(filePath, flags);
+        const st = await fh.stat();
+        if (!st.isFile()) return fallback;
+        const text = await fh.readFile('utf8');
+        return JSON.parse(text);
+      }
       const text = await fs.readFile(filePath, 'utf8');
       return JSON.parse(text);
     } catch {
       return fallback;
+    } finally {
+      if (fh) await fh.close().catch(() => {});
     }
   }
 
@@ -287,16 +363,33 @@ function createDebateStore(userDataDir, opts = {}) {
   let authCache = null;
 
   async function getAuth() {
+    if (writeChains.has(authPath)) await writeChains.get(authPath);
     if (authLoaded) return authCache ? { ...authCache } : null;
-    const raw = await readJsonSafe(authPath, null);
+    const raw = await readJsonSafe(authPath, null, { refuseSymlink: true });
+    if (authLoaded) return authCache ? { ...authCache } : null;
     authLoaded = true;
     if (!raw || typeof raw !== 'object') {
       authCache = null;
       return null;
     }
+    const machine = resolveMachine();
     const email = typeof raw.email === 'string' ? raw.email : '';
-    const caselistToken = decryptSecret(raw.caselistToken, ss);
-    const tabroomCookies = decryptSecret(raw.tabroomCookies, ss);
+    const caselistToken = decryptSecret(raw.caselistToken, ss, localCtx('debate:caselistToken', machine), allowSafeStorage);
+    const tabroomCookies = decryptSecret(raw.tabroomCookies, ss, localCtx('debate:tabroomCookies', machine), allowSafeStorage);
+    const hadLegacyEncOnly = Boolean(
+      !allowSafeStorage &&
+      !caselistToken &&
+      !tabroomCookies && (
+        (typeof raw.caselistToken === 'string' && raw.caselistToken.startsWith(ENC_PREFIX)) ||
+        (typeof raw.tabroomCookies === 'string' && raw.tabroomCookies.startsWith(ENC_PREFIX))
+      )
+    );
+    if (hadLegacyEncOnly) {
+      // Drop unreadable legacy Keychain-encrypted debate-auth.json on macOS so no stale blobs linger.
+      authCache = null;
+      await queueWrite(authPath, () => fs.rm(authPath, { force: true }).catch(() => {}));
+      return null;
+    }
     if (!email && !caselistToken && !tabroomCookies) {
       authCache = null;
       return null;
@@ -310,7 +403,19 @@ function createDebateStore(userDataDir, opts = {}) {
       tabroomCookies,
       updatedAt: Number(raw.updatedAt) || 0,
     };
-    return { ...authCache };
+    // Upgrade legacy plaintext auth (e.g. from a prior Keychain-denied save) into the local vault.
+    const hadPlaintextSecret = Boolean(
+      machine && (
+        (typeof raw.caselistToken === 'string' && raw.caselistToken &&
+          !raw.caselistToken.startsWith(LOCAL_PREFIX) && !raw.caselistToken.startsWith(ENC_PREFIX)) ||
+        (typeof raw.tabroomCookies === 'string' && raw.tabroomCookies &&
+          !raw.tabroomCookies.startsWith(LOCAL_PREFIX) && !raw.tabroomCookies.startsWith(ENC_PREFIX))
+      )
+    );
+    if (hadPlaintextSecret) {
+      await setAuth(authCache).catch(() => {});
+    }
+    return authCache ? { ...authCache } : null;
   }
 
   async function setAuth(data) {
@@ -328,25 +433,41 @@ function createDebateStore(userDataDir, opts = {}) {
       tabroomCookies: typeof data.tabroomCookies === 'string' ? data.tabroomCookies : '',
       updatedAt: Number(data.updatedAt) || Date.now(),
     };
-    authCache = clean;
-    authLoaded = true;
-    const onDisk = {
-      email: clean.email,
-      name: clean.name,
-      userId: clean.userId,
-      caselistToken: encryptSecret(clean.caselistToken, ss),
-      caselistExpires: clean.caselistExpires,
-      tabroomCookies: encryptSecret(clean.tabroomCookies, ss),
-      updatedAt: clean.updatedAt,
-    };
-    await atomicWriteJson(authPath, onDisk);
+    await queueWrite(authPath, async () => {
+      const machine = resolveMachine();
+      const encToken = encryptSecret(clean.caselistToken, ss, localCtx('debate:caselistToken', machine), allowSafeStorage);
+      const encCookies = encryptSecret(clean.tabroomCookies, ss, localCtx('debate:tabroomCookies', machine), allowSafeStorage);
+      if ((clean.caselistToken && encToken === null) || (clean.tabroomCookies && encCookies === null)) {
+        // Never write unencrypted tokens or cookies to disk; keep session in memory only for this run.
+        await fs.rm(authPath, { force: true }).catch(() => {});
+        authCache = clean;
+        authLoaded = true;
+        return;
+      }
+      const onDisk = {
+        email: clean.email,
+        name: clean.name,
+        userId: clean.userId,
+        caselistToken: encToken || '',
+        caselistExpires: clean.caselistExpires,
+        tabroomCookies: encCookies || '',
+        updatedAt: clean.updatedAt,
+      };
+      await writeJsonAtomicUnlocked(authPath, onDisk, { mode: 0o600, refuseSymlink: true });
+      authCache = clean;
+      authLoaded = true;
+    });
     return { ...clean };
   }
 
   async function clearAuth() {
-    authCache = null;
-    authLoaded = true;
-    await queueWrite(authPath, () => fs.rm(authPath, { force: true }).catch(() => {}));
+    await queueWrite(authPath, async () => {
+      await fs.rm(authPath, { force: true }).catch(() => {});
+      await fs.rm(path.join(vaultDir, VAULT_KEY_FILE), { force: true }).catch(() => {});
+      await fs.rm(vaultDir, { recursive: true, force: true }).catch(() => {});
+      authCache = null;
+      authLoaded = true;
+    });
   }
 
   // ---- Disk-backed TTL Caches ----

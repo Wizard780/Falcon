@@ -1,4 +1,6 @@
 // IPC registration for Tabroom + openCaselist debate integration (falcon:debate-* channels).
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const { createDebateStore } = require('./store.cjs');
 const {
   TABROOM_STUDENT_URL,
@@ -78,17 +80,26 @@ function toAuthStatus(auth) {
   };
 }
 
-function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindow, fetchImpl, flushDelayMs = 1500 } = {}) {
-  const store = createDebateStore(userDataDir, { flushDelayMs });
+function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindow, fetchImpl, flushDelayMs = 1500, safeStorage, localKey } = {}) {
+  const store = createDebateStore(userDataDir, { flushDelayMs, safeStorage, localKey });
   const fetchOpt = fetchImpl ? { fetchImpl } : {};
   let partitionSynced = false;
+  let legacyPartitionCleaned = false;
   let activeSearchSeq = 0;
 
   const getSess = () => getTabroomSession(session);
 
+  // Remove any legacy persisted Chromium partition left behind by older Falcon builds.
+  async function cleanupLegacyPartition(force = false) {
+    if (!userDataDir || (!force && legacyPartitionCleaned)) return;
+    legacyPartitionCleaned = true;
+    await fs.rm(path.join(userDataDir, 'Partitions', 'falcon-tabroom'), { recursive: true, force: true }).catch(() => {});
+  }
+
   async function loadAuthSynced() {
+    void cleanupLegacyPartition();
     const auth = await store.getAuth();
-    if (auth && !partitionSynced) {
+    if (auth && (auth.caselistToken || auth.tabroomCookies) && !partitionSynced) {
       partitionSynced = true;
       await syncCookiesToPartition(getSess(), auth).catch(() => {});
     }
@@ -120,6 +131,7 @@ function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindo
   });
 
   handle('falcon:debate-login', async ({ email, password }) => {
+    await cleanupLegacyPartition();
     const sess = getSess();
     const result = await loginTabroom({ email, password }, { sess, ...fetchOpt });
     const saved = await store.setAuth(result);
@@ -168,6 +180,7 @@ function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindo
     cancelSearch();
     await store.clearAuth();
     await clearPartitionCookies(getSess());
+    await cleanupLegacyPartition(true);
     await store.clearCache();
     partitionSynced = false;
     return {};
