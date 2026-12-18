@@ -6,6 +6,7 @@ import { numberingPlugin, toggleRestart, toggleRole } from './nav/numbering';
 import { pageDragPlugin } from './nav/page-drag';
 import { requestFind } from './find';
 import { IS_MAC } from './keybinds';
+import { isReading } from './read';
 import { toast } from '../ui/toast';
 
 /** Select / copy / delete the card or heading section at the cursor (the heading and everything under it). */
@@ -24,6 +25,7 @@ const copyCurrentHeading: Command = (state, dispatch) => {
   return true;
 };
 const deleteCurrentHeading: Command = (state, dispatch) => {
+  if (isReading(state)) return false; // Command Center runs this too, past Read mode's keyboard lock
   const h = headAtCursor(state);
   const tr = h === null ? null : deleteSections(state, [h]);
   if (!tr) return false;

@@ -34,6 +34,7 @@
 :root[data-caret="red"] .ProseMirror:not(.f-read) { caret-color: #e11d48; }
 :root[data-caret="ink"] .ProseMirror:not(.f-read) { caret-color: var(--ink); }
 :root[data-sel="gray"] .ProseMirror ::selection, :root[data-sel="gray"] .ProseMirror .f-multisel { background: rgba(0, 0, 0, .16); }
+:root.page-dark[data-sel="gray"] .ProseMirror ::selection, :root.page-dark[data-sel="gray"] .ProseMirror .f-multisel { background: rgba(255, 255, 255, .24); }
 :root[data-sel="ink"] .ProseMirror ::selection, :root[data-sel="ink"] .ProseMirror .f-multisel { background: color-mix(in srgb, var(--ink) 45%, transparent); }
 
 .reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { transition: none !important; animation: none !important; }

@@ -238,6 +238,8 @@ export const clearFormatting: Command = (state, dispatch) => {
   let ranges = targetRanges(state, 'none');
   if (!ranges.length) {
     const $f = state.selection.$from;
+    // a gap cursor beside a table sits in no line: its start() and end() would be the whole document's
+    if (!$f.depth) return false;
     ranges = [{ from: $f.start(), to: $f.end() }];
   }
   const tr = state.tr;
@@ -442,7 +444,8 @@ export const toggleCase: Command = (state, dispatch) => {
   if (!letters) return false;
   const isUpper = letters === letters.toUpperCase();
   const words = text.split(/\s+/).filter((w) => /\p{L}/u.test(w));
-  const isTitle = !isUpper && words.every((w) => w[0] === w[0].toUpperCase());
+  // a word's first letter, past any opening quote or paren
+  const isTitle = !isUpper && words.every((w) => { const f = w.match(/\p{L}/u)![0]; return f === f.toUpperCase(); });
   // per character, so marks on each text node stay put
   const conv = (c: string, wordStart: boolean) => {
     const out = isUpper ? (wordStart ? c.toUpperCase() : c.toLowerCase()) : isTitle ? c.toLowerCase() : c.toUpperCase();
@@ -451,10 +454,14 @@ export const toggleCase: Command = (state, dispatch) => {
   const tr = state.tr;
   for (const r of ranges) {
     let prev = r.from > 0 ? state.doc.textBetween(r.from - 1, r.from, ' ', ' ') : ' ';
-    eachText(state.doc, [r], (node, from, to) => {
+    let line: PMNode | null = null;
+    eachText(state.doc, [r], (node, from, to, para) => {
+      // a new paragraph starts a new word
+      if (line && para !== line) prev = ' ';
+      line = para;
       const piece = state.doc.textBetween(from, to);
       let out = '';
-      for (const c of piece) { out += conv(c, prev === '' || /[\s\-–—"“(]/.test(prev)); prev = c; }
+      for (const c of piece) { out += conv(c, prev === '' || /[\s\-–—"“([‘]/.test(prev)); prev = c; }
       if (out !== piece) tr.replaceWith(from, to, schema.text(out, node.marks));
     });
   }
@@ -612,6 +619,8 @@ export const pastedText = (raw: string) => {
 export function insertPlainText(text: string): Command {
   return (state, dispatch) => {
     const lines = pastedText(text).replace(/\r\n?/g, '\n').split('\n');
+    // blank text the repair or condensing emptied: nothing to paste (and no empty text node to make)
+    if (lines.length === 1 && !lines[0]) return false;
     const marks = state.selection.$from.marks().filter((m) => m.type === M.highlight || m.type === M.size);
     const tr = state.tr;
     if (lines.length === 1) {
@@ -619,7 +628,14 @@ export function insertPlainText(text: string): Command {
     } else {
       // works for any selection, including select-all (whose ends sit outside every paragraph)
       tr.deleteSelection();
-      let pos = tr.selection.$from.depth ? tr.selection.from : Selection.atStart(tr.doc).from;
+      let pos: number;
+      if (tr.selection.$from.depth) pos = tr.selection.from;
+      else if (tr.selection.empty) {
+        // a gap cursor beside a table: the text starts a line of its own right there, not at the top of the file
+        const at = tr.selection.from;
+        tr.insert(at, schema.nodes.paragraph.create({ style: 'normal', indent: 0 }));
+        pos = at + 1;
+      } else pos = Selection.atStart(tr.doc).from;
       lines.forEach((line, i) => {
         if (i > 0) { tr.split(pos); pos += 2; tr.setNodeMarkup(pos - 1, undefined, { style: 'normal', indent: 0 }); }
         if (line) { tr.insert(pos, schema.text(line, marks)); pos += line.length; }
@@ -644,6 +660,10 @@ export function indent(delta: number): Command {
 /** Mod-B inside a heading/tag/cite un-bolds (they are bold by default). */
 export const toggleBold: Command = (state, dispatch) => {
   const $f = state.selection.$from;
-  const boldByDefault = isHeading($f.parent) || state.selection.$from.marks().some((m) => m.type === M.cite);
+  // a cite is inclusive, so $from.marks() reads the text before the selection: look at the selected text itself
+  const cited = state.selection.empty
+    ? !!M.cite.isInSet(state.storedMarks ?? $f.marks())
+    : allHave(state.doc, toggleRanges(state.doc, targetRanges(state, 'none')), (ms) => !!M.cite.isInSet(ms));
+  const boldByDefault = isHeading($f.parent) || cited;
   return toggleTypingMark(boldByDefault ? M.unbold : M.bold)(state, dispatch);
 };

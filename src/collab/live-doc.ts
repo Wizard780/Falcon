@@ -63,9 +63,15 @@ const PRESENCE_TIMEOUT = 10 * 60_000;
  */
 class Cursors extends CursorEphemeralStore {
   mine?: Peer;
+  constructor(private readonly self: `${number}`, timeout: number) { super(self, timeout); }
   setLocal(s: Parameters<CursorEphemeralStore['setLocal']>[0]) {
     if ((s.anchor || s.focus) && s.user !== this.mine) return;
     super.setLocal(s);
+  }
+  /** Locally removing another peer's caret (left, disconnect, stop) still needs the cursor plugin to redraw:
+   *  LoroEphemeralCursorPlugin ignores `by === 'local'` events. */
+  subscribeBy(listener: (by: 'local' | 'import' | 'timeout') => void) {
+    return this.subscribe((e) => listener(e.by === 'local' && e.removed.some((k) => k !== this.self) ? 'import' : e.by));
   }
   /** Everyone's carets, leaving out any whose bytes don't decode (another Falcon's frame can carry anything): the
    *  binding reads this on every remote change, and one bad entry would otherwise stop them all. */

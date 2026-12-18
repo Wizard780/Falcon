@@ -40,5 +40,6 @@ svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width:
 
 /* the last seconds, when Settings asks for the flash */
 .low, .low[data-on] { color: #ff6b6b !important; animation: tw-low 1s steps(1) infinite; }
+.tw-p.low .who, .tw-p.low .num { color: inherit !important; } /* a prep row's text takes the row's red over its running color */
 @keyframes tw-low { 50% { opacity: .4; } }
 :root[data-chrome="light"] .low { color: #d32f2f !important; }

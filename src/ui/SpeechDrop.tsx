@@ -97,6 +97,17 @@ export function SpeechDrop(props: {
   const known = useRef<Set<number> | null>(null);
   const filesRef = useRef<SdFile[]>([]);
   const uploading = useRef(new Set<string>());
+  // the newest join: an answer to an older one (a slow first try, a second click) is dropped
+  const joinSeq = useRef(0);
+  // the operation that holds `busy`: one that finishes after leaving the room, or after another took over, leaves it alone
+  const op = useRef(0);
+  const busyRef = useRef(false); // `busy`, read at once, so a drop or a second click can't start a second upload
+  const hold = (label: string) => { busyRef.current = true; setBusy(label); return ++op.current; };
+  const release = (id: number) => {
+    if (op.current !== id) return false;
+    busyRef.current = false; setBusy(null); setSending(null);
+    return true;
+  };
   const openRef = useRef(props.open);
   openRef.current = props.open;
   const { flash } = props;
@@ -128,11 +139,14 @@ export function SpeechDrop(props: {
     return api.watch(room.code, filesRef.current, (u) => { setLive(u.live); take(u.files, true); });
   }, [api, room, take]);
 
-  const join = useCallback(async (code: string): Promise<boolean> => {
-    if (!api) return false;
-    if (cb.current.openElsewhere(code)) return true;
+  /** Joins the room: null when in, else why not ('stale' when a newer join took over). */
+  const join = useCallback(async (code: string): Promise<string | null> => {
+    if (!api) return 'unreachable';
+    const seq = ++joinSeq.current;
+    if (cb.current.openElsewhere(code)) return null;
     const r = await api.room(code);
-    if (!r.ok) { flash(say(r.error)); return false; }
+    if (seq !== joinSeq.current) return 'stale';
+    if (!r.ok) { flash(say(r.error)); return r.error; }
     known.current = null;
     here.current = code;
     take(r.value.files, false);
@@ -143,49 +157,66 @@ export function SpeechDrop(props: {
     const got = { code, name: r.value.name };
     setRoom(got);
     safeSet(ROOMS_KEY, JSON.stringify([{ ...got, when: Date.now() }, ...recentRooms().filter((x) => x.code !== code)].slice(0, 6)));
-    return true;
+    return null;
   }, [api, take, flash]);
 
-  const leave = () => { here.current = null; setRoom(null); setSent(null); setFiles([]); setFresh(new Set()); known.current = null; };
+  const leave = () => { clearTimeout(sentTimer.current); op.current++; busyRef.current = false; setBusy(null); setSending(null); here.current = null; setRoom(null); setSent(null); setFiles([]); setFresh(new Set()); known.current = null; };
 
-  const send = useCallback(async (name: string, data: Uint8Array) => {
+  /** One upload, inside the operation `id` that holds `busy`. */
+  const send = useCallback(async (name: string, data: Uint8Array, id: number) => {
     if (!api || !room || here.current !== room.code) return; // left mid-batch: the rest stay unsent
+    const mineNow = () => op.current === id && here.current === room.code;
     uploading.current.add(name);
-    setBusy(`Uploading ${name}…`);
-    setSending(name);
-    setSent(null);
+    if (mineNow()) { setBusy(`Uploading ${name}…`); setSending(name); setSent(null); }
     let r: SdResult<{ files: SdFile[]; index: number | null }>;
     try { r = await api.upload(room.code, name, data); }
-    finally { setBusy(null); setSending(null); }
+    finally { if (mineNow()) setSending(null); }
     if (!r.ok) { uploading.current.delete(name); flash(`Couldn't upload ${name}: ${say(r.error)}`); return; }
     if (r.value.index !== null) setMine(room.code, r.value.index, true);
     if (here.current === room.code) { setOwned(mine(room.code)); take(r.value.files, false); }
     uploading.current.delete(name);
-    setSent(name);
-    clearTimeout(sentTimer.current);
-    sentTimer.current = window.setTimeout(() => setSent(null), 2200);
+    if (mineNow()) {
+      setSent(name);
+      clearTimeout(sentTimer.current);
+      sentTimer.current = window.setTimeout(() => setSent(null), 2200);
+    }
     flash(`Uploaded ${name} to ${room.name}`, undefined, { id: 'sd-upload' });
   }, [api, room, take, flash]);
 
   const uploadDoc = async () => {
-    let data: Uint8Array;
-    try { data = await props.exportDoc(); } catch (e) { flash(`Couldn't make the .docx: ${(e as Error).message}`); return; }
-    await send(`${props.docName || 'Untitled'}.docx`, data);
+    if (busyRef.current) return;
+    const name = `${props.docName || 'Untitled'}.docx`;
+    const id = hold(`Uploading ${name}…`); // before the export, so a second click can't start another
+    try {
+      let data: Uint8Array;
+      try { data = await props.exportDoc(); } catch (e) { flash(`Couldn't make the .docx: ${(e as Error).message}`); return; }
+      await send(name, data, id);
+    } finally { release(id); }
   };
   const uploadPicked = async () => {
-    if (!api) return;
+    if (!api || busyRef.current) return;
     const r = await api.pick();
     if (!r.ok) { flash(say(r.error)); return; }
-    for (const f of r.value) {
-      if (!f.data) { flash(`${f.name} is over SpeechDrop's 10 MB limit`); continue; }
-      await send(f.name, f.data);
-    }
+    if (!r.value.length) return;
+    if (busyRef.current) { flash('Wait for the upload to finish'); return; }
+    const id = hold('Uploading…');
+    try {
+      for (const f of r.value) {
+        if (!f.data) { flash(`${f.name} is over SpeechDrop's 10 MB limit`); continue; }
+        await send(f.name, f.data, id);
+      }
+    } finally { release(id); }
   };
   const uploadDropped = async (list: FileList) => {
-    for (const f of Array.from(list)) {
-      if (f.size > 10 * 1024 * 1024) { flash(`${f.name} is over SpeechDrop's 10 MB limit`); continue; }
-      await send(f.name, new Uint8Array(await f.arrayBuffer()));
-    }
+    if (busyRef.current) { flash('Wait for the upload to finish'); return; }
+    const id = hold('Uploading…');
+    try {
+      for (const f of Array.from(list)) {
+        if (op.current !== id) break;
+        if (f.size > 10 * 1024 * 1024) { flash(`${f.name} is over SpeechDrop's 10 MB limit`); continue; }
+        await send(f.name, new Uint8Array(await f.arrayBuffer()), id);
+      }
+    } finally { release(id); }
   };
 
   const seen = (f: SdFile) => setFresh((s) => { if (!s.has(f.index)) return s; const n = new Set(s); n.delete(f.index); return n; });
@@ -212,12 +243,12 @@ export function SpeechDrop(props: {
     flash(`Deleted ${f.name} from ${room.name}`);
   };
   const downloadAll = async () => {
-    if (!api || !room) return;
-    setBusy('Downloading every file…');
+    if (!api || !room || busyRef.current) return;
+    const id = hold('Downloading every file…');
     const r = await api.archive(room.code, room.name);
-    setBusy(null);
+    const still = release(id); // false once this tab left the room: its fresh marks are another room's now
     if (!r.ok) { flash(say(r.error)); return; }
-    setFresh(new Set());
+    if (still) setFresh(new Set());
     flash(`Saved ${r.value.count} ${r.value.count === 1 ? 'file' : 'files'} to Downloads › SpeechDrop${r.value.skipped ? ` (${r.value.skipped} couldn't download)` : ''}`);
   };
   const copyCode = () => { if (room) void navigator.clipboard?.writeText(room.code).then(() => flash(`Copied ${room.code}`), () => flash("Couldn't copy. Select the code and copy it")); };
@@ -237,7 +268,7 @@ export function SpeechDrop(props: {
   // a file dragged over the room shows where it goes; the drop uploads it
   const dragHandlers = room ? {
     onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrag(true); } },
-    onDragLeave: (e: React.DragEvent) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false); },
+    onDragLeave: (e: React.DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); },
     onDrop: (e: React.DragEvent) => { e.preventDefault(); setDrag(false); if (e.dataTransfer.files.length) void uploadDropped(e.dataTransfer.files); },
   } : {};
 
@@ -293,7 +324,7 @@ export function SpeechDrop(props: {
           </>
         ) : <Lobby join={join} make={async (name) => {
           const r = await api.make(name);
-          if (!r.ok) { flash(say(r.error)); return false; }
+          if (!r.ok) { flash(say(r.error)); return r.error; }
           return join(r.value);
         }} />}
       </div>
@@ -305,11 +336,13 @@ export function SpeechDrop(props: {
 export const SHOW_EVENT = 'falcon:sd-show';
 
 /** Join by code (typing the 6th character joins, as on SpeechDrop's site), a room joined before, or make a new one. */
-function Lobby(props: { join: (code: string) => Promise<boolean>; make: (name: string) => Promise<boolean> }) {
+function Lobby(props: { join: (code: string) => Promise<string | null>; make: (name: string) => Promise<string | null> }) {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [checking, setChecking] = useState(false);
+  const [making, setMaking] = useState(false);
   const [bad, setBad] = useState(false);
+  const inFlight = useRef(false); // set at once, so the 6th character and Enter in the same moment join once
   const [recent, setRecent] = useState(recentRooms);
   const forget = (code: string) => {
     const left = recentRooms().filter((r) => r.code !== code);
@@ -318,12 +351,24 @@ function Lobby(props: { join: (code: string) => Promise<boolean>; make: (name: s
   };
   const codeRef = useRef<HTMLInputElement>(null);
   useEffect(() => { codeRef.current?.focus(); }, []);
-  const tryJoin = async (c: string) => {
+  /** `typed`: the code came from the input, so only then does "No room has that code" mark it. */
+  const tryJoin = async (c: string, typed = true) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setChecking(true);
-    const ok = await props.join(c);
-    setChecking(false);
-    setBad(!ok);
+    try {
+      const err = await props.join(c);
+      if (err === 'stale') return;
+      setBad(typed && err === 'no_room');
+    } finally { inFlight.current = false; setChecking(false); }
   };
+  const tryMake = async (n: string) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setMaking(true);
+    try { await props.make(n); } finally { inFlight.current = false; setMaking(false); }
+  };
+  const waiting = checking || making;
   const onCode = (v: string) => {
     const c = v.replace(/[^A-Za-z0-9]/g, '').slice(0, CODE_LEN);
     setCode(c);
@@ -340,7 +385,7 @@ function Lobby(props: { join: (code: string) => Promise<boolean>; make: (name: s
       </header>
       <div className="sd-form">
         <input ref={codeRef} className="sd-in-code" aria-label="Room code" placeholder="Room code" value={code} maxLength={CODE_LEN} spellCheck={false} autoCapitalize="none" autoCorrect="off"
-          data-bad={bad || undefined} onChange={(e) => onCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && code) void tryJoin(code); }} />
+          data-bad={bad || undefined} disabled={waiting} aria-busy={checking || undefined} onChange={(e) => { if (!inFlight.current) onCode(e.target.value); }} onKeyDown={(e) => { if (e.key === 'Enter' && code) void tryJoin(code); }} />
         <p className="sd-hint">{checking ? 'Checking…' : bad ? 'No room has that code' : `${left} ${left === 1 ? 'character' : 'characters'} left`}</p>
       </div>
       {recent.length > 0 && (
@@ -348,7 +393,7 @@ function Lobby(props: { join: (code: string) => Promise<boolean>; make: (name: s
           <div className="hm-lab"><span>Joined before</span></div>
           {recent.map((r) => (
             <div key={r.code} className="sd-row">
-              <button className="sd-f sd-rr" onClick={() => void tryJoin(r.code)}>
+              <button className="sd-f sd-rr" disabled={waiting} onClick={() => void tryJoin(r.code, false)}>
                 <span className="ic"><SvgIcon name="inbox" /></span><span className="nm">{r.name}</span><span className="wh">{r.code}</span>
               </button>
               <button className="sd-x" title={`Take ${r.name} off this list`} aria-label={`Forget ${r.name}`} onClick={() => forget(r.code)}><SvgIcon name="x" /></button>
@@ -356,11 +401,11 @@ function Lobby(props: { join: (code: string) => Promise<boolean>; make: (name: s
           ))}
         </div>
       )}
-      <form className="sd-form sd-make" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void props.make(name.trim()); }}>
+      <form className="sd-form sd-make" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void tryMake(name.trim()); }}>
         <div className="hm-lab"><span>Or make a room</span></div>
         <div className="sd-mk">
-          <input aria-label="New room name" placeholder="Room name, like Round 3 Flight A" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
-          <button className="hm-act" type="submit" disabled={!name.trim()}><SvgIcon name="plus" /><span>Make room</span></button>
+          <input aria-label="New room name" placeholder="Room name, like Round 3 Flight A" value={name} maxLength={60} disabled={waiting} onChange={(e) => setName(e.target.value)} />
+          <button className="hm-act" type="submit" disabled={!name.trim() || waiting}><SvgIcon name="plus" /><span>Make room</span></button>
         </div>
       </form>
     </>

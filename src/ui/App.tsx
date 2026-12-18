@@ -434,6 +434,9 @@ export function App() {
   // Cmd-K's Search blocks: the file the command center opens into
   const [ccStart, setCcStart] = useState<FileHit | null>(null);
   const [settingsQuery, setSettingsQuery] = useState<string | undefined>();
+  // closing from any path (Esc, shortcut, rail, tour) clears one-shot targets so the next open starts fresh
+  const closeSettings = useCallback(() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }, []);
+  const closeCc = useCallback(() => { setCcOpen(false); setCcStart(null); }, []);
   // Tabroom & openCaselist integration state
   const [activeRound, setActiveRoundState] = useState<TabroomRound | null>(getActiveRound);
   const activeRoundRef = useRef(activeRound);
@@ -790,9 +793,11 @@ export function App() {
     setFindOpen(false); // find state belongs to the outgoing doc
     const backedUp = v.state.doc.content.size <= (bridge.recovery ? DISK_MAX : AUTOSAVE_MAX);
     warnedBig.current = !backedUp; // the open message carries the warning
-    setHomeOpen(false);
-    setSdLit(null);
-    v.focus();
+    if (!keepCover.current) {
+      setHomeOpen(false);
+      setSdLit(null);
+      v.focus();
+    }
     setTick((t) => t + 1);
     return backedUp;
   }, []);
@@ -832,6 +837,8 @@ export function App() {
     restorePanes();
     measureRef.current();
   }, []);
+  /** Up while Slots rearranges its panes on its own (launch, a closed last file): Home or a SpeechDrop tab left open stays open. */
+  const keepCover = useRef(false);
   /** Make pane `id` the one the toolbar, outline, find and keys act on; `take` moves the keyboard into it too. */
   const focusPane = useCallback((id: number, take = true) => {
     const p = panes.current.get(id);
@@ -851,6 +858,7 @@ export function App() {
       setDocVersion((n) => n + 1);
       setTick((t) => t + 1);
     }
+    if (keepCover.current) return;
     setHomeOpen(false);
     setSdLit(null);
     if (take) p.view.focus();
@@ -1079,7 +1087,9 @@ export function App() {
       if (st.some((x) => x.length)) {
         if (!panes.current.size) { viewRef.current = mainView.current; scrollRef.current = mainScroll.current; }
         setDocs(rest);
-        applySlots(st, id === activeRef.current ? (st[at]?.[0] ?? st.find((x) => x.length)![0]) : activeRef.current);
+        keepCover.current = homeRef.current || sdLitRef.current !== null;
+        try { applySlots(st, id === activeRef.current ? (st[at]?.[0] ?? st.find((x) => x.length)![0]) : activeRef.current); }
+        finally { keepCover.current = false; }
         return;
       }
       slotsRef.current = [[], [], []]; // the last file: on as for any last file
@@ -1151,7 +1161,7 @@ export function App() {
   const startTour = useCallback(() => {
     if (tourDoc.current !== null || !viewRef.current) return;
     setPref(P.tourSeen, true);
-    setSettingsOpen(false); setCcOpen(false); setPaletteOpen(false); setShareTab(null);
+    closeSettings(); closeCc(); setPaletteOpen(false); setShareTab(null);
     const launch = (mod: typeof import('./tutorial-steps')) => {
       if (tourDoc.current !== null || !viewRef.current) return;
       tourFrom.current = { id: activeRef.current, home: homeRef.current, sd: sdLitRef.current };
@@ -1167,7 +1177,7 @@ export function App() {
     const id = tourDoc.current;
     if (id === null) return;
     setTouring(false);
-    setCcOpen(false);
+    closeCc();
     const from = tourFrom.current;
     // back to the doc you had, with its undo history and unsaved state as they were (it was only stashed)
     if (activeRef.current === id && docsRef.current.some((d) => d.id === from.id)) switchTo(from.id);
@@ -1181,18 +1191,18 @@ export function App() {
   }, [switchTo, dropDoc]);
   // the guide the tour runs in, as an ordinary file: it stays open after the tour, to read at your own pace
   const openGuide = useCallback(() => {
-    setSettingsOpen(false);
+    closeSettings();
     void loadTourSteps().then((mod) => addDoc(mod.sampleDoc(), { name: 'Falcon guide' }, true));
-  }, [addDoc]);
+  }, [addDoc, closeSettings]);
   const tourCtx = useMemo<TourCtx>(() => ({
     view: () => (activeRef.current === tourDoc.current ? viewRef.current : null),
     ccOpen: () => ccRef.current,
-    closeCc: () => setCcOpen(false),
+    closeCc,
     depth: () => depthRef.current,
     setDepth,
     openSettings: (page) => { setSettingsPage(page); setSettingsQuery(undefined); setSettingsOpen(true); },
-    closeSettings: () => { setSettingsOpen(false); setSettingsPage(undefined); },
-  }), []);
+    closeSettings,
+  }), [closeCc, closeSettings]);
   // the tour only acts on its sample: anything that puts another doc in front of it ends the tour
   useEffect(() => { if (touring && activeId !== tourDoc.current) endTour(); }, [touring, activeId, endTour]);
   const ready = tick > 0;
@@ -1542,10 +1552,12 @@ export function App() {
     savingDocsRef.current.add(id);
     let savedOk = false;
     let nextMeta: DocMeta | null = null;
-    if (inPlace) diskBusy.current++;
+    // Save As (As-Is) can overwrite the open file's own path; settle it under diskBusy so useDisk doesn't flag our own write
+    const trackDisk = mode === 'asis';
+    if (trackDisk) diskBusy.current++;
     try {
       const m = await saveDocument(out, meta, as);
-      if (inPlace && m?.path) await settle(id, m.path);
+      if (trackDisk && m?.path) await settle(id, m.path);
       if (!m) return;
       savedOk = true;
       track('doc_saved', { mode, save_as: as });
@@ -1566,7 +1578,7 @@ export function App() {
       flash(`Saved ${m.name}`);
     } catch (e) { flash(`Couldn't save: ${(e as Error).message}`); }
     finally {
-      if (inPlace) diskBusy.current--;
+      if (trackDisk) diskBusy.current--;
       savingDocsRef.current.delete(id);
       const queued = pendingSaveRef.current.delete(id);
       if (queued && savedOk) {
@@ -1584,11 +1596,22 @@ export function App() {
     diskBusy.current++;
     try {
       const r = await openPath(d.meta.path);
-      v.dispatch(closeHistory(v.state.tr).replaceWith(0, v.state.doc.content.size, r.doc.content).setMeta(READ_ALLOW_META, true).scrollIntoView()); // its own undo step
-      savedDocs.current.set(id, v.state.doc);
-      patch(id, { dirty: false });
-      await settle(id, d.meta.path);
-      v.focus(); // so Undo brings yours straight back
+      const cur = docsRef.current.find((x) => x.id === id);
+      if (!cur || cur.meta.path !== d.meta.path) return;
+      const now = liveView(id);
+      if (now && !now.isDestroyed) {
+        now.dispatch(closeHistory(now.state.tr).replaceWith(0, now.state.doc.content.size, r.doc.content).setMeta(READ_ALLOW_META, true).scrollIntoView()); // its own undo step
+        savedDocs.current.set(id, now.state.doc);
+        patch(id, { dirty: false });
+        await settle(id, d.meta.path);
+        if (id === activeRef.current && !now.isDestroyed) now.focus(); // so Undo brings yours straight back
+      } else if (cur.state) {
+        // switched away while loading: update the stashed tab without touching whatever is on screen now
+        const next = cur.state.apply(closeHistory(cur.state.tr).replaceWith(0, cur.state.doc.content.size, r.doc.content).setMeta(READ_ALLOW_META, true));
+        savedDocs.current.set(id, next.doc);
+        patch(id, { state: next, dirty: false });
+        await settle(id, d.meta.path);
+      } else return;
       flash(`Loaded ${d.meta.name} as it is on disk`);
     } catch (e) { flash(`Couldn't load it from disk: ${(e as Error).message}`); }
     finally { diskBusy.current--; }
@@ -1952,9 +1975,12 @@ export function App() {
     flash(`${r.stopped ? 'Stopped. ' : ''}${r.done} ${r.done === 1 ? 'cite' : 'cites'} reformatted${tail ? `, ${tail}` : ''}.${r.failed && r.error ? ` ${r.error}` : ''}`, undefined, { id: 'cites', status: r.failed ? 'error' : 'success' });
   };
 
+  const readBlocked = (id: string) => SWAPS.includes(id) || id === 'sendToSpeech' || id === 'searchCards' || id === 'aiCite' || id === 'reformatCites';
+
   /** The app's own commands, by binding id: its keys and the command center both run them here. */
   const appCommand = useCallback((id: string) => {
     if (sdOnRef.current && pageCmd.current?.(id)) return; // a PDF showing: Find and zoom are its own
+    if (viewRef.current && isReading(viewRef.current.state) && readBlocked(id)) return;
     if (id === 'nextDoc' || id === 'prevDoc') cycle(id === 'nextDoc' ? 1 : -1);
     else if (id === 'recentDoc' || id === 'recentDocBack') recent(id === 'recentDoc' ? 1 : -1);
     else if (id === 'save' || id === 'saveAs') void fileSave(id === 'saveAs');
@@ -1970,12 +1996,12 @@ export function App() {
     else if (id === 'reformatCites') void reformatAll();
     else if (id.startsWith('aiPreset')) { const n = Number(id.slice(8)); const name = usePreset(n); flash(name ? `Cites now use ${name}.` : `There's no prompt preset ${n}.`); }
     else if (id === 'home') setHomeOpen((h) => !h);
-    else if (id === 'settings') setSettingsOpen((o) => !o);
+    else if (id === 'settings') { if (settingsRef.current) closeSettings(); else setSettingsOpen(true); }
     else if (id === 'outline') setShowOutline((o) => !o);
     else if (id === 'zoomIn') zoomBy(0.1);
     else if (id === 'zoomOut') zoomBy(-0.1);
     else if (id === 'zoomReset') zoomTo(1);
-    else if (id === 'commands') setCcOpen((o) => !o);
+    else if (id === 'commands') { if (ccRef.current) closeCc(); else setCcOpen(true); }
     else if (id === 'versionHistory') openVersionHistory();
     else if (id === 'searchCards') setPaletteOpen('cards');
     else if (id === 'sendToSpeech') sendToSpeech();
@@ -2049,7 +2075,7 @@ export function App() {
       }
       if (paletteRef.current) { if (mod && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // the command center opens over anything but Settings (or closes); while it's up, its box gets the keys
-      if (id === 'commands') { e.preventDefault(); e.stopPropagation(); if (ccRef.current) setCcOpen(false); else if (!settingsRef.current) { setHomeOpen(false); setCcOpen(true); } return; }
+      if (id === 'commands') { e.preventDefault(); e.stopPropagation(); if (ccRef.current) closeCc(); else if (!settingsRef.current) { setHomeOpen(false); setCcOpen(true); } return; }
       if (ccRef.current) { if (mod && !/^[acvxyz]$/i.test(e.key)) e.preventDefault(); return; }
       // Settings is modal: only its own keys (Esc, its shortcut) get through
       // (its text boxes keep copy, cut, paste, select all and undo, like every other box over the page)
@@ -2058,7 +2084,7 @@ export function App() {
       if (e.key === 'Escape' && settingsRef.current && e.target instanceof HTMLInputElement && ((e.target.closest('.st-search') || e.target.classList.contains('st-find')) && e.target.value || 'draft' in e.target.dataset)) return;
       // a dialog inside Settings (the relay guide) closes itself on Esc, leaving Settings open
       if (e.key === 'Escape' && settingsRef.current && (e.target as Element | null)?.closest?.('[data-own-esc]')) return;
-      if (e.key === 'Escape' && settingsRef.current) { e.preventDefault(); e.stopPropagation(); setSettingsOpen(false); return; }
+      if (e.key === 'Escape' && settingsRef.current) { e.preventDefault(); e.stopPropagation(); closeSettings(); return; }
       if (e.key === 'Escape' && citePass.current && !citePass.current.stop) { e.preventDefault(); e.stopPropagation(); citePass.current.stop = true; flash('Stopping after this cite…', undefined, CITES_RUNNING); return; }
       if (e.key === 'Escape' && homeRef.current) { e.preventDefault(); e.stopPropagation(); setHomeOpen(false); return; }
       if (!id) return;
@@ -2318,7 +2344,10 @@ export function App() {
       slotsRef.current = [[], [], []];
       setSlotsState(slotsRef.current);
       setGroup(null);
-      if (panes.current.size) arrange(null, activeRef.current);
+      if (panes.current.size) {
+        keepCover.current = homeRef.current || sdLitRef.current !== null;
+        try { arrange(null, activeRef.current); } finally { keepCover.current = false; }
+      }
       return;
     }
     const ids = docs.map((d) => d.id), was = slotsRef.current;
@@ -2328,7 +2357,9 @@ export function App() {
     for (const id of ids) if (!st.some((x) => x.includes(id))) { if (id === activeRef.current) st[home].unshift(id); else st[home].push(id); }
     const shown = groupRef.current && panes.current.size ? groupRef.current.join() : '';
     if (JSON.stringify(st) === JSON.stringify(was) && shown === st.filter((x) => x.length).map((x) => x[0]).join()) return;
-    applySlots(st, activeRef.current);
+    // nobody picked a file here: Home (on launch, after the last file closed) or a SpeechDrop tab stays up over the slots
+    keepCover.current = homeRef.current || sdLitRef.current !== null;
+    try { applySlots(st, activeRef.current); } finally { keepCover.current = false; }
   }, [slotsOn, hasView, docs]); // eslint-disable-line react-hooks/exhaustive-deps
   // the window list and Mission Control tell one file's window from another by its title
   const activeName = docs.find((d) => d.id === activeId)?.meta.name;
@@ -2361,7 +2392,7 @@ export function App() {
     view, zoom, setZoom, depth, setDepth, showOutline, setShowOutline, speechMin, setSpeechMin,
     run: (cmd) => { const v = viewRef.current; if (!v) return false; showEditor(); return cmd(v.state, v.dispatch, v); },
     app: appCommand,
-    blocked: (id) => (SWAPS.includes(id) || id === 'sendToSpeech' || id === 'searchCards') && reading,
+    blocked: (id) => readBlocked(id) && reading,
     highlight: activeColors.highlight, setHighlight: (c) => { setActiveColor('highlight', c); setTick((t) => t + 1); },
     isSpeech: speechId === activeId, toggleSpeech,
     jump: (i) => { const v = viewRef.current; const it = v && outlineOf(v.state.doc)[i]; if (it) { showEditor(); jump(it, i); } },
@@ -2380,7 +2411,9 @@ export function App() {
     newRoundSpeechDoc: () => createNamedSpeechDoc(),
     toggleParadigmStrip,
     activeDocId: activeId,
-    docs: docList, recents, openFile: (h) => void openHit(h), openTemplate: bridge.openPath ? openTemplate : undefined,
+    docs: docList, recents,
+    openFile: (h) => { if (viewRef.current && isReading(viewRef.current.state)) return; void openHit(h); },
+    openTemplate: bridge.openPath ? (t) => { if (viewRef.current && isReading(viewRef.current.state)) return; void openTemplate(t); } : undefined,
     readable: blocksReadable, fileDoc: blocksDoc,
   };
   const saveScroll = useCallback(() => {
@@ -2412,7 +2445,7 @@ export function App() {
         docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc} onMove={moveDoc}
         group={slotsOn ? null : group} onSplit={splitWith} onUnjoin={unjoin} flash={flash}
         sd={sdTabs.map((x) => ({ key: x.key, on: sdLit === x.key, name: x.pdf?.name ?? x.info.room?.name ?? 'SpeechDrop', fresh: x.info.fresh, pdf: !!x.pdf }))} onSd={showSd} onSdClose={closeSd}
-        onHome={() => setHomeOpen((h) => !h)} onSettings={() => setSettingsOpen((s) => !s)} onDebate={onDebateToggle} cards={sharing.cards} invites={sharing.invites}
+        onHome={() => setHomeOpen((h) => !h)} onSettings={() => (settingsRef.current ? closeSettings() : setSettingsOpen(true))} onDebate={onDebateToggle} cards={sharing.cards} invites={sharing.invites}
         onSharing={() => { if (locked()) return; setShareTab(!sharing.cards && sharing.invites ? 'live' : 'cards'); }} update={update} onUpdate={installUpdate} checking={checking} onCheck={bridge.checkUpdate && checkUpdate} />
       </div>
 
@@ -2541,16 +2574,16 @@ export function App() {
         onClear={homeClearRecents} />
       <Palette open={paletteOpen === 'files'} onClose={() => setPaletteOpen(false)} docs={docList} recents={recents} onPick={(h) => void openHit(h)}
         canBlocks={blocksReadable} onBlocks={(h) => { setPaletteOpen(false); setCcStart(h); setCcOpen(true); }}
-        onSettings={() => { setSettingsPage('search'); setSettingsOpen(true); }} />
+        onSettings={() => { setSettingsPage('search'); setSettingsQuery(undefined); setSettingsOpen(true); }} />
       <CardSearch open={paletteOpen === 'cards'} onClose={() => setPaletteOpen(false)} onPick={(h, insert) => void pickCard(h, insert)}
-        onSettings={() => { setSettingsPage('search'); setSettingsOpen(true); }} />
+        onSettings={() => { setSettingsPage('search'); setSettingsQuery(undefined); setSettingsOpen(true); }} />
       {sw?.shown && <Switcher sel={sw.sel} onHover={(i) => { if (swRef.current) setSw({ ...swRef.current, sel: i }); }} onPick={(i) => endSw(true, i)} onCancel={() => endSw(false)}
         docs={sw.ids.flatMap((id) => {
           const d = docs.find((x) => x.id === id), doc = liveState(id)?.doc;
           return d && doc ? [{ id, name: d.meta.name || 'Untitled', dirty: d.dirty, doc, top: tops.current.get(id) ?? 0 }] : [];
         })} />}
-      <CommandCenter open={ccOpen} onClose={() => { setCcOpen(false); setCcStart(null); }} ctx={ccCtx} flash={flash} saveScroll={saveScroll} start={ccStart} />
-      <Settings open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }} startPage={settingsPage} startQuery={settingsQuery} flash={flash}
+      <CommandCenter open={ccOpen} onClose={closeCc} ctx={ccCtx} flash={flash} saveScroll={saveScroll} start={ccStart} />
+      <Settings open={settingsOpen} onClose={closeSettings} startPage={settingsPage} startQuery={settingsQuery} flash={flash}
         zoom={zoom} onZoom={setZoom} speechMin={speechMin} onSpeechMin={setSpeechMin}
         showOutline={showOutline} onShowOutline={setShowOutline} depth={depth} onDepth={setDepth}
         highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} onReplay={startTour} onGuide={openGuide}

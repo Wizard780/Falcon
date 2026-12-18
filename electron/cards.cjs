@@ -23,66 +23,107 @@ const WORKER_SCRIPT = path.join(__dirname, 'cards-parse.cjs');
 const WORKER_MAX = 4;
 const WORKER_MIN_FILES = 16;
 const WORKER_BATCH = 8;
-const WORKER_LIMITS = { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 4 };
+// a backfile's 8-file batch of cards sits in the worker until it's sent: 32 MB ran out on big ones
+const WORKER_LIMITS = { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 4 };
+const FAIL_RETRY_MS = 60_000; // a scan that failed outright is tried again after this long, not on every search
 const STAT_CONCURRENCY = 32;
 const WAVE_SIZE = 2048;
 
-function createWorkerPool(count) {
+// A worker that dies (out of memory on a huge file, or any crash) is replaced: its batch is tried again one file at a time,
+// and a file that kills a worker on its own is marked bad, so one file can't stop the scan. Only when no worker can be
+// started at all does `run` reject, with `poolGone` set, so the caller can read the rest itself.
+function createWorkerPool(count, script = WORKER_SCRIPT, limits = WORKER_LIMITS) {
+  const spawn = () => {
+    const w = new Worker(script, { resourceLimits: limits });
+    // between runs nobody listens: an 'error' then mustn't throw, and the next run must know this one is gone
+    w.on('error', () => {});
+    w.once('exit', () => { w.falconGone = true; });
+    return w;
+  };
   let workers;
   try {
-    workers = Array.from({ length: count }, () => new Worker(WORKER_SCRIPT, { resourceLimits: WORKER_LIMITS }));
+    workers = Array.from({ length: count }, spawn);
   } catch {
     return null;
   }
   let closing = false;
   return {
     run(items, onResult) {
+      workers = workers.flatMap((w) => { if (!w.falconGone) return [w]; try { return [spawn()]; } catch { return []; } });
+      if (!workers.length) return Promise.reject(Object.assign(new Error('card parser workers exited'), { poolGone: true }));
       return new Promise((resolve, reject) => {
-        let next = 0, pending = 0, failed = false;
+        const queue = [];
+        for (let k = 0; k < items.length; k += WORKER_BATCH) queue.push(items.slice(k, k + WORKER_BATCH));
+        let pending = 0, failed = false, respawns = items.length + workers.length;
         let chain = Promise.resolve();
+        const busy = new Map(); // worker -> the batch it's reading
+        const listeners = new Map();
+        const detach = (w) => {
+          const ls = listeners.get(w);
+          if (!ls) return;
+          w.off('message', ls.msg); w.off('error', ls.err); w.off('exit', ls.exit);
+          listeners.delete(w);
+        };
+        const cleanup = () => { for (const w of [...listeners.keys()]) detach(w); };
         const fail = (err) => {
           if (failed) return;
           failed = true;
           cleanup();
           reject(err);
         };
-        const listeners = new Map();
-        const cleanup = () => {
-          for (const [w, ls] of listeners) {
-            w.off('message', ls.msg);
-            w.off('error', ls.err);
-            w.off('exit', ls.exit);
-          }
-          listeners.clear();
-        };
+        const finishIfDone = () => { if (!failed && !queue.length && pending === 0) { cleanup(); resolve(); } };
         const dispatch = (w) => {
-          if (failed || next >= items.length) return;
-          const batch = [];
-          for (let k = 0; k < WORKER_BATCH && next < items.length; k++) batch.push(items[next++]);
+          if (failed || !queue.length || busy.has(w)) return;
+          const batch = queue.shift();
+          busy.set(w, batch);
           pending++;
           w.postMessage(batch);
         };
-        for (const w of workers) {
-          const msg = (res) => {
-            chain = chain.then(() => {
-              if (failed) return;
-              return onResult(res);
-            }).then(() => {
-              pending--;
-              if (failed) return;
-              if (next < items.length) dispatch(w);
-              else if (pending === 0) { cleanup(); resolve(); }
-            }, fail);
-          };
-          const err = (e) => fail(e);
-          const exit = (code) => { if (!closing && code !== 0) fail(new Error(`card parser worker exited (${code})`)); };
+        const kick = () => { for (const w of workers) dispatch(w); finishIfDone(); };
+        const deliver = (res) => {
+          chain = chain.then(() => {
+            if (failed) return;
+            return onResult(res);
+          }).then(() => {
+            pending--;
+            if (!failed) kick();
+          }, fail);
+        };
+        const crashed = (w) => {
+          if (failed || closing || !listeners.has(w)) return;
+          detach(w);
+          void w.terminate().catch(() => {});
+          const batch = busy.get(w);
+          busy.delete(w);
+          const i = workers.indexOf(w);
+          let fresh = null;
+          if (batch && respawns-- > 0) { try { fresh = spawn(); } catch { fresh = null; } }
+          if (fresh) { workers[i] = fresh; attach(fresh); } else workers.splice(i, 1);
+          if (batch) {
+            if (batch.length > 1) { pending--; queue.unshift(...batch.map((it) => [it])); }
+            else deliver([[batch[0][0], [], true]]); // this file alone kills a worker: it's a bad file
+          }
+          if (!workers.length) {
+            // nothing left to read with: let what's already in hand land first, then hand the rest back
+            failed = true;
+            cleanup();
+            const err = Object.assign(new Error('card parser workers exited'), { poolGone: true });
+            chain.then(() => reject(err), () => reject(err));
+            return;
+          }
+          if (!batch || batch.length > 1) kick();
+        };
+        function attach(w) {
+          const msg = (res) => { busy.delete(w); deliver(res); };
+          const err = () => crashed(w);
+          const exit = () => { if (!closing) crashed(w); };
           listeners.set(w, { msg, err, exit });
           w.on('message', msg);
           w.on('error', err);
           w.on('exit', exit);
         }
-        for (const w of workers) dispatch(w);
-        if (pending === 0) { cleanup(); resolve(); }
+        for (const w of workers) attach(w);
+        kick();
       });
     },
     async close() {
@@ -104,7 +145,7 @@ const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
 function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet, firstCommit = 5000 } = {}) {
   let ix = null; // the index file, open
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
-  let opened = null, scanning = null, scannedAt = 0;
+  let opened = null, scanning = null, scannedAt = 0, retryAt = 0;
   let progress = { done: 0, total: 0 };
   let idle = null, quiet = null, cool = null;
   let shown = { ix: null, cards: new Map() }; // hits lately shown, by card (see search)
@@ -282,17 +323,26 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         };
 
         if (pool) {
-          await pool.run(toParse, async (batchRes) => {
-            for (let k = 0; k < batchRes.length; k++) {
-              const [j, cards, bad] = batchRes[k];
-              ready.set(j, [cards, bad]);
-            }
-            await flushReady();
-            await new Promise((r) => setImmediate(r));
-          });
-        } else {
+          try {
+            await pool.run(toParse, async (batchRes) => {
+              for (let k = 0; k < batchRes.length; k++) {
+                const [j, cards, bad] = batchRes[k];
+                ready.set(j, [cards, bad]);
+              }
+              await flushReady();
+              await new Promise((r) => setImmediate(r));
+            });
+          } catch (e) {
+            if (!e?.poolGone) throw e;
+            // no worker can run: read what's left here
+            await pool.close();
+            pool = null;
+          }
+        }
+        if (!pool) {
           for (let k = 0; k < toParse.length; k++) {
             const [j, p, size] = toParse[k];
+            if (j < nextFlush || ready.has(j)) continue; // read by a worker before they stopped
             let cards = [], bad = false;
             try { cards = await parseDocxFile(p, size); } catch { bad = true; }
             ready.set(j, [cards, bad]);
@@ -311,11 +361,14 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       await pool?.close();
     }
     scannedAt = Date.now();
+    retryAt = 0;
   }
 
   function scan() {
     clearTimeout(idle);
-    return (scanning ??= doScan().finally(() => { scanning = null; rest(); }));
+    return (scanning ??= doScan()
+      .catch((e) => { retryAt = Date.now() + FAIL_RETRY_MS; throw e; })
+      .finally(() => { scanning = null; rest(); }));
   }
 
   function status() {
@@ -330,7 +383,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       await open();
       const dirs = hide.map(flat);
       if (dirs.join('\n') !== hidden.join('\n')) { hidden = dirs; hiddenFiles = null; }
-      if (!scanning && Date.now() - scannedAt > STALE_MS) scan().catch(() => {});
+      if (!scanning && Date.now() - scannedAt > STALE_MS && Date.now() >= retryAt) scan().catch(() => {});
       let hits = [];
       if (ix) {
         if (!hiddenFiles && hidden.length) hiddenFiles = Uint8Array.from(CS.fileList(ix), (f) => { const p = flat(f.path); return hidden.some((d) => p === d || p.startsWith(`${d}/`)) ? 1 : 0; });
@@ -355,4 +408,4 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   };
 }
 
-module.exports = { createCardIndex, parseDocx, unzip };
+module.exports = { createCardIndex, parseDocx, unzip, _createWorkerPool: createWorkerPool };

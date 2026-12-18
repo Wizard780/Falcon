@@ -201,7 +201,8 @@ export const Palette = memo(function Palette(props: {
     if (choice) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setChoice({ ...choice, at: 1 - choice.at }); }
       else if (e.key === 'Enter') { e.preventDefault(); choose(mod ? 1 : choice.at); }
-      else if (e.key === 'Escape' || (e.key === 'Backspace' && !query)) { e.preventDefault(); e.stopPropagation(); setChoice(null); }
+      // Backspace backs out to the list, query and all; it doesn't take a letter on the way
+      else if (e.key === 'Escape' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); setChoice(null); }
       return;
     }
     const caretAtEnd = !(e.target instanceof HTMLInputElement) || e.target.selectionStart === e.target.value.length;
@@ -236,7 +237,7 @@ export const Palette = memo(function Palette(props: {
           <SvgIcon name="search" />
           <input ref={inputRef} placeholder={dir === null ? 'Search files' : `Search ${trail[n - 1].name}`} aria-label="Search files" spellCheck={false} value={query}
             role="combobox" aria-expanded="true" aria-controls="pk-list" aria-activedescendant={choice ? `pk-${choice.at}` : hits[cur] ? `pk-${cur}` : undefined}
-            onChange={(e) => { setQuery(e.target.value); setAt(0); }} />
+            onChange={(e) => { setQuery(e.target.value); setAt(0); setChoice(null); }} />
         </label>
         {!choice && (
           <nav ref={trailRef} className="pk-trail" aria-label="Folder" onMouseDown={(e) => { if (!(e.target as Element).closest('.pk-menu')) e.preventDefault(); }}>

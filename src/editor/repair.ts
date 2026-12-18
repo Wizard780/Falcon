@@ -10,6 +10,13 @@ const MAX_SPAN = 63;
 const spanOf = (v: unknown) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_SPAN ? (v as number) : 1);
 /** A picture's size: a positive number of pixels a page can hold, else null (its own size). */
 const px = (v: unknown) => (typeof v === 'number' && v > 0 && v <= 5000 ? v : null);
+/** Word's crop, fractions cut from each side, when they leave some picture to show; else null (no crop). */
+const cropOf = (c: unknown) => {
+  if (!c || typeof c !== 'object') return null;
+  const { l, t, r, b } = c as Record<string, unknown>;
+  const ok = [l, t, r, b].every((x) => typeof x === 'number' && x >= 0 && x < 1);
+  return ok && (l as number) + (r as number) < 1 && (t as number) + (b as number) < 1 ? c : null;
+};
 /**
  * `n` as Falcon can lay it out; null to leave it out (a picture whose source isn't an embedded or web picture, or with
  * `embedded`, isn't an embedded one: a web picture would be fetched each time it's drawn).
@@ -18,8 +25,8 @@ export function repairNode(n: PMNode, embedded = false): PMNode | null {
   if (n.type === schema.nodes.image) {
     const src = imageSrc(n.attrs.src);
     if (!src || (embedded && !src.startsWith('data:'))) return null; // not data: or http(s) (a file: or anything else): nothing to draw
-    const width = px(n.attrs.width), height = width ? px(n.attrs.height) : null;
-    return src === n.attrs.src && width === n.attrs.width && height === n.attrs.height ? n : n.type.create({ ...n.attrs, src, width, height }, null, n.marks);
+    const width = px(n.attrs.width), height = width ? px(n.attrs.height) : null, crop = cropOf(n.attrs.crop);
+    return src === n.attrs.src && width === n.attrs.width && height === n.attrs.height && crop === n.attrs.crop ? n : n.type.create({ ...n.attrs, src, width, height, crop }, null, n.marks);
   }
   if (n.isLeaf) return n;
   let kids: PMNode[] | null = null;

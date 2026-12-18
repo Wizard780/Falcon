@@ -8,7 +8,7 @@ import Module, { createRequire } from 'node:module';
 type Handler = (e: unknown, opts: unknown) => Promise<{ path: string } | null>;
 
 /** The real main-process save handler, with a stand-in for Electron. */
-function saveHandler(): Handler {
+function mainSave(): Handler {
   const handlers = new Map<string, Handler>();
   const noop = () => {};
   const app = { setPath: noop, getPath: () => os.tmpdir(), requestSingleInstanceLock: () => true, quit: noop, on: noop, isReady: () => false, whenReady: () => new Promise(noop) };
@@ -20,7 +20,7 @@ function saveHandler(): Handler {
 }
 
 test('two saves of the same file at once leave it holding the later one, never a mix', async () => {
-  const save = saveHandler();
+  const save = mainSave();
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-race-')), 'Doc.docx');
   fs.writeFileSync(file, 'original');
   for (let round = 0; round < 5; round++) {

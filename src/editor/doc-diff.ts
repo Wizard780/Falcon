@@ -29,24 +29,84 @@ export type DocDiffResult = {
   stats: DiffStats;
 };
 
+/** Short stable hash so huge attrs (image data URLs) don't bloat signatures. */
+function strHash(s: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `${s.length}#${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
+}
+
+/** Every attr, by name, with long strings hashed. */
+function attrsSig(attrs: Record<string, unknown> | null | undefined): string {
+  if (!attrs) return '';
+  const keys = Object.keys(attrs);
+  if (!keys.length) return '';
+  let out = '{';
+  for (const k of keys.sort()) {
+    const v = attrs[k];
+    if (v == null || v === '') continue;
+    const s = typeof v === 'string' ? v : JSON.stringify(v);
+    out += `${k}=${s.length > 64 ? strHash(s) : s};`;
+  }
+  return `${out}}`;
+}
+
+/** One inline child: its full mark set (type + attrs, incl. link hrefs) and its length, marked or not. */
+function inlineSig(c: PMNode): string {
+  let s = c.isText ? `|${c.text?.length ?? 0}` : `|${c.type.name}${attrsSig(c.attrs)}`;
+  if (c.marks.length) {
+    s += ':';
+    for (const m of c.marks) s += `${m.type.name}${attrsSig(m.attrs)},`;
+  }
+  return s;
+}
+
 /** Fast signature for a top-level block so unchanged paragraphs skip diffing in O(1). */
 function blockSig(n: PMNode): string {
   if (n.type.name === 'paragraph') {
-    const style = String(n.attrs.style ?? 'normal');
-    const indent = n.attrs.indent ? `:${n.attrs.indent}` : '';
-    // Include compact mark/media presence so formatting-only changes (highlight, underline, emphasis) are detected
-    let marks = '';
-    n.forEach((c) => {
-      if (c.type.name === 'image') marks += `|img:${c.attrs.width ?? ''}x${c.attrs.height ?? ''}:${String(c.attrs.src ?? '').length}`;
-      else if (c.type.name === 'footnote') marks += `|fn:${JSON.stringify(c.attrs.content ?? '')}`;
-      else if (c.marks.length) {
-        marks += `|${c.text?.length ?? 0}:`;
-        for (const m of c.marks) marks += m.type.name[0] + (m.attrs?.color ?? m.attrs?.pt ?? '');
+    const attrs = n.attrs;
+    const style = String(attrs.style ?? 'normal');
+    const indent = attrs.indent ? `:${attrs.indent}` : '';
+    let extra = '';
+    for (const k in attrs) {
+      if (k === 'style' || k === 'indent') continue;
+      const v = attrs[k];
+      if (v == null || v === '') continue;
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      extra += `${k}=${s.length > 64 ? strHash(s) : s};`;
+    }
+    if (extra) extra = `{${extra}}`;
+    const cc = n.childCount;
+    if (cc === 0) return `p:${style}${indent}${extra}\0\0`;
+    if (cc === 1) {
+      const first = n.firstChild!;
+      if (first.isText && !first.marks.length) {
+        const t = first.text!;
+        return `p:${style}${indent}${extra}\0${t}\0|${t.length}`;
       }
-    });
-    return `p:${style}${indent}\0${n.textContent}\0${marks}`;
+    }
+    // every run's length and marks, plus hard breaks / images / footnotes, so formatting-only changes are detected
+    let marks = '';
+    for (let i = 0; i < cc; i++) marks += inlineSig(n.child(i));
+    return `p:${style}${indent}${extra}\0${n.textContent}\0${marks}`;
   }
-  return `t:${n.childCount}\0${n.textContent}`;
+  // tables and other blocks: the whole structure (rows, cells, their attrs and their paragraphs)
+  return `${n.type.name}${attrsSig(n.attrs)}(${nodeSig(n)})`;
+}
+
+function nodeSig(n: PMNode): string {
+  let out = '';
+  n.forEach((c) => {
+    if (c.type.name === 'paragraph') out += `[${blockSig(c)}]`;
+    else if (c.isInline) out += inlineSig(c) + (c.isText ? `"${c.text}"` : '');
+    else out += `${c.type.name}${attrsSig(c.attrs)}(${nodeSig(c)})`;
+  });
+  return out;
 }
 
 function countWords(text: string): number {
@@ -66,7 +126,13 @@ function lcsMatches(a: string[], b: string[]): [number, number][] {
   if (n * m > MAX_LCS_CELLS) {
     return fastAnchorMatches(a, b);
   }
+  return lcsCore(a, b);
+}
 
+/** Exact LCS (caller keeps a.length * b.length within MAX_LCS_CELLS). */
+function lcsCore(a: string[], b: string[]): [number, number][] {
+  const n = a.length;
+  const m = b.length;
   const stride = m + 1;
   const dp = new Uint32Array((n + 1) * stride);
   for (let i = n - 1; i >= 0; i--) {
@@ -101,32 +167,67 @@ function lcsMatches(a: string[], b: string[]): [number, number][] {
   return out;
 }
 
-/** O(N+M) greedy matcher for huge changed regions using unique signature anchors + LIS. */
+/**
+ * Patience-style matcher for huge changed regions: tokens that occur exactly once on each side are anchors,
+ * the longest increasing run of them (LIS) is kept, and the gaps between anchors are matched recursively
+ * (common prefix/suffix, then exact LCS once a gap is small enough, else anchors again). Common words and
+ * blank paragraphs never anchor on their own, so one deleted "the" can't throw the rest of the card away.
+ */
 function fastAnchorMatches(a: string[], b: string[]): [number, number][] {
-  const posB = new Map<string, number[]>();
-  for (let j = 0; j < b.length; j++) {
-    const list = posB.get(b[j]);
-    if (list) list.push(j);
-    else posB.set(b[j], [j]);
-  }
   const out: [number, number][] = [];
-  let lastJ = -1;
-  for (let i = 0; i < a.length; i++) {
-    const list = posB.get(a[i]);
-    if (!list) continue;
-    // binary search for first j > lastJ
-    let lo = 0;
-    let hi = list.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (list[mid] <= lastJ) lo = mid + 1;
-      else hi = mid;
+  // explicit stack (no recursion depth limits on giant files): [aLo, aHi, bLo, bHi)
+  const stack: [number, number, number, number][] = [[0, a.length, 0, b.length]];
+  while (stack.length) {
+    let [aLo, aHi, bLo, bHi] = stack.pop()!;
+    while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) out.push([aLo++, bLo++]);
+    while (aLo < aHi && bLo < bHi && a[aHi - 1] === b[bHi - 1]) out.push([--aHi, --bHi]);
+    const n = aHi - aLo;
+    const m = bHi - bLo;
+    if (!n || !m) continue;
+    if (n * m <= MAX_LCS_CELLS) {
+      for (const [i, j] of lcsCore(a.slice(aLo, aHi), b.slice(bLo, bHi))) out.push([aLo + i, bLo + j]);
+      continue;
     }
-    if (lo < list.length) {
-      lastJ = list[lo];
-      out.push([i, lastJ]);
+    // tokens unique on both sides of this gap
+    const countA = new Map<string, number>();
+    for (let i = aLo; i < aHi; i++) countA.set(a[i], (countA.get(a[i]) ?? 0) + 1);
+    const posB = new Map<string, number>(); // -1 = seen more than once
+    for (let j = bLo; j < bHi; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
+    const cand: [number, number][] = [];
+    for (let i = aLo; i < aHi; i++) {
+      const j = posB.get(a[i]);
+      if (j !== undefined && j >= 0 && countA.get(a[i]) === 1) cand.push([i, j]);
     }
+    if (!cand.length) continue; // nothing safely matches: the whole gap is a replacement
+    // LIS on b-index (cand is already ordered by a-index)
+    const tails: number[] = []; // index into cand
+    const prevIdx = new Int32Array(cand.length).fill(-1);
+    for (let k = 0; k < cand.length; k++) {
+      const j = cand[k][1];
+      let lo = 0;
+      let hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cand[tails[mid]][1] < j) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0) prevIdx[k] = tails[lo - 1];
+      tails[lo] = k;
+    }
+    const anchors: [number, number][] = [];
+    for (let k = tails[tails.length - 1]; k >= 0; k = prevIdx[k]) anchors.push(cand[k]);
+    anchors.reverse();
+    let pa = aLo;
+    let pb = bLo;
+    for (const [i, j] of anchors) {
+      if (pa < i && pb < j) stack.push([pa, i, pb, j]);
+      out.push([i, j]);
+      pa = i + 1;
+      pb = j + 1;
+    }
+    if (pa < aHi && pb < bHi) stack.push([pa, aHi, pb, bHi]);
   }
+  out.sort((x, y) => x[0] - y[0]);
   return out;
 }
 
@@ -251,17 +352,15 @@ export function diffDocs(oldDoc: PMNode, newDoc: PMNode): DocDiffResult {
   oldDoc.forEach((n) => oldNodes.push(n));
   newDoc.forEach((n) => newNodes.push(n));
 
-  const oldSigs = oldNodes.map(blockSig);
-  const newSigs = newNodes.map(blockSig);
-
-  // O(N) common prefix & suffix trimming
+  // O(N) common prefix & suffix trimming via ProseMirror's zero-allocation structural .eq()
+  // before computing any blockSig strings on the trimmed changed middle region.
   let pre = 0;
-  while (pre < oldSigs.length && pre < newSigs.length && oldSigs[pre] === newSigs[pre]) pre++;
+  while (pre < oldNodes.length && pre < newNodes.length && oldNodes[pre].eq(newNodes[pre])) pre++;
   let suf = 0;
   while (
-    suf < oldSigs.length - pre &&
-    suf < newSigs.length - pre &&
-    oldSigs[oldSigs.length - 1 - suf] === newSigs[newSigs.length - 1 - suf]
+    suf < oldNodes.length - pre &&
+    suf < newNodes.length - pre &&
+    oldNodes[oldNodes.length - 1 - suf].eq(newNodes[newNodes.length - 1 - suf])
   ) suf++;
 
   const blocks: DiffBlock[] = [];
@@ -278,9 +377,13 @@ export function diffDocs(oldDoc: PMNode, newDoc: PMNode): DocDiffResult {
     blocks.push({ kind: 'same', node: newNodes[i], oldIndex: i, newIndex: i });
   }
 
-  const midOld = oldSigs.slice(pre, oldSigs.length - suf);
-  const midNew = newSigs.slice(pre, newSigs.length - suf);
-  if (midOld.length || midNew.length) {
+  const midOldCount = oldNodes.length - pre - suf;
+  const midNewCount = newNodes.length - pre - suf;
+  if (midOldCount || midNewCount) {
+    const midOld: string[] = new Array(midOldCount);
+    for (let i = 0; i < midOldCount; i++) midOld[i] = blockSig(oldNodes[pre + i]);
+    const midNew: string[] = new Array(midNewCount);
+    for (let i = 0; i < midNewCount; i++) midNew[i] = blockSig(newNodes[pre + i]);
     const matches = lcsMatches(midOld, midNew);
     let io = 0;
     let inew = 0;

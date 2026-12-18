@@ -152,7 +152,7 @@ async function onCard(id: string, envelope: Uint8Array) {
   try { kept = await store.keepCard(card); } catch (e) { if (e instanceof store.InboxFull) full = true; throw e; } // not acked: it waits on the relay
   if (!kept) return; // had it already (an ack that didn't make it, or a resend)
   set({ cards: [...state.cards, card] });
-  told({ t: 'card', id });
+  told({ t: 'card', id: card.id }); // the id the other windows' cards carry (not the relay's id for this delivery)
   for (const f of arrivals) f(card, contactFor(from));
 }
 

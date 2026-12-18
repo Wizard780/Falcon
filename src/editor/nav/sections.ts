@@ -122,11 +122,12 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 
 /**
  * Sort the sections by heading text ("Card 2" before "Card 10", case ignored). Each sorted section
- * lands in one of the slots the selection held, so headings that weren't chosen stay put.
+ * lands in one of the slots the selection held, so headings that weren't chosen stay put. Only headings of one level:
+ * a block landing in a tag's slot would swallow the cards after it.
  */
 export function alphabetize(state: EditorState, heads: number[]): Transaction | null {
   const doc = state.doc, secs = topSections(doc, heads);
-  if (secs.length < 2) return null;
+  if (secs.length < 2 || secs.some((s) => s.level !== secs[0].level) || !secs.every((s) => canDrop(doc, secs, s.from))) return null;
   const sorted = secs.map(s => {
     const nodes = sectionNodes(doc, s);
     return { s, nodes, text: nodes[0].textContent.trim() };

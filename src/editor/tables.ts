@@ -8,7 +8,7 @@ import {
 } from 'prosemirror-tables';
 import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
-import { READ_ALLOW_META, isReading } from './read';
+import { READ_ALLOW_META, READ_EDIT, isReading } from './read';
 import { colWidths, schema } from './schema';
 import { topSet } from './window';
 
@@ -216,7 +216,7 @@ const keepTableWidth = new Plugin({
         }
       }
     }
-    return tr.docChanged ? tr.setMeta(widthKey, true) : null;
+    return tr.docChanged ? tr.setMeta(widthKey, true).setMeta(READ_EDIT, true) : null;
   },
   // while the edge is dragged, the next column shrinks with it on screen too, so what you see is what you get
   view: (view) => {
@@ -393,16 +393,32 @@ const lineAfterTable = new Plugin({
     const tr = state.tr;
     for (const pos of at) tr.insert(pos, T.paragraph.create());
     if (trs.some((t) => t.getMeta(READ_ALLOW_META) || t.getMeta('loro-sync$'))) tr.setMeta(READ_ALLOW_META, true);
-    return tr;
+    return tr.setMeta(READ_EDIT, true);
   },
 });
+
+/** Column resizing checks only view.editable, which Read mode leaves on (the caret still moves): no edge to grab while reading. */
+function readLocked(p: Plugin): Plugin {
+  // Plugin's constructor binds spec.props onto p.props, so wrap p.props directly (keeping p.spec.props.nodeViews intact)
+  const props = p.props;
+  const on = props.handleDOMEvents;
+  for (const name of ['mousemove', 'mouseleave', 'mousedown'] as const) {
+    const h = on?.[name];
+    if (h) on[name] = (view, ev) => (isReading(view.state) ? false : h.call(p, view, ev as MouseEvent));
+  }
+  const attrs = props.attributes;
+  if (typeof attrs === 'function') props.attributes = (state) => (isReading(state) ? {} : attrs.call(p, state));
+  const decos = props.decorations;
+  if (decos) props.decorations = (state) => (isReading(state) ? DecorationSet.empty : decos.call(p, state));
+  return p;
+}
 
 /**
  * Tables: drag a column's edge to resize it, drag across cells to select several (then Merge, or format
  * them all at once), Tab between cells, and the table bar for rows, columns and the rest.
  */
 export const tablePlugins: Plugin[] = [
-  columnResizing({ cellMinWidth: 32, lastColumnResizable: true }),
+  readLocked(columnResizing({ cellMinWidth: 32, lastColumnResizable: true })),
   keepTableWidth,
   lineAfterTable,
   borderless,

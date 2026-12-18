@@ -122,6 +122,10 @@ export class LiveSession {
   private ask = { attempt: 0, timer: 0, peers: 0 };
   /** Loro's version when the socket last dropped: what's newer here than that, the room may lack (edits made offline) */
   private droppedAt: VersionVector | null = null;
+  /** Loro's version as of the last frame of this peer's edits that went out whole: edits still queued (`pending`),
+   *  being sealed, or refused by a closing socket are past it, so a drop never counts them as the room's */
+  private sentAt = new VersionVector(null);
+  private inFlight: { ws: WebSocket; upTo: VersionVector; done: boolean }[] = [];
   private msg = 1;
   private pieces = new Map<string, { n: number; got: Uint8Array[]; count: number }>();
   private chain = Promise.resolve();
@@ -147,7 +151,14 @@ export class LiveSession {
     const wake = window.setInterval(() => {
       const now = Date.now(), slept = now - ticked > SLEPT;
       ticked = now;
-      if (slept && this.ws && !this.stopped) this.ws.close();
+      if (!slept || !this.ws || this.stopped) return;
+      // let go of it now, as relay.ts does: a closing socket can take a minute to say so, sending nothing meanwhile
+      const ws = this.ws;
+      this.detach();
+      if (this.liveAt) this.delay = FIRST_RETRY;
+      this.liveAt = 0;
+      ws.close();
+      this.connect();
     }, TICK);
     const online = () => { if (!this.ws && !this.stopped && this.status.kind === 'retry') { this.delay = FIRST_RETRY; this.connect(); } };
     addEventListener('online', online);
@@ -188,8 +199,32 @@ export class LiveSession {
     ws?.close(1000);
     this.pieces.clear();
     // the others' carets go (an empty store also stops its expiry timer)
-    for (const k of this.binding.presence.keys()) if (k !== this.binding.doc.peerIdStr) this.binding.presence.delete(k as `${number}`);
+    this.dropCarets();
     this.set({ kind: 'ended' });
+  }
+
+  /** My caret again, newer: whoever (re)joined may have dropped it while away (detach), and keeps an older copy out. */
+  private freshCaret() {
+    const mine = this.binding.doc.peerIdStr as `${number}`, st = this.binding.presence.get(mine);
+    if (st) this.binding.presence.set(mine, st); // the subscription marks it to go with the next frame
+  }
+
+  private dropCarets() {
+    for (const k of this.binding.presence.keys()) if (k !== this.binding.doc.peerIdStr) this.binding.presence.delete(k as `${number}`);
+  }
+
+  /** Done with this socket (it closed, or a sleep left it dead): nothing more goes out on it, and the room is forgotten. */
+  private detach() {
+    this.ws = null;
+    if (this.joined && !this.droppedAt) this.droppedAt = this.sentAt;
+    this.inFlight = [];
+    this.joined = false;
+    this.pieces.clear(); // a half-sent message never finishes on another socket
+    this.earlier.clear();
+    this.names.clear();
+    this.setMembers();
+    window.clearTimeout(this.ask.timer);
+    this.dropCarets(); // whoever leaves while this peer is away would otherwise keep a caret here
   }
 
   private set(s: LiveStatus) { this.status = s; this.o.onChange(); }
@@ -216,14 +251,7 @@ export class LiveSession {
     };
     ws.onclose = () => {
       if (ws !== this.ws) return;
-      this.ws = null;
-      if (this.joined && !this.droppedAt) this.droppedAt = this.binding.doc.oplogVersion();
-      this.joined = false;
-      this.pieces.clear(); // a half-sent message never finishes on another socket
-      this.earlier.clear();
-      this.names.clear();
-      this.setMembers();
-      window.clearTimeout(this.ask.timer);
+      this.detach();
       if (this.stopped || refused) return;
       if (this.liveAt && Date.now() - this.liveAt >= STABLE) this.delay = FIRST_RETRY;
       this.liveAt = 0;
@@ -254,9 +282,9 @@ export class LiveSession {
       let m: { t?: string; slot?: number; peers?: number[]; code?: string };
       try { m = JSON.parse(data); } catch { return; }
       if (m.t === 'welcome' && typeof m.slot === 'number') return this.welcome(m.slot, (m.peers ?? []).filter((x) => typeof x === 'number'));
-      if (m.t === 'joined' && typeof m.slot === 'number') { this.names.set(m.slot, { slot: m.slot, name: '…', color: '#888' }); this.setMembers(); this.meDirty = true; this.kick(); return; }
+      if (m.t === 'joined' && typeof m.slot === 'number') { this.names.set(m.slot, { slot: m.slot, name: '…', color: '#888' }); this.setMembers(); this.meDirty = true; this.freshCaret(); this.kick(); return; }
       if (m.t === 'left' && typeof m.slot === 'number') return this.left(m.slot);
-      if (m.t === 'alone') return this.synced();
+      if (m.t === 'alone') { this.sentAt = this.binding.doc.oplogVersion(); return this.synced(); } // nobody here lacks anything
       if (m.t === 'error') {
         if (m.code === 'daily_limit') { refuse(); this.pause(); } else if (m.code === 'room_full') { refuse(); this.set({ kind: 'full' }); this.retry = window.setTimeout(() => this.connect(), MAX_RETRY); }
       }
@@ -301,7 +329,7 @@ export class LiveSession {
     this.caretDirty = true;
     this.ask = { attempt: 0, timer: 0, peers: peers.length };
     if (peers.length) { this.set({ kind: 'syncing' }); this.sendAsk(); }
-    else this.synced();
+    else { this.sentAt = this.binding.doc.oplogVersion(); this.synced(); }
   }
 
   private left(slot: number) {
@@ -329,10 +357,10 @@ export class LiveSession {
   /** Send the room what this peer has beyond `from` (nothing when it has nothing more). */
   private sendSince(from: VersionVector | null) {
     if (!from) return;
-    const cmp = this.binding.doc.oplogVersion().compare(from);
-    if (cmp !== undefined && cmp <= 0) return;
+    const upTo = this.binding.doc.oplogVersion(), cmp = upTo.compare(from);
+    if (cmp !== undefined && cmp <= 0) { if (!this.inFlight.length) this.sentAt = upTo; return; } // they have it all
     this.lastSent = Date.now(); // it counts as this window's frame
-    void this.send(FRAME_UPDATE, [[T_UPDATE, this.binding.doc.export({ mode: 'update', from })], this.mePart(), [T_CATCHUP, new Uint8Array()]]);
+    void this.send(FRAME_UPDATE, [[T_UPDATE, this.binding.doc.export({ mode: 'update', from })], this.mePart(), [T_CATCHUP, new Uint8Array()]], [], upTo);
   }
 
   /** Done syncing, with whatever there is. */
@@ -432,18 +460,23 @@ export class LiveSession {
   private flush() {
     if (!this.joined || this.status.kind === 'syncing') return; // the sync carries it
     if (!this.pending.length && !this.meDirty && !this.caretDirty) return;
+    const hasUpdates = this.pending.length > 0;
     const list: [number, Uint8Array][] = this.pending.map((u) => [T_UPDATE, u]);
     if (this.caretDirty) { try { list.push([T_PRESENCE, this.binding.presence.encode(this.binding.doc.peerIdStr as `${number}`)]); } catch { /* no caret yet */ } }
     if (this.meDirty || this.caretDirty) list.push(this.mePart());
+    const upTo = hasUpdates ? this.binding.doc.oplogVersion() : undefined; // every edit made so far is in `pending` or went out before
     this.pending = [];
     this.meDirty = this.caretDirty = false;
     this.lastSent = Date.now();
-    void this.send(FRAME_UPDATE, list);
+    void this.send(FRAME_UPDATE, list, [], upTo);
   }
 
-  private async send(kind: number, list: [number, Uint8Array][], extra: number[] = []) {
+  /** `upTo`: the version this frame brings the room up to, counted as sent once it and every earlier send on this socket have gone out whole. */
+  private async send(kind: number, list: [number, Uint8Array][], extra: number[] = [], upTo?: VersionVector) {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const rec = upTo ? { ws, upTo, done: false } : null;
+    if (rec) this.inFlight.push(rec);
     const body = parts(list), id = this.msg++, n = Math.max(1, Math.ceil(body.length / PIECE)), key = await this.key;
     for (let i = 0; i < n; i++) {
       const slice = body.subarray(i * PIECE, (i + 1) * PIECE), plain = new Uint8Array(8 + slice.length), dv = new DataView(plain.buffer);
@@ -457,6 +490,13 @@ export class LiveSession {
       if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(frame);
       this.sent++;
+    }
+    if (rec) {
+      rec.done = true;
+      while (this.inFlight[0]?.done) {
+        const head = this.inFlight.shift()!;
+        if (head.ws === this.ws) this.sentAt = head.upTo;
+      }
     }
   }
 }

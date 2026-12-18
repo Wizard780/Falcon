@@ -106,7 +106,9 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
     };
     fit();
     addEventListener('resize', fit);
-    return () => { live = false; reading.current++; removeEventListener('resize', fit); };
+    return () => {
+      live = false; reading.current++; removeEventListener('resize', fit);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -159,7 +161,7 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
       const h = choose.hit, fileKey = `file:${h.path ?? h.key}`;
       const opts: Entry[] = [
         { key: 'pick:blocks', source: 'blk', badge: 'BLK', label: `Search blocks in ${h.name}`, group: '', keep: true, run: () => { noteRecent(fileKey); enterBlocks(h, choose.back); } },
-        { key: fileKey, source: 'file', badge: 'DOCX', label: `Open ${h.name}`, group: '', hint: h.path, run: () => { ctx.openFile?.(h); } },
+        { key: fileKey, source: 'file', badge: 'DOCX', label: `Open ${h.name}`, group: '', hint: h.path, can: () => !ctx.blocked('open'), run: () => { ctx.openFile?.(h); } },
       ];
       return rank(opts, query, [], 10).map((e) => ({ e }));
     }
@@ -261,6 +263,8 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
   const activate = (e: Entry | undefined, stay: boolean, mod = false, alt = false) => {
     if (!e) return;
     if (inside) { if (e.source === 'blk') insertBlock(e, alt); return; }
+    // a dimmed row (nothing to act on, or read mode holds it back) does nothing
+    if (e.can && !e.can()) { props.flash(`${e.label}: nothing to do here`); return; }
     if (e.keep) { e.run?.(); return; }
     // a file: ask open or search its blocks; Mod-Enter opens it straight away
     if (e.file && !mod && canDive(e.file)) { setChoose({ hit: e.file, back: { query, at: cur } }); setQuery(''); setAt(0); setLimit(PAGE); return; }
@@ -304,7 +308,11 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
     else if (e.key === 'Enter') {
       e.preventDefault(); e.stopPropagation();
       // in the open-or-blocks choice Mod-Enter still means open
-      if (choose && mod) { const h = choose.hit; noteRecent(`file:${h.path ?? h.key}`); close(true); ctx.openFile?.(h); return; }
+      if (choose && mod) {
+        const h = choose.hit;
+        if (ctx.blocked('open')) { props.flash(`Open ${h.name}: nothing to do here`); return; }
+        noteRecent(`file:${h.path ?? h.key}`); close(true); ctx.openFile?.(h); return;
+      }
       if (inside && e.repeat) return; // a held Enter inserts once, not once per key repeat
       activate(row, e.shiftKey, mod, e.altKey);
     }

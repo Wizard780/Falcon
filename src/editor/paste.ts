@@ -16,6 +16,7 @@ import { fixLigatures } from './pdf-repair';
 export function cleanPastedHTML(html: string, smart = pref(P.smartPaste)): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('style, meta, link, script, title, xml, head').forEach((n) => n.remove());
+  defang(doc.body);
   // our own copy: the classes say it all, the inline styles were only for other apps
   if (doc.body.querySelector(OWN)) {
     doc.body.querySelectorAll('[class^="f-"], [class*=" f-"]').forEach((el) => el.removeAttribute('style'));
@@ -29,6 +30,17 @@ export function cleanPastedHTML(html: string, smart = pref(P.smartPaste)): strin
   if (smart) list.forEach(analyticByColor);
   if (smart && /docs-internal-guid/.test(html)) list.forEach(headingBySize);
   return emit(doc, list, smart);
+}
+
+/** No live markup survives a paste: frames, objects, inline event handlers and script URLs go, our own copies included. */
+function defang(root: HTMLElement) {
+  root.querySelectorAll('script, iframe, frame, frameset, object, embed, applet, base').forEach((n) => n.remove());
+  for (const el of [root, ...root.querySelectorAll('*')]) {
+    for (const a of [...el.attributes]) {
+      const name = a.name.toLowerCase();
+      if (name.startsWith('on') || (/^(href|src|action|formaction|xlink:href|srcdoc|data)$/.test(name) && /^\s*(javascript|vbscript|data:text\/html)/i.test(a.value.replace(/[\u0000-\u001f\s]+/g, '')))) el.removeAttribute(a.name);
+    }
+  }
 }
 
 /**

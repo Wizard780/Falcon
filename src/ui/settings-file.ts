@@ -17,8 +17,14 @@ import { safeSet } from './storage';
 const NS = 'falcon.';
 /** Stored values that aren't settings: open documents, recents, the last session. Never exported or imported. */
 const NOT_SETTINGS = ['autosave.', 'recents.', 'cc.recent', 'qc.cards', 'session', 'meta', 'pageDark', 'lineHeightMoved', 'debate.'];
+/**
+ * App state matched whole (`rail` is not `railResize`): marked files, SpeechDrop's rooms and uploads, the rail's width,
+ * Compare Text's options. Never exported, and an import (or Restore defaults' Undo) leaves them be.
+ */
+const NOT_SETTINGS_EXACT = ['starredFiles', 'pinnedFiles', 'hiddenFiles', 'sd.rooms', 'sd.mine', 'rail', 'compareOpts'];
 const isSetting = (key: string) =>
-  key.startsWith(NS) && key !== P.usageStats.key && !NOT_SETTINGS.some((s) => key.slice(NS.length).startsWith(s));
+  key.startsWith(NS) && key !== P.usageStats.key && !NOT_SETTINGS_EXACT.includes(key.slice(NS.length))
+  && !NOT_SETTINGS.some((s) => key.slice(NS.length).startsWith(s));
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const inRange = (min: number, max: number) => (v: string) => v !== '' && Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max;

@@ -92,11 +92,13 @@ function heightOf(node: PMNode, view: EditorView): number {
   return h;
 }
 
-/** The page's children, child i being doc child i. A gap cursor is a widget among them: while one shows it is left out
- *  (a copy of the list, only then). The footnote list is a widget too, but after the last paragraph. */
+/** The page's children, child i being doc child i. A gap cursor and a quick card's preview paragraphs are widgets among
+ *  them: while one shows it is left out (a copy of the list, only then). The footnote list is a widget too, but after the
+ *  last paragraph. */
 function topKids(view: EditorView): ArrayLike<Element> {
   const kids = view.dom.children;
-  return view.state.selection instanceof GapCursor ? Array.prototype.filter.call(kids, (k: Element) => !k.classList.contains('ProseMirror-gapcursor')) : kids;
+  if (!(view.state.selection instanceof GapCursor) && !view.dom.getElementsByClassName('qc-phantom').length) return kids;
+  return Array.prototype.filter.call(kids, (k: Element) => !k.classList.contains('ProseMirror-gapcursor') && !k.classList.contains('qc-phantom'));
 }
 
 /** Remember the drawn heights of paragraphs [from, to) that are about to be skipped. */

@@ -200,22 +200,37 @@ const collectSoon = () => { clearTimeout(collectTimer); collectTimer = setTimeou
 const readBytes = async (p) => { const b = await fs.readFile(p); collectSoon(); return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? new Uint8Array(b.buffer) : new Uint8Array(b); };
 // Files picked in a dialog in earlier sessions, so Home and the files panel can reopen them.
 // Only paths in this list (and only .docx) can be opened without a dialog.
-const MAX_RECENT = 50;
+const MAX_RECENT = 100;
 const recentFile = () => path.join(app.getPath('userData'), 'recent-paths.json');
+const sessionPaths = new Set(); // paths opened/saved in this session never age out of mayTouch while a tab stays open
 let recentPaths = null;
 let recentLoad = null; // one read, shared: several files opened at once must not each start from their own copy
 function loadRecent() {
   recentLoad ??= fs.readFile(recentFile(), 'utf8')
-    .then((t) => JSON.parse(t).filter((p) => typeof p === 'string'), () => [])
+    .then((t) => {
+      const parsed = JSON.parse(t);
+      return Array.isArray(parsed) ? parsed.filter((p) => typeof p === 'string') : [];
+    })
+    .catch(() => [])
     .then((list) => { recentPaths = list; });
   return recentLoad.then(() => recentPaths); // the current list, not the one first read
 }
 let recentWrite = Promise.resolve(); // writes in order, so the file ends with the latest list
 async function rememberPath(p) {
+  sessionPaths.add(p);
   await loadRecent();
   if (recentPaths[0] === p) return;
   recentPaths = [p, ...recentPaths.filter((x) => x !== p)].slice(0, MAX_RECENT);
-  recentWrite = recentWrite.then(() => fs.writeFile(recentFile(), JSON.stringify(recentPaths))).catch(() => { /* recents are a convenience */ });
+  const snap = JSON.stringify(recentPaths);
+  recentWrite = recentWrite.then(async () => {
+    const file = recentFile(), tmp = `${file}.tmp`;
+    try {
+      await fs.writeFile(tmp, snap);
+      await fs.rename(tmp, file);
+    } catch {
+      await fs.rm(tmp, { force: true }).catch(() => {}); /* recents are a convenience */
+    }
+  });
   await recentWrite;
 }
 
@@ -244,27 +259,29 @@ async function requestOpen(paths) {
   flushOpens();
 }
 function flushOpens() {
-  if (!app.isReady()) return; // whenReady makes the window, and its page asks for these
+  if (!app.isReady() || !pendingOpens.length) return; // whenReady makes the window, and its page asks for these
   const target = frontPage((w) => w.listening); // the page listening for them
   if (!target) {
-    if (pendingOpens.length && !windows.size) createWindow(); // Mac: app open, no window
+    if (!windows.size) createWindow(); // Mac: app open, no window
     return;
   }
   focusWin(windows.get(target).win);
-  if (pendingOpens.length) {
-    const batch = pendingOpens.slice();
-    try {
-      target.send('falcon:open-paths', batch);
-      pendingOpens.splice(0, batch.length);
-    } catch {
-      const w = windows.get(target);
-      if (w) w.listening = false;
-    }
+  const batch = pendingOpens.slice();
+  try {
+    target.send('falcon:open-paths', batch);
+    pendingOpens.splice(0, batch.length);
+  } catch {
+    const w = windows.get(target);
+    if (w) w.listening = false;
   }
 }
 if (primary) {
   app.on('open-file', (e, p) => { e.preventDefault(); void requestOpen([p]); });
-  app.on('second-instance', (_e, argv) => { void requestOpen(argv.slice(1)); flushOpens(); });
+  app.on('second-instance', (_e, argv) => {
+    void requestOpen(argv.slice(1));
+    const target = frontPage();
+    if (target) focusWin(windows.get(target).win);
+  });
   ipcMain.on('falcon:open-paths-ready', (e) => {
     if (!e.sender || e.sender.isDestroyed()) return;
     const w = windows.get(e.sender);
@@ -399,7 +416,7 @@ ipcMain.handle('falcon:open-path', async (_e, p) => {
   const abs = path.resolve(p);
   if (pdfOpens.has(abs)) { pdfOpens.delete(abs); return { name: path.basename(abs), data: await readBytes(abs) }; }
   if (!abs.toLowerCase().endsWith('.docx')) throw new Error('Falcon only opens .docx files');
-  if (!(await loadRecent()).includes(abs) && !(await templatePaths()).has(abs) && !(await index().allows(abs))) throw new Error('Open this file with Open first');
+  if (!(await mayTouch(abs))) throw new Error('Open this file with Open first');
   const data = await readBytes(abs);
   await rememberPath(abs);
   return { name: path.basename(abs), path: abs, data };
@@ -410,7 +427,7 @@ const mayTouch = async (p) => {
   if (typeof p !== 'string') return null;
   const abs = path.resolve(p);
   if (!abs.toLowerCase().endsWith('.docx')) return null;
-  return (await loadRecent()).includes(abs) || (await templatePaths()).has(abs) || (await index().allows(abs)) ? abs : null;
+  return sessionPaths.has(abs) || (await loadRecent()).includes(abs) || (await templatePaths()).has(abs) || (await index().allows(abs)) ? abs : null;
 };
 ipcMain.handle('falcon:file-stat', async (_e, p) => {
   const abs = await mayTouch(p);
@@ -505,8 +522,8 @@ async function saveFile(e, opts) {
     p = path.resolve(r.filePath.toLowerCase().endsWith('.docx') ? r.filePath : `${r.filePath}.docx`);
     // a file open in another window: that window would write its own copy over this one on its next Save
     if (openElsewhere(e.sender, p)) throw new Error(`${path.basename(p)} is open in another window. Close it there first, or save under another name.`);
-    await rememberPath(p);
   }
+  await rememberPath(p);
   if (!p.toLowerCase().endsWith('.docx')) throw new Error('Falcon only saves .docx files');
   // write to a temp file first so a crash mid-save never truncates the real file
   const tmp = `${p}.falcon-tmp`;
@@ -629,6 +646,27 @@ const ACC = { Mod: 'Cmd', Ctrl: 'Ctrl', Alt: 'Alt', Shift: 'Shift', ArrowUp: 'Up
 const accelerator = (k) => (k ? k.split(/-(?!$)/).map((p) => ACC[p] ?? (p.length === 1 ? p.toUpperCase() : p)).join('+') : undefined);
 const MENU_KEYS = { settings: 'Mod-,', new: 'Mod-n', newSpeech: 'Mod-Shift-n', open: 'Mod-o', save: 'Mod-s', saveAs: 'Mod-Shift-s', close: 'Mod-w' };
 
+const MENU_OPEN_WIN = new Set(['new', 'newSpeech', 'open', 'settings']);
+function sendMenu(cmd, win) {
+  const direct = win && windows.has(win.webContents) ? win.webContents : null;
+  if (direct && windows.get(direct).answers) { direct.send('falcon:menu', cmd); return; }
+  let target = direct ?? frontPage();
+  const existed = !!target;
+  if (!target) {
+    if (!MENU_OPEN_WIN.has(cmd)) return;
+    target = createWindow().webContents;
+  }
+  const entry = windows.get(target);
+  if (!entry) return;
+  if (existed) focusWin(entry.win);
+  void entry.ready.then(() => {
+    if (!target.isDestroyed() && windows.has(target)) {
+      focusWin(entry.win);
+      target.send('falcon:menu', cmd);
+    }
+  });
+}
+
 function buildMenu(keys = MENU_KEYS) {
   const mac = process.platform === 'darwin';
   // Windows/Linux: no menu bar. A visible one takes F10 (Emphasis) and Alt for itself, and
@@ -636,7 +674,7 @@ function buildMenu(keys = MENU_KEYS) {
   if (!mac) { Menu.setApplicationMenu(null); return; }
   // File items show their shortcuts but don't take the keys (registerAccelerator: false): the page
   // already handles them, and a menu accelerator would swallow the key before the page sees it.
-  const send = (cmd) => (_item, win) => win?.webContents.send('falcon:menu', cmd);
+  const send = (cmd) => (_item, win) => sendMenu(cmd, win);
   const item = (label, cmd) => ({ label, accelerator: accelerator(keys[cmd]), registerAccelerator: false, click: send(cmd) });
   // Edit roles give Cmd/Ctrl-C/X/V/A to the editor; the editor handles its own undo, so no undo roles here.
   const template = [
@@ -727,7 +765,7 @@ ipcMain.handle('falcon:sd-archive', sdSafe(async (_e, room, title) => {
   const files = (await sd.list(String(room))).reverse();
   if (!files.length) throw new Error('empty');
   await fs.mkdir(sdDownloads(), { recursive: true });
-  const out = await speechdrop.freeName(sdDownloads(), `${speechdrop.safeName(title || room)}.zip`);
+  const out = await speechdrop.freeName(sdDownloads(), `${speechdrop.safeName(title || room, false)}.zip`);
   const zip = await speechdrop.createZipWriter(out);
   let skipped = 0;
   try {
@@ -863,7 +901,38 @@ debateStore = registerDebateIpc(ipcMain, {
 }).store;
 
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
-registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });
+const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });
+
+async function drainRecovery() {
+  while (true) {
+    const busy = [...recoveryQueues.values()].map((q) => q.busy).filter(Boolean);
+    if (!busy.length) break;
+    await Promise.allSettled(busy);
+  }
+}
+let quitDraining = false;
+let quitDrained = false;
+const QUIT_DRAIN_MS = 3000;
+function drainBeforeQuit(timeoutMs = QUIT_DRAIN_MS) {
+  const work = Promise.allSettled([drainRecovery(), historyStore.drain(timeoutMs), recentWrite]);
+  let timer;
+  return Promise.race([
+    work,
+    new Promise((r) => { timer = setTimeout(r, timeoutMs); timer.unref?.(); }),
+  ]).finally(() => clearTimeout(timer));
+}
+app.on('will-quit', (e) => {
+  if (quitDrained) return;
+  const hasRecovery = [...recoveryQueues.values()].some((q) => q.busy || q.next !== null);
+  if (!hasRecovery && !historyStore.hasPending()) { quitDrained = true; return; }
+  e.preventDefault();
+  if (quitDraining) return;
+  quitDraining = true;
+  void drainBeforeQuit().finally(() => {
+    quitDrained = true;
+    app.quit();
+  });
+});
 
 if (primary) app.whenReady().then(() => {
   if (BENCH) app.dock?.hide();

@@ -552,6 +552,11 @@ const whenIdle = (fn: () => void) => {
   }
   return setTimeout(fn, 0) as unknown as number;
 };
+const cancelIdle = (h: number) => {
+  if (!h) return;
+  if (typeof window !== 'undefined' && 'cancelIdleCallback' in window) window.cancelIdleCallback(h);
+  else clearTimeout(h);
+};
 
 type TrackedDoc = {
   docKey: string;
@@ -566,6 +571,14 @@ type TrackedDoc = {
   journalTimer: number;
   snapshotTimer: number;
   snapshotting: boolean;
+  /** Save As moved the file: the key its history is moving to. `docKey` stays the old one until `rekey()` lands. */
+  rekeyTo: string | null;
+  /** the pending idle Save callback, cancelled on close */
+  saveIdle: number;
+  /** the pending idle auto-snapshot callback, cancelled on close */
+  autoIdle: number;
+  /** bumped whenever the base is dropped (deleted version, Clear all): an in-flight snapshot can't reinstate it */
+  baseGen: number;
 };
 
 export type DocInfo = { name: string; path?: string };
@@ -576,6 +589,8 @@ export type CrashRecoveryHit = { docId: number; docKey: string; name: string; ve
  */
 export class HistoryManager {
   private docs = new Map<number, TrackedDoc>();
+  /** tabs closed this session: late callbacks (a Save's idle snapshot) must not bring them back */
+  private closed = new Set<number>();
   private sentMedia = new Set<string>();
   private unsubPref: (() => void) | null = null;
 
@@ -595,6 +610,7 @@ export class HistoryManager {
     this.unsubPref = null;
     this.pauseAll();
     this.docs.clear();
+    this.closed.clear();
   }
 
   /** Cancel all pending timers & queued steps when user toggles Version History off. */
@@ -602,8 +618,12 @@ export class HistoryManager {
     for (const entry of this.docs.values()) {
       clearTimeout(entry.journalTimer);
       clearTimeout(entry.snapshotTimer);
+      cancelIdle(entry.saveIdle);
+      cancelIdle(entry.autoIdle);
       entry.journalTimer = 0;
       entry.snapshotTimer = 0;
+      entry.saveIdle = 0;
+      entry.autoIdle = 0;
       entry.pendingSteps.length = 0;
     }
   }
@@ -626,7 +646,8 @@ export class HistoryManager {
     if (existing) {
       existing.name = info.name || 'Untitled';
       existing.path = info.path;
-      existing.docKey = wantedKey;
+      // mid-rekey the history still lives under the old key: keep journaling/listing there until it moves
+      if (!existing.rekeyTo || explicitKey) existing.docKey = wantedKey;
       return existing.docKey;
     }
     const created: TrackedDoc = {
@@ -642,6 +663,10 @@ export class HistoryManager {
       journalTimer: 0,
       snapshotTimer: 0,
       snapshotting: false,
+      rekeyTo: null,
+      saveIdle: 0,
+      autoIdle: 0,
+      baseGen: 0,
     };
     this.docs.set(docId, created);
     return wantedKey;
@@ -656,6 +681,7 @@ export class HistoryManager {
    * a recoverable `'crash'` version if it differs from the disk file, and records the `'open'` baseline.
    */
   async onOpen(docId: number, doc: PMNode, info: DocInfo, getDoc?: () => PMNode | null): Promise<CrashRecoveryHit | null> {
+    this.closed.delete(docId);
     const docKey = this.ensure(docId, info);
     if (!pref(P.versionHistory)) return null;
     const backend = getHistoryBackend();
@@ -750,7 +776,8 @@ export class HistoryManager {
     if (!entry || !entry.pendingSteps.length || !pref(P.versionHistory)) return;
     // Steps only replay onto the exact doc they were made on: with no base yet, or while a snapshot is becoming the
     // new base, they wait here (the snapshot's doc includes them, or they flush against it once it lands)
-    if (!entry.baseVersionId || entry.snapshotting) return;
+    // nor while Save As moves the history to its new key (the old key's journal is dropped by the move)
+    if (!entry.baseVersionId || entry.snapshotting || entry.rekeyTo) return;
     const backend = getHistoryBackend();
     if (!backend) return;
     const steps = entry.pendingSteps.splice(0);
@@ -784,9 +811,11 @@ export class HistoryManager {
     const due = needsFirstBase || now - entry.lastSnapshotAt >= interval || entry.stepsSinceSnapshot >= AUTO_SNAPSHOT_STEPS;
     if (!due) return;
 
-    whenIdle(() => {
+    cancelIdle(entry.autoIdle);
+    entry.autoIdle = whenIdle(() => {
+      entry.autoIdle = 0;
       const live = this.docs.get(docId);
-      if (!live || !live.dirtySinceSnapshot || !pref(P.versionHistory)) return;
+      if (live !== entry || !live.dirtySinceSnapshot || !pref(P.versionHistory)) return;
       // User resumed typing while waiting for idle: defer so we never compete with active typing
       if (Date.now() - live.lastEditAt < 2_500) return;
       const curDoc = getDoc();
@@ -807,10 +836,11 @@ export class HistoryManager {
     if (!pref(P.versionHistory) && kind !== 'named' && kind !== 'restore') return null;
     const backend = getHistoryBackend();
     if (!backend) return null;
+    if (this.closed.has(docId)) return null;
 
     const docKey = this.ensure(docId, info);
     const entry = this.docs.get(docId)!;
-    if (entry.snapshotting && kind === 'auto') return null;
+    if ((entry.snapshotting || entry.rekeyTo) && kind === 'auto') return null;
 
     // the doc is read in the same synchronous block that drops the queued steps: they're all in it, and anything
     // typed while the snapshot is written queues against it (flushJournal waits while `snapshotting`)
@@ -820,6 +850,7 @@ export class HistoryManager {
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
     const dropped = entry.pendingSteps.splice(0);
+    const gen = entry.baseGen;
 
     try {
       const packed = packDocForHistory(doc, this.sentMedia);
@@ -838,7 +869,8 @@ export class HistoryManager {
         media: Object.keys(packed.media).length ? packed.media : undefined,
         clearJournal: true,
       });
-      entry.baseVersionId = res.version.id;
+      // the version was deleted / history cleared while it was written: it can't be a base
+      if (gen === entry.baseGen) entry.baseVersionId = res.version.id;
       entry.lastSnapshotAt = Date.now();
       entry.stepsSinceSnapshot = entry.pendingSteps.length;
       entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
@@ -863,18 +895,34 @@ export class HistoryManager {
     const backend = getHistoryBackend();
     if (!backend) return;
 
+    if (this.closed.has(docId)) return; // a save that finished after its tab closed
     const prev = this.docs.get(docId);
     const prevKey = prev?.docKey;
     const nextKey = newInfo.path ? docKeyForPath(newInfo.path) : prevKey ?? newUntitledDocKey();
-    this.ensure(docId, newInfo, nextKey);
+    // the key only changes once rekey() has moved the history: until then journal/list stay on the old key
+    this.ensure(docId, newInfo, prevKey ?? nextKey);
+    const entry = this.docs.get(docId)!;
+    if (prevKey && prevKey !== nextKey) {
+      this.flushJournal(docId); // what's queued goes in under the key its base lives at
+      entry.rekeyTo = nextKey;
+    }
 
-    whenIdle(() => {
+    cancelIdle(entry.saveIdle);
+    entry.saveIdle = whenIdle(() => {
+      entry.saveIdle = 0;
       void (async () => {
-        if (prevKey && prevKey !== nextKey) {
+        if (this.docs.get(docId) !== entry) return; // closed meanwhile
+        const to = entry.rekeyTo;
+        if (to) {
           try {
-            await backend.rekey(prevKey, nextKey, { name: newInfo.name, path: newInfo.path });
+            await backend.rekey(entry.docKey, to, { name: newInfo.name, path: newInfo.path });
           } catch { /* ignore */ }
+          if (entry.rekeyTo === to) {
+            entry.docKey = to;
+            entry.rekeyTo = null;
+          }
         }
+        if (this.docs.get(docId) !== entry) return;
         await this.snapshotNow(docId, doc, newInfo, 'save');
       })();
     });
@@ -886,10 +934,16 @@ export class HistoryManager {
     if (!entry) return;
     clearTimeout(entry.journalTimer);
     clearTimeout(entry.snapshotTimer);
+    cancelIdle(entry.saveIdle);
+    cancelIdle(entry.autoIdle);
+    entry.saveIdle = 0;
+    entry.autoIdle = 0;
     this.docs.delete(docId);
+    this.closed.add(docId);
     const backend = getHistoryBackend();
     if (backend && entry.docKey) {
       backend.clearJournal(entry.docKey);
+      if (entry.rekeyTo) backend.clearJournal(entry.rekeyTo);
     }
   }
 
@@ -920,14 +974,24 @@ export class HistoryManager {
     const backend = getHistoryBackend();
     if (!backend) return { ok: false };
     const res = await backend.deleteVersion(docKey, versionId);
-    if (res.ok) {
-      for (const entry of this.docs.values()) {
-        if (entry.docKey === docKey && entry.baseVersionId === versionId) {
-          entry.baseVersionId = null;
-        }
-      }
+    // an open tab journaling against the deleted version: its journal can't replay anymore, so it starts over
+    // from a fresh base on its next edit
+    for (const entry of this.docs.values()) {
+      if (entry.baseVersionId === versionId && (entry.docKey === docKey || entry.rekeyTo === docKey)) this.dropBase(entry);
     }
     return res;
+  }
+
+  /** Forget a tab's base: nothing flushes until a new snapshot becomes the base (taken on its next edit). */
+  private dropBase(entry: TrackedDoc) {
+    clearTimeout(entry.journalTimer);
+    entry.journalTimer = 0;
+    const hadPending = entry.pendingSteps.length > 0;
+    entry.pendingSteps.length = 0;
+    entry.baseVersionId = null;
+    entry.baseGen++;
+    // steps queued since then are in the doc the next snapshot captures; any steps make it due right away
+    if (hadPending || entry.dirtySinceSnapshot) entry.stepsSinceSnapshot = Math.max(1, entry.stepsSinceSnapshot);
   }
 
   async stats(): Promise<HistoryStats> {
@@ -939,8 +1003,13 @@ export class HistoryManager {
   async clearAll(): Promise<{ ok: boolean }> {
     const backend = getHistoryBackend();
     this.sentMedia.clear();
+    // every base and journal is gone: no open tab may keep flushing against them
     for (const entry of this.docs.values()) {
-      entry.baseVersionId = null;
+      clearTimeout(entry.snapshotTimer);
+      cancelIdle(entry.autoIdle);
+      entry.snapshotTimer = 0;
+      entry.autoIdle = 0;
+      this.dropBase(entry);
     }
     if (!backend) return { ok: false };
     return backend.clearAll();

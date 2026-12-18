@@ -1,8 +1,9 @@
 import type { Node as PMNode, ResolvedPos } from 'prosemirror-model';
-import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState } from 'prosemirror-state';
+import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
+import { DocAttrStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
-import { cardAround } from './commands';
+import { cardAt } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
 import { drawnBlocks, startsOf, topSet, type BlockHighlights } from './window';
@@ -14,7 +15,24 @@ import { drawnBlocks, startsOf, topSet, type BlockHighlights } from './window';
 type ReadState = { on: false; visible?: undefined }
   | { on: true; nodes: Decoration[]; runs: (boolean[] | undefined)[]; visible?: number[] };
 export const readKey = new PluginKey<ReadState>('read');
+/** Meta for an edit Read mode allows (its own reading markers). Anything else that changes the doc is refused while reading. */
+export const READ_EDIT = 'falcon.readEdit';
 export const READ_ALLOW_META = 'falcon-read-allow';
+/**
+ * Doc changes that still go through in Read mode: leaving Read mode, its own markers (and structural table fixups),
+ * live-session remote updates (loro-prosemirror's sync key, by name since live collab loads on demand), full-doc
+ * disk reloads (`closeHistory` replacing the whole doc), `fixTables`, and `referencePlugin` offset updates.
+ */
+const isLoroRemote = (tr: Transaction) => {
+  const t = (tr.getMeta('loro-sync$') as { type?: string } | undefined)?.type;
+  return t === 'non-local-updates' || t === 'update-state';
+};
+const isDiskReload = (tr: Transaction, state: EditorState) => !!tr.getMeta('closeHistory$')
+  && tr.steps.length === 1 && tr.steps[0] instanceof ReplaceStep
+  && tr.steps[0].from === 0 && tr.steps[0].to === state.doc.content.size;
+const readAllowed = (tr: Transaction, state: EditorState) => tr.getMeta(readKey) === false || !!tr.getMeta(READ_EDIT) || !!tr.getMeta(READ_ALLOW_META)
+  || isLoroRemote(tr) || isDiskReload(tr, state) || !!tr.getMeta('fix-tables$')
+  || tr.steps.some((s) => s instanceof DocAttrStep && s.attr === 'references');
 
 // markers are red unless Settings picks another color; red ones still count after a change
 export const isMarker = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]) =>
@@ -204,10 +222,6 @@ function setReadCss(on: boolean) {
 
 export const readPlugin = new Plugin<ReadState>({
   key: readKey,
-  filterTransaction(tr, state) {
-    if (isReading(state) && tr.docChanged && !tr.getMeta(READ_ALLOW_META) && !tr.getMeta('loro-sync$')) return false;
-    return true;
-  },
   state: {
     init: () => ({ on: false }),
     apply(tr, prev) {
@@ -218,6 +232,8 @@ export const readPlugin = new Plugin<ReadState>({
       return prev;
     },
   },
+  // the lock holds for every way in (Outline, Command Center, card-move keys), not just the keyboard
+  filterTransaction: (tr, state) => !tr.docChanged || !isReading(state) || readAllowed(tr, state),
   view(view) {
     let wasOn = isReading(view.state);
     if (wasOn) setReadCss(true);
@@ -240,6 +256,7 @@ export const readPlugin = new Plugin<ReadState>({
       const mod = ev.metaKey || ev.ctrlKey;
       if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
       if (pressed(ev, keyOf('read')) || pressed(ev, keyOf('marker'))) return false; // read mode and marker, at the keys Settings has: handled by the keymap
+      if (pressed(ev, keyOf('cardUp')) || pressed(ev, keyOf('cardDown'))) return true; // Move card is an arrow key, but it edits
       if (/^(Arrow|Page|Home|End|Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
       if (mod && /^[ac]$/i.test(ev.key)) return false; // select all, copy (Find is the app's: it never gets here)
       return true;
@@ -272,7 +289,9 @@ export const toggleMarker: Command = (state, dispatch) => {
   const $c = state.selection.$from;
   if ($c.depth < 1) return false;
   // markers in this card (or this paragraph when it's not in a card)
-  const card = cardAround(doc, $c.pos);
+  const card = cardAt(doc, $c.pos);
+  // a pocket, hat or block heading isn't a card: clearing "its" markers would take every card's under it
+  if (!card && levelOf(doc.child($c.index(0))) > 0) return false;
   let from = $c.before(1), to = $c.after(1);
   if (card) {
     const s = startsOf(doc);
@@ -286,7 +305,7 @@ export const toggleMarker: Command = (state, dispatch) => {
   });
   const onMarker = markers.some((m) => $c.pos >= m.from && $c.pos <= m.to);
   if (!dispatch) return true;
-  const tr = state.tr;
+  const tr = state.tr.setMeta(READ_EDIT, true);
   for (const m of [...markers].sort((a, b) => b.from - a.from)) tr.delete(m.from, m.to);
   if (!onMarker) {
     const now = new Date();
