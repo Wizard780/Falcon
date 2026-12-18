@@ -1,5 +1,5 @@
-// Interface font: Geist by default; picking another in Settings changes the menus, tooltips and Settings, leaves the document's font alone,
-// and survives a reload. Picking the editor font leaves the interface alone.
+// Interface font: Geist by default across all app chrome (toolbar, menus, tooltips, Settings, Debate drawer);
+// Editor font (Calibri/Carlito by default) is strictly scoped to the editor, outline sidebar, and hover-to-expand open-files sidebar.
 import { openFalcon, SEED } from '../lib/falcon.mjs';
 
 const f = await openFalcon('ui-font');
@@ -16,6 +16,13 @@ const settings = async () => {
   await page.click('.fstrip [aria-label="Settings"]');
   await page.click('[aria-label="Settings sections"] button:has-text("Appearance")');
 };
+want(await fam('.sb-row.ol .nm') === docBefore, `outline sidebar uses editor font by default: ${await fam('.sb-row.ol .nm')}`);
+want(await fam('.files-b .nm') === docBefore, `hover files sidebar uses editor font by default: ${await fam('.files-b .nm')}`);
+want((await fam('.b .pv')).startsWith('"Geist Variable"'), `toolbar style buttons use Geist by default: ${await fam('.b .pv')}`);
+await page.click('.fstrip [aria-label="Tabroom & Caselist"]');
+await page.waitForSelector('.db-drawer');
+want((await fam('.db-drawer')).startsWith('"Geist Variable"'), `Debate drawer uses Geist by default: ${await fam('.db-drawer')}`);
+await page.click('[aria-label="Close Tabroom drawer"]');
 await settings();
 want(await checked('Interface font', 'Geist') === 'true', 'Geist is the default interface font');
 want((await fam('.st-row')).startsWith('"Geist Variable"'), `Settings is in Geist by default: ${await fam('.st-row')}`);
@@ -29,6 +36,8 @@ want(await page.evaluate(() => localStorage.getItem('falcon.uiFont')) === 'inter
 await f.shot('settings-inter');
 await page.click('[aria-label="Close settings"]');
 
+want((await fam('.b .pv')).startsWith('"Inter Variable"'), `toolbar style buttons switch to Inter: ${await fam('.b .pv')}`);
+want((await fam('.db-drawer')).startsWith('"Inter Variable"'), `Debate drawer switches to Inter: ${await fam('.db-drawer')}`);
 await openDoc();
 want((await fam('.pop.menu .mn-i')).startsWith('"Inter Variable"'), `Doc tools menu items use Inter: ${await fam('.pop.menu .mn-i')}`);
 await f.shot('doc-menu-inter');
@@ -40,14 +49,20 @@ want((await fam('.tip')).startsWith('"Inter Variable"'), `tooltip uses Inter: ${
 await f.shot('tooltip-inter');
 await page.mouse.move(700, 600);
 want(await fam('.ProseMirror') === docBefore, `document font unchanged: ${await fam('.ProseMirror')}`);
+want(await fam('.sb-row.ol .nm') === docBefore, `outline sidebar still uses editor font: ${await fam('.sb-row.ol .nm')}`);
+want(await fam('.files-b .nm') === docBefore, `hover files sidebar still uses editor font: ${await fam('.files-b .nm')}`);
 
-// the editor font is its own setting
+// the editor font is its own setting (editor + outline sidebar + hover files sidebar)
 await settings();
 await page.click('[aria-label="Settings sections"] button:has-text("Formatting")');
 await tile('Editor font', 'Georgia');
 await page.waitForTimeout(200);
 await page.click('[aria-label="Close settings"]');
 want((await fam('.ProseMirror')).startsWith('Georgia'), `editor font now Georgia: ${await fam('.ProseMirror')}`);
+want((await fam('.sb-row.ol .nm')).startsWith('Georgia'), `outline sidebar follows editor font (Georgia): ${await fam('.sb-row.ol .nm')}`);
+want((await fam('.files-b .nm')).startsWith('Georgia'), `hover files sidebar follows editor font (Georgia): ${await fam('.files-b .nm')}`);
+want((await fam('.b .pv')).startsWith('"Inter Variable"'), 'toolbar still Inter after editor font changed');
+want((await fam('.db-drawer')).startsWith('"Inter Variable"'), 'Debate drawer still Inter after editor font changed');
 await openDoc();
 want((await fam('.pop.menu .mn-i')).startsWith('"Inter Variable"'), 'menus still Inter after the editor font changed');
 await closeDoc();

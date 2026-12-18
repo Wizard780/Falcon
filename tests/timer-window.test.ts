@@ -144,6 +144,19 @@ describe('timer window', () => {
     expect([ours.textContent, theirs.textContent]).toEqual(['Our prep7:59', 'Their prep10:00']);
   });
 
+  it('follows the configured Interface font on open and when Settings changes it', async () => {
+    const { w } = fakeOpen();
+    const app = await mountApp();
+    await app.act(() => app.el.querySelector('button.timer')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+    const d = w.document;
+    expect(d.documentElement.style.getPropertyValue('--ui-font')).toContain('Geist Variable');
+    const { P, setPref } = await import('../src/editor/prefs');
+    await app.act(() => setPref(P.uiFont, 'inter'));
+    expect(d.documentElement.style.getPropertyValue('--ui-font')).toContain('Inter Variable');
+    await app.act(() => setPref(P.uiFont, 'system'));
+    expect(d.documentElement.style.getPropertyValue('--ui-font')).toBe('');
+  });
+
   it('closing the window lets the toolbar open it again, and leaving the page closes it', async () => {
     const { w, open } = fakeOpen();
     const app = await mountApp();
