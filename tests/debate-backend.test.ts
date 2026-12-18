@@ -24,6 +24,7 @@ const {
   parseReport,
   searchTeamsZeroQuota,
   scoutOpponent,
+  getTeam,
   searchWiki,
   uploadRound,
 } = caselistMod;
@@ -1182,5 +1183,189 @@ describe('debate IPC registration and error formatting (ipc.cjs)', () => {
     expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
     expect(ss.encryptString).not.toHaveBeenCalled();
     expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('fetches, normalizes, caches, and refreshes team notes and cites via getTeam and IPC', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+
+    let teamCalls = 0;
+    let roundsCalls = 0;
+    let citesCalls = 0;
+    let notesVersion = 'Email chain: hm.erch@gmail.com\r\nPronouns: he/him & she/her\r\nhttps://speechdrop.net/hm ';
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/caselists/hspf26/schools')) {
+        return mockResponse([{ name: 'HoraceMann', display_name: 'Horace Mann School' }]);
+      }
+      if (url.endsWith('/caselists/hspf26/schools/HoraceMann/teams')) {
+        return mockResponse([
+          {
+            name: 'ErCh',
+            display_name: 'Horace Mann School ErCh',
+            notes: 'Stale list notes',
+            debater1_first: 'Ege',
+            debater1_last: 'Ergin',
+            debater2_first: 'Lucas',
+            debater2_last: 'Chang',
+          },
+        ]);
+      }
+      if (url.endsWith('/teams/ErCh')) {
+        teamCalls++;
+        return mockResponse({
+          team_id: 77,
+          name: 'ErCh',
+          display_name: 'Horace Mann School ErCh',
+          notes: notesVersion,
+          updated_by: 'Ege Ergin',
+          updated_at: '2026-04-12T10:00:00Z',
+          debater1_first: 'Ege',
+          debater1_last: 'Ergin',
+          debater2_first: 'Lucas',
+          debater2_last: 'Chang',
+        });
+      }
+      if (url.endsWith('/teams/ErCh/rounds')) {
+        roundsCalls++;
+        return mockResponse([
+          {
+            round_id: 501,
+            tournament: 'TOC 2026',
+            round: '4',
+            side: 'A',
+            opponent: 'Cranbrook FoZh',
+            judge: 'Anthony Trufanov',
+            report: '1AC -- Econ, Climate\n2AR -- Econ\n[W]',
+            updated_at: '2026-04-12T12:00:00Z',
+          },
+        ]);
+      }
+      if (url.endsWith('/teams/ErCh/cites')) {
+        citesCalls++;
+        return mockResponse([
+          {
+            cite_id: 901,
+            round_id: 501,
+            title: '1AC - Economy',
+            cites: '### Smith 24\n**Growth rebounds** https://example.com/smith',
+            side: 'A',
+            tournament: 'TOC 2026',
+            round: '4',
+            opponent: 'Cranbrook FoZh',
+            judge: 'Anthony Trufanov',
+            created_at: '2026-04-12T12:05:00Z',
+          },
+        ]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    // 1. Direct getTeam fetches /teams/:t, /rounds, and /cites and caches in the `team` bucket
+    const first = await getTeam('tok', 'hspf26', 'HoraceMann', 'ErCh', { store, fetchImpl });
+    expect(first.notes).toBe('Email chain: hm.erch@gmail.com\nPronouns: he/him & she/her\nhttps://speechdrop.net/hm');
+    expect(first.teamInfo?.updated_by).toBe('Ege Ergin');
+    expect(first.rounds).toHaveLength(1);
+    expect(first.cites).toHaveLength(1);
+    expect([teamCalls, roundsCalls, citesCalls]).toEqual([1, 1, 1]);
+
+    // 2. Second getTeam serves from disk cache with zero network fetches
+    const cached = await getTeam('tok', 'hspf26', 'HoraceMann', 'ErCh', { store, fetchImpl });
+    expect(cached.notes).toBe(first.notes);
+    expect(cached.cites).toHaveLength(1);
+    expect([teamCalls, roundsCalls, citesCalls]).toEqual([1, 1, 1]);
+
+    // 3. refresh: true bypasses cache and picks up cleared notes (does not leak stale fallback notes)
+    notesVersion = '';
+    const refreshed = await getTeam('tok', 'hspf26', 'HoraceMann', 'ErCh', {
+      store,
+      fetchImpl,
+      refresh: true,
+      fallbackTeam: { name: 'ErCh', notes: 'Stale list notes' },
+    });
+    expect(refreshed.notes).toBe('');
+    expect([teamCalls, roundsCalls, citesCalls]).toEqual([2, 2, 2]);
+
+    // 4. Falls back to fallbackTeam notes if /teams/:t endpoint errors
+    const fallbackRes = await getTeam('tok', 'hspf26', 'HoraceMann', 'FallbackOnly', {
+      store,
+      fallbackTeam: { name: 'FallbackOnly', notes: 'Fallback contact: coach@school.edu' },
+      fetchImpl: vi.fn(async (url: string) => {
+        if (url.endsWith('/teams/FallbackOnly')) return mockResponse({ message: 'Not found' }, { status: 404 });
+        if (url.endsWith('/rounds')) return mockResponse([]);
+        if (url.endsWith('/cites')) return mockResponse([]);
+        throw new Error(`Unexpected URL: ${url}`);
+      }),
+    });
+    expect(fallbackRes.notes).toBe('Fallback contact: coach@school.edu');
+
+    // 5. Propagates login_expired instead of silently caching empty team data
+    await expect(
+      getTeam('expired-tok', 'hspf26', 'HoraceMann', 'AuthFail', {
+        store,
+        fetchImpl: vi.fn(async () => mockResponse({ message: 'Unauthorized' }, { status: 401 })),
+      }),
+    ).rejects.toThrow('login_expired');
+    expect(await store.getCache('team', 'hspf26/horacemann/authfail')).toBeNull();
+
+    // 6. IPC channels expose team notes, enriched cites, and refresh over falcon:debate-scout & falcon:debate-team
+    notesVersion = 'Disclose 30 min prior · hm.erch@gmail.com';
+    const ipcDir = makeTempDir();
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    const { store: ipcStore } = registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: ipcDir, fetchImpl, safeStorage: makeMockSafeStorage() },
+    );
+    await ipcStore.setAuth({ email: 'u@example.com', caselistToken: 'tok' });
+
+    const scoutIpc = await handlers.get('falcon:debate-scout')!({}, {
+      caselist: 'hspf26',
+      opponent: 'Horace Mann ErCh',
+    }) as Record<string, unknown>;
+    expect(scoutIpc).toEqual(expect.objectContaining({
+      ok: true,
+      match: expect.objectContaining({
+        school: 'HoraceMann',
+        team: 'ErCh',
+        notes: 'Disclose 30 min prior · hm.erch@gmail.com',
+      }),
+      teamData: expect.objectContaining({
+        notes: 'Disclose 30 min prior · hm.erch@gmail.com',
+        notesUpdatedBy: 'Ege Ergin',
+        rounds: [expect.objectContaining({ id: 501, tournament: 'TOC 2026' })],
+        cites: [
+          expect.objectContaining({
+            id: 901,
+            roundId: 501,
+            title: '1AC - Economy',
+            side: 'A',
+            tournament: 'TOC 2026',
+            round: '4',
+            opponent: 'Cranbrook FoZh',
+            judge: 'Anthony Trufanov',
+            updated: '2026-04-12T12:05:00Z',
+          }),
+        ],
+      }),
+    }));
+
+    // Refresh via falcon:debate-team picks up updated team notes
+    notesVersion = 'Updated during TOC elim';
+    const teamIpc = await handlers.get('falcon:debate-team')!({}, {
+      caselist: 'hspf26',
+      school: 'HoraceMann',
+      team: 'ErCh',
+      refresh: true,
+    }) as Record<string, unknown>;
+    expect(teamIpc).toEqual(expect.objectContaining({
+      ok: true,
+      notes: 'Updated during TOC elim',
+      notesUpdatedBy: 'Ege Ergin',
+      team: expect.objectContaining({
+        team: 'ErCh',
+        debaters: ['Ergin', 'Chang'],
+        notes: 'Updated during TOC elim',
+      }),
+    }));
   });
 });
