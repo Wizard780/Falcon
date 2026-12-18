@@ -182,9 +182,9 @@ export function resetPrefs() {
 }
 // another window changed a setting: this page's copy is stale (key null: storage was cleared)
 if (typeof addEventListener === 'function') addEventListener('storage', (e) => {
-  if (e.key === null) cache.clear();
+  if (!e.key) cache.clear();
   else if (KEYS.has(e.key)) cache.delete(e.key);
-  else return;
+  else if (e.key !== 'falcon.themes') return; // a custom theme changed: no cached setting, but what it draws did
   changed();
 });
 /** Many settings were written straight to storage (Import settings): forget the cached values and redraw. */
@@ -197,5 +197,3 @@ export function onPrefs(f: () => void): () => void {
   addEventListener(EVENT, f);
   return () => removeEventListener(EVENT, f);
 }
-// another window changed them
-if (typeof window !== 'undefined') addEventListener('storage', (e) => { if (!e.key || KEYS.has(e.key) || e.key === 'falcon.themes') { cache.clear(); changed(); } });

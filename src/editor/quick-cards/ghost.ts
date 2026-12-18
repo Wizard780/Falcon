@@ -18,7 +18,7 @@ import './quick-cards.css';
 
 /** `phantom`: where the picked card is drawn faintly (null for a snippet), worked out once per change, not per redraw. */
 type Session = { from: number; to: number; word: string; after: boolean; list: QuickCard[]; i: number; phantom: number | null };
-type State = { session: Session | null; dismissed: number | null; wash: (Wash & { id?: number }) | null };
+type State = { session: Session | null; dismissed: number | null; wash: (Wash & { id: number; until: number }) | null };
 type Meta = { step?: number; dismiss?: boolean; unwash?: boolean; redraw?: boolean };
 export const qcKey = new PluginKey<State>('quickCards');
 const WASH_MS = 1400;
@@ -91,7 +91,7 @@ function decorations(state: EditorState): DecorationSet {
     }
   }
   const w = st.wash;
-  if (w && w.to <= state.doc.content.size) {
+  if (w && w.to <= state.doc.content.size && Date.now() < w.until) {
     if (w.inline) { if (w.to > w.from) decos.push(Decoration.inline(w.from, w.to, { class: 'qc-new' })); }
     else state.doc.nodesBetween(w.from, w.to, (n, pos) => { if (pos >= w.from && pos + n.nodeSize <= w.to) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'qc-new' })); return false; });
   }
@@ -112,7 +112,7 @@ export const quickCardsPlugin = new Plugin<State>({
     apply(tr, prev, _old, state) {
       const meta = tr.getMeta(qcKey) as Meta | undefined;
       const fresh = tr.getMeta(WASH_META) as Wash | undefined;
-      let wash: State['wash'] = fresh ? { ...fresh, id: ++washes } : (prev.wash && !meta?.unwash ? { ...prev.wash, from: tr.mapping.map(prev.wash.from, 1), to: tr.mapping.map(prev.wash.to, -1) } : null);
+      let wash: State['wash'] = fresh ? { ...fresh, id: ++washes, until: Date.now() + WASH_MS } : (prev.wash && !meta?.unwash ? { ...prev.wash, from: tr.mapping.map(prev.wash.from, 1), to: tr.mapping.map(prev.wash.to, -1) } : null);
       if (wash && wash.to < wash.from) wash = null;
       let dismissed = prev.dismissed === null ? null : tr.mapping.map(prev.dismissed);
       if (meta?.dismiss && prev.session) dismissed = prev.session.from;
@@ -126,16 +126,26 @@ export const quickCardsPlugin = new Plugin<State>({
   view(view) {
     let timer = 0, washed = 0;
     const off = onCards(() => view.dispatch(view.state.tr.setMeta(qcKey, { redraw: true } satisfies Meta).setMeta('addToHistory', false)));
-    return {
-      update(v) {
-        const id = qcKey.getState(v.state)?.wash?.id ?? 0;
-        // a new wash fades out on its own (CSS): drop its decoration once that's over
-        if (id && id !== washed) {
-          washed = id;
-          clearTimeout(timer);
-          timer = window.setTimeout(() => { if (!v.isDestroyed) v.dispatch(v.state.tr.setMeta(qcKey, { unwash: true } satisfies Meta).setMeta('addToHistory', false)); }, WASH_MS);
+    const sync = (v: EditorView) => {
+      const w = qcKey.getState(v.state)?.wash;
+      const id = w?.id ?? 0;
+      // a new wash fades out on its own (CSS): drop its decoration once that's over; switching tabs resets the timer to whatever's left
+      if (id !== washed) {
+        washed = id;
+        clearTimeout(timer);
+        if (w) {
+          timer = window.setTimeout(() => {
+            if (!v.isDestroyed && qcKey.getState(v.state)?.wash?.id === id) {
+              v.dispatch(v.state.tr.setMeta(qcKey, { unwash: true } satisfies Meta).setMeta('addToHistory', false));
+            }
+          }, Math.max(0, w.until - Date.now()));
         }
-      },
+      }
+    };
+    // a tab switched back into the view mounts a fresh plugin view and may already carry an expired wash
+    sync(view);
+    return {
+      update: sync,
       destroy() { off(); clearTimeout(timer); },
     };
   },

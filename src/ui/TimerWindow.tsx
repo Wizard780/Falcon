@@ -89,8 +89,10 @@ export function TimerWindow(props: { req: number; onOpen: (open: boolean) => voi
     root.id = 'tw-root';
     d.body.replaceChildren(root);
     // follow the theme: copy its colors now and whenever Settings changes them
+    // read off .app, where App sets --ink to the highlighter (the root's is the stylesheet's cyan)
+    const app = () => document.querySelector<HTMLElement>('.app') ?? document.documentElement;
     const paint = () => {
-      const cs = getComputedStyle(document.documentElement);
+      const cs = getComputedStyle(app());
       for (const v of VARS) d.documentElement.style.setProperty(v, cs.getPropertyValue(v));
       d.documentElement.dataset.chrome = document.documentElement.dataset.chrome ?? 'dark';
       d.documentElement.style.colorScheme = document.documentElement.style.colorScheme;
@@ -98,6 +100,7 @@ export function TimerWindow(props: { req: number; onOpen: (open: boolean) => voi
     paint();
     const mo = new MutationObserver(paint);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-chrome'] });
+    if (app() !== document.documentElement) mo.observe(app(), { attributes: true, attributeFilter: ['style'] });
     // this page going away takes the window with it
     const bye = () => w.close();
     addEventListener('pagehide', bye);

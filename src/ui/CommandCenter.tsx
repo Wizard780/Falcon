@@ -67,11 +67,13 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   // .docx files in the folders Settings > File search allows (desktop only)
   const [indexed, setIndexed] = useState<IndexedFile[]>([]);
   const peeked = useRef(false);
+  const closedHere = useRef(false); // closed through close(), which already chose whether to put the page back
 
   useLayoutEffect(() => {
     if (!open) return;
     setQuery(''); setAt(0); setSub(null); setLimit(PAGE); setChoose(null); setInside(null);
     peeked.current = false;
+    closedHere.current = false;
     // Cmd-K's Search blocks lands straight in the file, and Esc goes to the files list
     if (props.start) enterBlocks(props.start, { query: 'f ', at: 0 });
     restore.current = props.saveScroll();
@@ -86,7 +88,11 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     };
     fit();
     addEventListener('resize', fit);
-    return () => { live = false; reading.current++; removeEventListener('resize', fit); };
+    return () => {
+      live = false; reading.current++; removeEventListener('resize', fit);
+      // closed from outside (its own shortcut again): like Esc, the page goes back to where it was before peeking
+      if (!closedHere.current && peeked.current) restore.current?.();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -139,7 +145,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
       const h = choose.hit, fileKey = `file:${h.path ?? h.key}`;
       const opts: Entry[] = [
         { key: 'pick:blocks', source: 'blk', badge: 'BLK', label: `Search blocks in ${h.name}`, group: '', keep: true, run: () => { noteRecent(fileKey); enterBlocks(h, choose.back); } },
-        { key: fileKey, source: 'file', badge: 'DOCX', label: `Open ${h.name}`, group: '', hint: h.path, run: () => { ctx.openFile?.(h); } },
+        { key: fileKey, source: 'file', badge: 'DOCX', label: `Open ${h.name}`, group: '', hint: h.path, can: () => !ctx.blocked('open'), run: () => { ctx.openFile?.(h); } },
       ];
       return rank(opts, query, [], 10).map((e) => ({ e }));
     }
@@ -212,6 +218,7 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   if (!open) return null;
 
   const close = (keepPlace: boolean) => {
+    closedHere.current = true;
     // closed without going anywhere: the page goes back to where it was before peeking
     if (!keepPlace && peeked.current) restore.current?.();
     props.onClose();
@@ -240,6 +247,8 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
   const activate = (e: Entry | undefined, stay: boolean, mod = false, alt = false) => {
     if (!e) return;
     if (inside) { if (e.source === 'blk') insertBlock(e, alt); return; }
+    // a dimmed row (nothing to act on, or read mode holds it back) does nothing
+    if (e.can && !e.can()) { props.flash(`${e.label}: nothing to do here`); return; }
     if (e.keep) { e.run?.(); return; }
     // a file: ask open or search its blocks; Mod-Enter opens it straight away
     if (e.file && !mod && canDive(e.file)) { setChoose({ hit: e.file, back: { query, at: cur } }); setQuery(''); setAt(0); setLimit(PAGE); return; }
@@ -274,7 +283,11 @@ export function CommandCenter(props: { open: boolean; onClose: () => void; ctx: 
     else if (e.key === 'Enter') {
       e.preventDefault(); e.stopPropagation();
       // in the open-or-blocks choice Mod-Enter still means open
-      if (choose && mod) { const h = choose.hit; noteRecent(`file:${h.path ?? h.key}`); close(false); ctx.openFile?.(h); return; }
+      if (choose && mod) {
+        const h = choose.hit;
+        if (ctx.blocked('open')) { props.flash(`Open ${h.name}: nothing to do here`); return; }
+        noteRecent(`file:${h.path ?? h.key}`); close(false); ctx.openFile?.(h); return;
+      }
       if (inside && e.repeat) return; // a held Enter inserts once, not once per key repeat
       activate(row, e.shiftKey, mod, e.altKey);
     }

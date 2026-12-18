@@ -8,8 +8,8 @@ import { schema } from './schema';
 export function insertContent(html: unknown, text: unknown): Fragment | null {
   let paras: PMNode[] = [];
   if (typeof html === 'string' && html.trim()) {
-    const box = document.createElement('div');
-    box.innerHTML = cleanPastedHTML(html);
+    // an inert document: nothing in it loads or runs (a live div would fetch its images and fire their onerror)
+    const box = new window.DOMParser().parseFromString(cleanPastedHTML(html), 'text/html').body;
     const doc = DOMParser.fromSchema(schema).parse(box);
     doc.forEach((n) => { paras.push(n); });
   } else if (typeof text === 'string' && text.trim()) {

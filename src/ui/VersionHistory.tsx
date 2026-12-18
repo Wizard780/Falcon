@@ -111,7 +111,10 @@ export type VersionHistoryProps = {
 export function VersionHistory(props: VersionHistoryProps) {
   const { open, onClose, docId, docName, docPath, dirty, getCurrentDoc, initialVersionId, initialNameMode, onRestore, onCopyToTab, flash } = props;
 
-  const [listData, setListData] = useState<HistoryListResult | null>(null);
+  // the list is tagged with the tab + path it was read for: switching tabs or Save As never shows/diffs another doc's history
+  const [listState, setListState] = useState<{ docId: number; docPath?: string; data: HistoryListResult } | null>(null);
+  const listData = listState && listState.docId === docId && listState.docPath === docPath ? listState.data : null;
+  const listSeqRef = useRef(0);
   const [loadingList, setLoadingList] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(LIVE_ID);
   const [filterNamed, setFilterNamed] = useState(false);
@@ -129,7 +132,11 @@ export function VersionHistory(props: VersionHistoryProps) {
   // Naming / renaming state
   const [namingLive, setNamingLive] = useState(false);
   const [liveNameDraft, setLiveNameDraft] = useState('');
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renamingId, setRenamingIdState] = useState<string | null>(null);
+  // read by async rename commits, which outlive the render that started them
+  const renamingRef = useRef<string | null>(null);
+  const committingRef = useRef<string | null>(null);
+  const setRenamingId = useCallback((id: string | null) => { renamingRef.current = id; setRenamingIdState(id); }, []);
   const [renameDraft, setRenameDraft] = useState('');
   const [restoring, setRestoring] = useState(false);
 
@@ -146,10 +153,17 @@ export function VersionHistory(props: VersionHistoryProps) {
   useEffect(() => onPrefs(() => setHistoryEnabled(pref(P.versionHistory))), []);
 
   const refreshList = useCallback(async (pickId?: string) => {
+    const seq = ++listSeqRef.current;
     setLoadingList(true);
     try {
-      const res = await historyManager.list(docId, { name: docName, path: docPath });
-      setListData(res);
+      let res: HistoryListResult;
+      try {
+        res = await historyManager.list(docId, { name: docName, path: docPath });
+      } catch {
+        res = { docKey: '', name: docName, path: docPath, versions: [], journal: null, totalBytes: 0 };
+      }
+      if (seq !== listSeqRef.current) return; // a newer refresh (or another tab) superseded this one
+      setListState({ docId, docPath, data: res });
       if (pickId) {
         setSelectedId(pickId);
       } else if (res.versions.length) {
@@ -158,16 +172,25 @@ export function VersionHistory(props: VersionHistoryProps) {
         setSelectedId(LIVE_ID);
       }
     } finally {
-      setLoadingList(false);
+      if (seq === listSeqRef.current) setLoadingList(false);
     }
   }, [docId, docName, docPath]);
 
+  // Drop cached list state whenever the active tab or file path changes
+  useEffect(() => {
+    listSeqRef.current++;
+    setListState(null);
+  }, [docId, docPath]);
+
   // Open lifecycle: flush pending journal, load version list, reset transient state
   useEffect(() => {
+    listSeqRef.current++; // drop any in-flight list for the previous tab / session
+    setSelectedState(null);
+    setCompareDoc(null);
+    setLoadingDoc(false);
     if (!open) {
       docCacheRef.current.clear();
-      setSelectedState(null);
-      setCompareDoc(null);
+      setLoadingList(false);
       setNamingLive(false);
       setRenamingId(null);
       return;
@@ -183,7 +206,7 @@ export function VersionHistory(props: VersionHistoryProps) {
     setRenamingId(null);
     historyManager.flushJournal(docId);
     void refreshList();
-  }, [open, docId, initialVersionId, initialNameMode, refreshList]);
+  }, [open, docId, initialVersionId, initialNameMode, refreshList, setRenamingId]);
 
   useLayoutEffect(() => {
     if (namingLive) nameInputRef.current?.focus();
@@ -208,7 +231,8 @@ export function VersionHistory(props: VersionHistoryProps) {
   );
 
   const loadCached = useCallback(async (docKey: string, versionId: string): Promise<PMNode | null> => {
-    const cached = docCacheRef.current.get(versionId);
+    const key = `${docId}:${docKey}:${versionId}`; // scoped per tab + docKey so switches never collide
+    const cached = docCacheRef.current.get(key);
     if (cached) return cached;
     const loaded = await historyManager.loadVersion(docKey, versionId);
     if (!loaded) return null;
@@ -217,9 +241,9 @@ export function VersionHistory(props: VersionHistoryProps) {
       const firstKey = docCacheRef.current.keys().next().value;
       if (firstKey) docCacheRef.current.delete(firstKey);
     }
-    docCacheRef.current.set(versionId, loaded.doc);
+    docCacheRef.current.set(key, loaded.doc);
     return loaded.doc;
-  }, []);
+  }, [docId]);
 
   // Load selected version & its comparison baseline lazily on selection change
   useEffect(() => {
@@ -378,7 +402,8 @@ export function VersionHistory(props: VersionHistoryProps) {
 
     changeElsRef.current = changeEls;
     host.appendChild(frag);
-  }, [open, selectedDoc, diff, changesOnly, expandedFolds, compareMode, selectedId]);
+    // loadingDoc swaps the container out and back in: the new, empty one has to be filled again
+  }, [open, selectedDoc, diff, changesOnly, expandedFolds, compareMode, selectedId, loadingDoc]);
 
   const jumpToChange = useCallback((nextIdx: number) => {
     const els = changeElsRef.current;
@@ -406,18 +431,26 @@ export function VersionHistory(props: VersionHistoryProps) {
 
   const handleCommitRename = useCallback(async (versionId: string) => {
     if (!listData) return;
-    await historyManager.renameVersion(listData.docKey, versionId, renameDraft);
-    setRenamingId(null);
+    // Enter then blur commit once; a cancelled (Escape) or already-committed rename doesn't commit on blur
+    if (renamingRef.current !== versionId || committingRef.current === versionId) return;
+    committingRef.current = versionId;
+    try {
+      await historyManager.renameVersion(listData.docKey, versionId, renameDraft);
+    } finally {
+      if (committingRef.current === versionId) committingRef.current = null;
+    }
+    // another version's rename may have opened meanwhile: only close this one
+    if (renamingRef.current === versionId) setRenamingId(null);
     await refreshList(selectedId);
-  }, [listData, renameDraft, refreshList, selectedId]);
+  }, [listData, renameDraft, refreshList, selectedId, setRenamingId]);
 
   const handleDeleteVersion = useCallback(async (versionId: string) => {
     if (!listData) return;
     await historyManager.deleteVersion(listData.docKey, versionId);
-    docCacheRef.current.delete(versionId);
+    docCacheRef.current.delete(`${docId}:${listData.docKey}:${versionId}`);
     const nextSel = selectedId === versionId ? LIVE_ID : selectedId;
     await refreshList(nextSel);
-  }, [listData, selectedId, refreshList]);
+  }, [docId, listData, selectedId, refreshList]);
 
   const handleRestore = useCallback(async () => {
     if (!selectedVersion || !selectedDoc || restoring) return;

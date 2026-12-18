@@ -89,7 +89,7 @@ svg { flex: none; }
 .doc-row[data-drag] .doc-nm, .files-r[data-drag] .files-b { background: var(--u-raised); box-shadow: var(--u-top), 0 4px 12px rgba(0, 0, 0, calc(.3 * var(--u-sh))); }
 :root.f-dragging, :root.f-dragging * { cursor: grabbing !important; user-select: none !important; }
 /* the line a dragged file will land on: in the 4px gap before this row, or after the last one */
-.doc-row[data-drop]::before, .files-r[data-drop]::before { content: ''; position: absolute; z-index: 2; left: 2px; right: 2px; height: 2px; border-radius: 1px; background: var(--ink); pointer-events: none; }
+.doc-row[data-drop]::before, .files-r[data-drop]::before { content: ''; position: absolute; z-index: 2; left: 2px; right: 2px; height: 2px; border-radius: 1px; background: var(--ink-ui); pointer-events: none; }
 .doc-row[data-drop="before"]::before, .files-r[data-drop="before"]::before { top: -3px; }
 .doc-row[data-drop="after"]::before, .files-r[data-drop="after"]::before { bottom: -3px; }
 .files-b { width: 100%; height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 8px; color: var(--u-tx); text-align: left; cursor: pointer; transition: background 150ms ease-out; }
@@ -137,7 +137,7 @@ svg { flex: none; }
 .upd-act { margin: 6px 0 0; color: var(--u-tx2); }
 .upd-card a { display: inline-block; margin-top: 12px; font: 12px var(--mono); color: var(--u-mut); text-decoration: none; }
 .upd-card a:hover { color: var(--u-tx); }
-.tip { position: fixed; z-index: 3000; max-width: 280px; padding: 7px 10px; border-radius: 8px; background: var(--u-raised); color: var(--u-tx); box-shadow: var(--u-top), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh)));
+.tip { position: fixed; z-index: 3200; max-width: 280px; padding: 7px 10px; border-radius: 8px; background: var(--u-raised); color: var(--u-tx); box-shadow: var(--u-top), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh)));
   font-size: 12.5px; line-height: 1.35; pointer-events: none; animation: tip-in 120ms ease-out both; }
 .tip[data-from="bottom"] { animation-name: tip-up; }
 .tip[data-warm] { animation: none; } /* the first tip in a sweep fades in; the next ones are just there */

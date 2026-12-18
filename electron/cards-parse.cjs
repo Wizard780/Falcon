@@ -29,10 +29,12 @@ const clean = (s) => s.replace(RE_WS, ' ').trim();
 
 // Which outline level a paragraph style is: the same rules as src/docx/import.ts (paraStyleOf), so the
 // nth card here is the nth tag or analytic Falcon shows when it opens the file.
-const LEVEL_BY_ID = { heading1: 1, heading2: 2, heading3: 3, heading4: 4, analytic: 4 };
+// Undertag gets its own code (6): it's never a card or a heading, and never the cite under a tag either.
+const UNDERTAG = 6;
+const LEVEL_BY_ID = { heading1: 1, heading2: 2, heading3: 3, heading4: 4, analytic: 4, undertag: UNDERTAG };
 function levelByName(n) {
   if (n.startsWith('analytic')) return 4;
-  if (n.startsWith('undertag')) return 0;
+  if (n.startsWith('undertag')) return UNDERTAG;
   if (n.startsWith('heading')) {
     const rest = n.charCodeAt(7) === 32 ? n.slice(8) : n.slice(7);
     if (rest.length === 1) {
@@ -95,7 +97,7 @@ const B_PPR = Buffer.from('<w:pPr');
 const B_PPR_END = Buffer.from('</w:pPr>');
 const B_WT_END = Buffer.from('</w:t>');
 
-/** Pre-resolves `styles.xml` bytes into Map<styleId, code> where 1..3 = heading 1..3, 4 = tag, 5 = analytic. */
+/** Pre-resolves `styles.xml` bytes into Map<styleId, code> where 1..3 = heading 1..3, 4 = tag, 5 = analytic, 6 = undertag. */
 function parseStylesBytes(buf) {
   const raw = new Map();
   if (buf && buf.length) {
@@ -548,8 +550,9 @@ function createStreamScanner(styleMap) {
         }
       }
 
-      // Raw filtering: skip body paragraphs in O(1) memory without UTF-8 decoding
-      if (level === 0 && !open) {
+      // Raw filtering: skip body paragraphs in O(1) memory without UTF-8 decoding. An undertag is skipped even under
+      // an open tag: the cite is the next line after it.
+      if ((level === 0 && !open) || level === UNDERTAG) {
         const end = x.indexOf(B_WP_END, bodyStart);
         if (end < 0) {
           if (final) return;

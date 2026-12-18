@@ -138,6 +138,8 @@ export function Tutorial({ on, ctx, gate, onEnd }: Props) {
     setMoving(glide);
     const still = window.setTimeout(() => setMoving(false), GLIDE + 80);
     let raf = 0, timer = 0, lastW = 0, lastH = 0, lastNear: Box | null | undefined, lastGoal: Box[] | null = null;
+    // only doing it now moves on: a step already done when it starts (stepped Back into) waits for Next
+    let undone = false;
     const frame = () => {
       const vw = innerWidth, vh = innerHeight;
       // measured every frame, so the ring follows the target through scrolling, resizing and layout changes;
@@ -152,7 +154,10 @@ export function Tutorial({ on, ctx, gate, onEnd }: Props) {
       if (lastNear === undefined || !(near && lastNear ? same([near], [lastNear]) : near === lastNear)) { lastNear = near; setAnchor(near); }
       if (vw !== lastW || vh !== lastH) { lastW = vw; lastH = vh; setSize({ w: vw, h: vh }); }
       // a hands-on step done: a moment to see it worked, then on
-      if (!timer && s.done?.(ctx)) timer = window.setTimeout(() => goRef.current(1), 700);
+      if (!timer && s.done) {
+        if (!s.done(ctx)) undone = true;
+        else if (undone) timer = window.setTimeout(() => goRef.current(1), 700);
+      }
       raf = requestAnimationFrame(frame);
     };
     frame();

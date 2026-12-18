@@ -66,7 +66,8 @@ export function CardSearch(props: {
   let empty = '';
   if (!bridge.searchCards) empty = 'Search cards reads the folders you pick in Settings, in the desktop app.';
   else if (folders === 0) empty = 'Add the folders your files are in, and every card in them shows up here.';
-  else if (typing) empty = `No cards match “${query.trim()}”${scanning ? ' yet' : ''}.`;
+  // one letter isn't searched (card-search.cjs answers nothing under two), so it isn't "no match" either
+  else if (typing && query.replace(/\s+/g, '').length >= 2) empty = `No cards match “${query.trim()}”${scanning ? ' yet' : ''}.`;
 
   return (
     <div className="pk-back" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>

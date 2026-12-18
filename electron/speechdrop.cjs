@@ -295,13 +295,16 @@ async function createZipWriter(file) {
   };
 }
 
-/** A file or folder name that's safe on Mac and Windows: no path characters, no CON or NUL, at most 120 characters with its extension kept. */
-function safeName(s) {
+/** A file or folder name that's safe on Mac and Windows: no path characters, no CON or NUL, at most 120 characters with its extension kept.
+ *  `withExt` false: a name with no extension of its own (a room title, given .zip after), so "St. Mark's" keeps its dot.
+ *  Even with one, only a short run of letters and digits after the last dot is an extension: "Rd. 3 vs. Lakeside" has none. */
+function safeName(s, withExt = true) {
   let n = String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '');
-  const ext = path.extname(n).slice(0, 12);
-  let stem = n.slice(0, n.length - path.extname(n).length);
-  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem.trim())) stem = `_${stem}`;
-  stem = stem.slice(0, 120 - ext.length).trim();
+  const ext = withExt ? (/\.[a-z0-9]{1,10}$/i.exec(n)?.[0] ?? '') : '';
+  let stem = n.slice(0, n.length - ext.length);
+  // Windows reserves CON, NUL and the rest before any dot too: CON.tar.gz is as bad as CON
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem.split('.')[0].trim())) stem = `_${stem}`;
+  stem = stem.slice(0, 120 - ext.length).replace(/[.\s]+$/, ''); // Windows drops a trailing dot
   n = `${stem}${ext}`;
   return stem ? n : 'SpeechDrop';
 }

@@ -73,8 +73,10 @@ import { FORMAT_NAME, FORMAT_PREP, type RoundFormat } from './round-clock';
 export { TIMER_EVENT, type TimerRequest };
 const timer = (r: TimerRequest) => dispatchEvent(new CustomEvent(TIMER_EVENT, { detail: r }));
 
+// every Settings page, in its order there (Settings.tsx), so each setting's row sits under its page's name
 export const PAGES: Record<string, string> = {
-  general: 'General', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', templates: 'Templates', quickcards: 'Quick cards', keys: 'Keybindings', speech: 'Speech and timers',
+  general: 'General', ai: 'AI', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', keys: 'Keybindings', labs: 'Labs',
+  search: 'File search', templates: 'Templates', quickcards: 'Quick cards', sharing: 'Sharing', speech: 'Speech and timers',
 };
 
 // ---------- commands ----------
@@ -231,7 +233,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.qcSpace, 'Expand on space', 'quickcards', 'A whole shortcut then space drops its card in.'),
     { id: CARDS_KEY, label: 'Manage quick cards', page: 'quickcards', query: 'Manage quick cards', hint: 'Every quick card, in Settings.', link: true, get: () => String(loadCards().length), set: () => {} },
     { id: TEMPLATES_KEY, label: 'Templates', page: 'templates', query: 'Templates', hint: 'Set them in Settings.', link: true, get: () => String(loadTemplates().length), set: () => {} },
-    { id: P.relayUrl.key, label: 'Card sharing relay', page: 'general', query: 'Relay', hint: 'Type it in Settings.', link: true, get: () => pref(P.relayUrl) || 'None', set: () => {} },
+    { id: P.relayUrl.key, label: 'Card sharing relay', page: 'sharing', query: 'Relay', hint: 'Type it in Settings.', link: true, get: () => pref(P.relayUrl) || 'None', set: () => {} },
     { id: 'relayUsage', label: "Relay's allowance today", page: 'sharing', query: "Today's allowance", hint: "What's left of your relay's free day.", link: true, set: () => {},
       get: () => { const v = usageView(collabState()); return v.kind === 'left' ? `${v.left}% left` : v.kind === 'paused' ? 'Paused' : v.kind === 'old' ? 'Update the relay' : ''; } },
     { id: P.speechName.key, label: 'Speech doc name', page: 'general', query: 'Speech doc name filename', hint: 'Type it in Settings.', link: true, get: () => pref(P.speechName), set: () => {} },
@@ -329,7 +331,11 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
  * the next choice (Tab lists them all), and "<setting>: <choice>" rows show up once you type.
  */
 export function settingEntries(ctx: Ctx): Entry[] {
-  return settingDefs(ctx).flatMap((d): Entry[] => {
+  // grouped by page, in Settings' order: one heading per page, however the list above interleaves them
+  const order = Object.keys(PAGES);
+  const defs = settingDefs(ctx).map((d, i) => [d, i] as const)
+    .sort(([a, i], [b, j]) => order.indexOf(a.page) - order.indexOf(b.page) || i - j).map(([d]) => d);
+  return defs.flatMap((d): Entry[] => {
     const base = { source: 'set' as const, group: PAGES[d.page], hint: d.hint, settings: { page: d.page, query: d.query ?? d.label } };
     const open = () => { ctx.openSettings(d.page, d.query ?? d.label); return true; };
     if (d.link) return [{ ...base, key: `set:${d.id}`, label: d.label, badge: 'SET', run: open }];
@@ -421,7 +427,7 @@ export function templateEntries(ctx: Ctx): Entry[] {
   return loadTemplates().map((t): Entry => ({
     key: `tpl:${t.id}`, source: 'tpl', label: templateName(t), badge: 'TPL', group: 'Templates', hint: fileCount(t.paths.length),
     keywords: `template ${t.paths.map(pathName).join(' ')}`, settings: { page: 'templates', query: templateName(t) },
-    can: () => t.paths.length > 0, run: () => { if (!t.paths.length) return false; open(t); },
+    can: () => t.paths.length > 0 && !ctx.blocked('open'), run: () => { if (!t.paths.length) return false; open(t); },
   }));
 }
 
@@ -444,7 +450,7 @@ export function fileEntries(ctx: Ctx, hits: FileHit[]): Entry[] {
   return hits.map((h): Entry => ({
     key: `file:${h.path ?? h.key}`, source: 'file', label: h.name, badge: 'DOCX',
     group: h.kind === 'file' ? h.folder || 'Files' : KIND_NAME[h.kind], keywords: `${h.folder} docx file`,
-    hint: h.path, file: h, run: () => { ctx.openFile?.(h); },
+    hint: h.path, file: h, can: () => !ctx.blocked('open'), run: () => { ctx.openFile?.(h); }, // read mode keeps you on the file, as Mod-O does
   }));
 }
 

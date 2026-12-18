@@ -18,7 +18,7 @@
 .cc-list { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; }
 /* the one highlight glides between rows */
 .cc-act { position: absolute; left: 6px; right: 6px; top: 0; border-radius: 10px; pointer-events: none; opacity: 0;
-  background: var(--u-raised); box-shadow: var(--u-top), inset 2px 0 0 var(--ink, #00e5ff);
+  background: var(--u-raised); box-shadow: var(--u-top), inset 2px 0 0 var(--ink-ui, #00e5ff);
   transition: transform 150ms ease-out, height 150ms ease-out, opacity 150ms ease-out; }
 .reduce-motion .cc-act, .reduce-motion .cc-chip { transition: none; animation: none; }
 @media (prefers-reduced-motion: reduce) { .cc-act { transition: opacity 150ms ease-out; } .cc-chip { animation: none; } }
@@ -28,7 +28,7 @@
 .cc-row[data-on] { color: var(--u-tx); }
 .cc-row[data-dim] .cc-nm, .cc-row[data-dim] .cc-badge { opacity: .4; }
 .cc-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cc-nm b { color: var(--ink, #00e5ff); font-weight: inherit; }
+.cc-nm b { color: var(--ink-ui, #00e5ff); font-weight: inherit; }
 .cc-row[data-src="arg"] .cc-nm { color: var(--u-tx); font-weight: 550; }
 .cc-meta { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--u-mut); }
 .cc-aside { font-family: var(--mono); }

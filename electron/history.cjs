@@ -59,7 +59,11 @@ function createHistoryStore(rootDir) {
   const docsDir = path.join(rootDir, 'docs');
   const mediaDir = path.join(rootDir, 'media');
   const queues = new Map();
+  const pinnedMedia = new Map(); // media hash -> active snapshot count
+  let mediaEpoch = 0;
   let ensuredBase = null;
+  let clearing = Promise.resolve();
+  let clearCount = 0;
 
   function ensureBase() {
     ensuredBase ??= Promise.all([
@@ -72,7 +76,7 @@ function createHistoryStore(rootDir) {
     return ensuredBase;
   }
 
-  function enqueue(docKey, fn) {
+  function enqueueRaw(docKey, fn) {
     const prev = queues.get(docKey) ?? Promise.resolve();
     const next = prev.then(fn, fn);
     const settled = next.catch(() => {});
@@ -81,6 +85,26 @@ function createHistoryStore(rootDir) {
       if (queues.get(docKey) === settled) queues.delete(docKey);
     });
     return next;
+  }
+
+  function enqueue(docKey, fn) {
+    if (clearCount === 0) return enqueueRaw(docKey, fn);
+    return clearing.then(() => enqueue(docKey, fn));
+  }
+
+  function pinMedia(hashes) {
+    for (const h of hashes) {
+      pinnedMedia.set(h, (pinnedMedia.get(h) || 0) + 1);
+    }
+    if (hashes.size) mediaEpoch++;
+  }
+
+  function unpinMedia(hashes) {
+    for (const h of hashes) {
+      const next = (pinnedMedia.get(h) || 1) - 1;
+      if (next <= 0) pinnedMedia.delete(h);
+      else pinnedMedia.set(h, next);
+    }
   }
 
   const docPath = (docKey) => path.join(docsDir, docKey);
@@ -201,6 +225,54 @@ function createHistoryStore(rootDir) {
     return { kept, removed };
   }
 
+  async function gcMedia() {
+    let mFiles;
+    try {
+      mFiles = await fs.readdir(mediaDir);
+    } catch {
+      return;
+    }
+    const binFiles = mFiles.filter((f) => f.endsWith('.bin'));
+    if (!binFiles.length) return;
+
+    const epoch = mediaEpoch;
+    const used = new Set(pinnedMedia.keys());
+    let dirs;
+    try {
+      dirs = await fs.readdir(docsDir);
+    } catch {
+      dirs = [];
+    }
+    for (const d of dirs) {
+      if (!validDocKey(d)) continue;
+      const meta = await readMeta(d);
+      const seen = new Set();
+      for (const v of meta.versions) {
+        if (!validHash(v.hash) || seen.has(v.hash)) continue;
+        seen.add(v.hash);
+        try {
+          const gz = await fs.readFile(blobFile(d, v.hash));
+          const parsed = JSON.parse((await gunzip(gz)).toString('utf8'));
+          if (Array.isArray(parsed.mediaRefs)) {
+            for (const h of parsed.mediaRefs) if (validHash(h)) used.add(h);
+          }
+        } catch (err) {
+          // If a live blob can't be read/parsed (other than missing), bail out rather than deleting referenced media
+          if (err && err.code !== 'ENOENT') return;
+        }
+      }
+    }
+    if (mediaEpoch !== epoch) return;
+    await Promise.all(
+      binFiles.map(async (f) => {
+        const h = f.slice(0, -'.bin'.length);
+        if (!used.has(h) && !pinnedMedia.has(h)) {
+          await fs.rm(path.join(mediaDir, f), { force: true }).catch(() => {});
+        }
+      })
+    );
+  }
+
   async function gcBlobs(docKey, versions) {
     const used = new Set(versions.map((v) => v.hash));
     try {
@@ -213,6 +285,7 @@ function createHistoryStore(rootDir) {
         })
       );
     } catch { /* no blobs dir */ }
+    await gcMedia();
   }
 
   /**
@@ -255,13 +328,20 @@ function createHistoryStore(rootDir) {
     }
     const { docKey } = req;
     return enqueue(docKey, async () => {
+      const refs = Array.isArray(req.mediaRefs) ? req.mediaRefs.filter(validHash) : [];
+      const toPin = new Set(refs);
+      if (req.media && typeof req.media === 'object') {
+        for (const h of Object.keys(req.media)) if (validHash(h)) toPin.add(h);
+      }
+      pinMedia(toPin);
+      try {
       await ensureBase();
       await fs.mkdir(blobsPath(docKey), { recursive: true });
       if (req.media) await storeMediaMap(req.media);
 
       const payloadObj = {
         doc: req.doc,
-        mediaRefs: Array.isArray(req.mediaRefs) ? req.mediaRefs.filter(validHash) : [],
+        mediaRefs: refs,
       };
       const rawJson = JSON.stringify(payloadObj);
       const hash = sha256(rawJson);
@@ -277,7 +357,7 @@ function createHistoryStore(rootDir) {
       // Content deduplication: if identical to latest snapshot
       if (latest && latest.hash === hash) {
         // Clear stale journal since current doc matches latest snapshot
-        if (meta.journal) {
+        if (req.clearJournal !== false) {
           meta.journal = null;
           await fs.rm(journalPath(docKey), { force: true }).catch(() => {});
         }
@@ -346,6 +426,9 @@ function createHistoryStore(rootDir) {
       }
 
       return { version, skipped: false };
+      } finally {
+        unpinMedia(toPin);
+      }
     });
   }
 
@@ -391,16 +474,17 @@ function createHistoryStore(rootDir) {
   function loadJournal(docKey) {
     if (!validDocKey(docKey)) return Promise.resolve(null);
     return enqueue(docKey, async () => {
-      const meta = await readMeta(docKey);
-      if (!meta.journal || !meta.journal.steps) return null;
+      // Read journal.ndjson directly even if meta.journal wasn't flushed before a crash between appendFile and writeMeta
       let raw = '';
       try {
         raw = await fs.readFile(journalPath(docKey), 'utf8');
       } catch {
         return null;
       }
+      const meta = await readMeta(docKey);
       const batches = [];
-      let baseId = meta.journal.baseId;
+      let baseId = meta.journal?.baseId ?? null;
+      let lastTs = meta.journal?.updatedAt || 0;
       for (const line of raw.split('\n')) {
         if (!line.trim()) continue;
         try {
@@ -410,6 +494,7 @@ function createHistoryStore(rootDir) {
             // steps only replay onto the doc they were made on
             if (item.baseId && item.baseId !== baseId) continue;
             batches.push({ ts: item.ts || 0, steps: item.steps });
+            if (item.ts && item.ts > lastTs) lastTs = item.ts;
           }
         } catch { /* skip partial tail line from hard crash */ }
       }
@@ -433,8 +518,8 @@ function createHistoryStore(rootDir) {
         baseMedia: base.media,
         baseVersion: base.version,
         batches,
-        updatedAt: meta.journal.updatedAt,
-        dirty: meta.journal.dirty === true,
+        updatedAt: lastTs,
+        dirty: meta.journal ? meta.journal.dirty === true : true,
       };
     });
   }
@@ -496,6 +581,7 @@ function createHistoryStore(rootDir) {
     if (!validDocKey(docKey)) return Promise.resolve({ ok: false });
     return enqueue(docKey, async () => {
       await fs.rm(docPath(docKey), { recursive: true, force: true });
+      await gcMedia();
       return { ok: true };
     });
   }
@@ -508,7 +594,7 @@ function createHistoryStore(rootDir) {
     if (!validDocKey(fromKey) || !validDocKey(toKey) || fromKey === toKey) {
       return Promise.resolve({ ok: false });
     }
-    return enqueue(fromKey, () => enqueue(toKey, async () => {
+    return enqueue(fromKey, () => enqueueRaw(toKey, async () => {
       await ensureBase();
       const fromMeta = await readMeta(fromKey);
       if (!fromMeta.versions.length && !fromMeta.journal) return { ok: true, merged: 0 };
@@ -576,11 +662,48 @@ function createHistoryStore(rootDir) {
     return { docCount, versionCount, totalBytes };
   }
 
-  async function clearAll() {
-    await Promise.all([...queues.values()]);
-    await fs.rm(rootDir, { recursive: true, force: true });
-    ensuredBase = null;
-    return { ok: true };
+  function clearAll() {
+    clearCount++;
+    const run = async () => {
+      try {
+        while (queues.size > 0) {
+          await Promise.all([...queues.values()]);
+        }
+        ensuredBase = null;
+        await fs.rm(rootDir, { recursive: true, force: true });
+        ensuredBase = null;
+        return { ok: true };
+      } finally {
+        clearCount--;
+      }
+    };
+    const next = clearing.then(run, run);
+    clearing = next.catch(() => {});
+    return next;
+  }
+
+  function hasPending() {
+    return clearCount > 0 || queues.size > 0;
+  }
+
+  async function drain(timeoutMs = 3000) {
+    const work = (async () => {
+      while (clearCount > 0 || queues.size > 0) {
+        await clearing;
+        if (queues.size > 0) await Promise.all([...queues.values()]);
+        await Promise.resolve();
+      }
+    })();
+    if (!timeoutMs || timeoutMs <= 0) return work;
+    let timer;
+    try {
+      await Promise.race([
+        work,
+        new Promise((r) => { timer = setTimeout(r, timeoutMs); timer.unref?.(); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
@@ -596,6 +719,8 @@ function createHistoryStore(rootDir) {
     rekey,
     stats,
     clearAll,
+    hasPending,
+    drain,
     // exposed for tests
     _pruneVersionList: pruneVersionList,
   };

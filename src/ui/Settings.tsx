@@ -188,10 +188,11 @@ export function Settings(props: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   // closing plays Settings out before it goes (none with reduced motion). wasOpen is still true on the render that closes it
   const [leaving, setLeaving] = useState(false), wasOpen = useRef(props.open);
+  const reducedMotion = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
   useLayoutEffect(() => {
     const was = wasOpen.current; wasOpen.current = props.open;
     if (props.open || !was) { setLeaving(false); return; }
-    if (document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches) { setLeaving(false); return; }
+    if (reducedMotion()) { setLeaving(false); return; }
     setLeaving(true);
     const t = setTimeout(() => setLeaving(false), 200);
     return () => clearTimeout(t);
@@ -199,13 +200,26 @@ export function Settings(props: Props) {
   useLayoutEffect(() => { if (props.open) { setQuery(props.startQuery ?? ''); if (props.startPage) setPageId(props.startPage); ref.current?.focus({ preventScroll: true }); } }, [props.open, props.startPage, props.startQuery]);
   // File search folders live in the desktop app's main process, not in prefs
   const [folders, setFolders] = useState<IndexFolder[] | null>(null);
+  const indexing = !!folders?.some((x) => x.count === null);
   useEffect(() => {
     if (!props.open || !bridge.indexFolders) return;
     let live = true;
-    const load = () => bridge.indexFolders!().then((f) => { if (!live) return; setFolders(f); if (f.some((x) => x.count === null)) setTimeout(load, 500); }, () => {});
-    void load();
+    void bridge.indexFolders().then((f) => { if (live) setFolders(f); }, () => {});
     return () => { live = false; };
   }, [props.open]);
+  useEffect(() => {
+    if (!props.open || !bridge.indexFolders || !indexing) return;
+    let live = true, t = 0;
+    const poll = () => {
+      t = window.setTimeout(() => void bridge.indexFolders!().then((f) => {
+        if (!live) return;
+        setFolders(f);
+        if (f.some((x) => x.count === null)) poll();
+      }, () => {}), 500);
+    };
+    poll();
+    return () => { live = false; clearTimeout(t); };
+  }, [props.open, indexing]);
   // the spelling dictionary lives in the desktop app's session too
   const [words, setWords] = useState<string[]>([]);
   useEffect(() => { if (props.open && bridge.dictionaryWords) bridge.dictionaryWords().then(setWords, () => {}); }, [props.open]);
@@ -246,12 +260,24 @@ export function Settings(props: Props) {
     void bridge.indexedFiles?.().then((f) => live && setFiles(f), () => {});
     return () => { live = false; };
   }, [props.open]);
+  // a folder added, removed, imported or done indexing: fetch the files again
+  const folderSig = folders?.map((f) => `${f.path}\0${f.count}\0${f.missing}`).join('\n');
+  const seenSig = useRef(folderSig);
+  useEffect(() => {
+    if (seenSig.current === folderSig) return;
+    seenSig.current = folderSig;
+    if (!props.open || folderSig === undefined) return;
+    let live = true;
+    void bridge.indexedFiles?.().then((f) => live && setFiles(f), () => {});
+    return () => { live = false; };
+  }, [props.open, folderSig]);
   // every file, copies included, to find one to mark; and the marked ones, with the copies each hides
   const plainHits = useMemo(() => collectHits([], [], files), [files]);
   const markedHits = useMemo(() => collectHits([], [], files, starred, pinned).filter((h) => h.starred || h.pinned), [files, starred, pinned]);
   const markedPaths = useMemo(() => [...new Set([...pinned, ...starred])], [pinned, starred]);
   const isHidden = useMemo(() => hiddenTest(hidden), [hidden]);
-  if (!props.open && !leaving && !wasOpen.current) return null;
+  // with reduced motion there's no play-out (and nothing re-renders after it), so the closing render draws nothing
+  if (!props.open && !leaving && (!wasOpen.current || reducedMotion())) return null;
 
   const zoomTo = (z: number) => props.onZoom(Math.max(0.5, Math.min(3, +z.toFixed(2))));
   const toggle = (label: string, on: boolean, set: (v: boolean) => void) => (

@@ -47,7 +47,8 @@ export function readDoc(doc: PMNode): PMNode | null {
       gap = false;
     });
     // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
-    if (flow && prev?.flow) { for (const r of runs) glue(prev.content, r); return; }
+    // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
+    if (flow && prev?.flow) { glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
     flush();
     // flowing text starts flush left on screen, indent or not
     prev = { attrs: flow ? { ...para.attrs, indent: 0 } : para.attrs, content: runs, flow };

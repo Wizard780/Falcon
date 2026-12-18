@@ -31,13 +31,15 @@ export function parseCite(text: string): { name: string; year: string } | null {
 const keyOf = (name: string, year: string) => `${name.toLowerCase().replace(/[’]/g, "'")} ${year}`;
 
 const cite = schema.marks.cite;
-/** The first run of cite-marked text in a paragraph. */
+/** The cite-marked text of a paragraph, every run of it: a co-author left bold between the lead author and the year, or an
+ *  author and year cited separately, still give the whole "Smith 24" (as Create Reference reads it). */
 function citeRun(n: PMNode): string {
-  let s = '', open = true;
+  let s = '', gap = false;
   n.forEach((t) => {
-    if (!open) return;
-    if (t.isText && cite.isInSet(t.marks)) s += t.text;
-    else if (s) open = false;
+    if (!t.isText) return;
+    if (!cite.isInSet(t.marks)) { gap = !!s; return; }
+    s += (gap ? ' ' : '') + t.text;
+    gap = false;
   });
   return s;
 }

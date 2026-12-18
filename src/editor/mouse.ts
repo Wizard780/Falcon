@@ -127,14 +127,19 @@ function wordUnit(view: EditorView, pos: number): Span | null {
   return { from: w.from, to: w.to + spaces };
 }
 
-function paraUnit(view: EditorView, pos: number): Span {
+function paraUnit(view: EditorView, pos: number, bias: -1 | 1 = -1): Span {
   const $p = view.state.doc.resolve(pos);
-  return { from: $p.start(), to: $p.end() };
+  if ($p.parent.isTextblock) return { from: $p.start(), to: $p.end() };
+  // below the last line or beside a table, outside every paragraph: start() and end() would be the whole doc (or table),
+  // so take the nearest paragraph instead
+  const near = TextSelection.findFrom($p, bias, true) ?? TextSelection.findFrom($p, -bias, true);
+  if (!near) return { from: pos, to: pos };
+  return { from: near.$from.start(), to: near.$from.end() };
 }
 
 /** Where the moving end of a word/paragraph selection lands. */
 function edge(view: EditorView, pos: number, unit: Unit, forward: boolean): number {
-  if (unit === 'para') { const p = paraUnit(view, pos); return forward ? p.to : p.from; }
+  if (unit === 'para') { const p = paraUnit(view, pos, forward ? -1 : 1); return forward ? p.to : p.from; }
   const w = wordAt(view.state, pos);
   return w ? (forward ? w.to : w.from) : pos;
 }

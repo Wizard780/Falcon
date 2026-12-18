@@ -9,6 +9,7 @@ import { clearNavScope, getNavScope, numberMarks, setNavScope, toggleRestart, to
 import { copyModifier } from '../editor/nav/page-drag';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { onPrefs } from '../editor/prefs';
+import { isReading } from '../editor/read';
 
 import { outlineContentSetting, outlineHideSetting, outlineLevelSetting } from '../editor/nav-keys';
 import { SvgIcon } from './icons';
@@ -27,6 +28,9 @@ const focusOnMount = (el: HTMLInputElement | null) => el?.focus();
 
 const modKey = (e: { metaKey: boolean; ctrlKey: boolean }) => (IS_MAC ? e.metaKey : e.ctrlKey);
 const save = (spec: SettingSpec, v: string | boolean) => safeSet(spec.key, typeof v === 'boolean' ? (v ? 'on' : 'off') : v);
+/** No headings folded or opened by hand (shared, never changed). */
+const NONE: ReadonlySet<string> = new Set();
+type Folds = { key: string; folded: ReadonlySet<string>; opened: ReadonlySet<string> };
 
 type Props = {
   active: number; shown: boolean; items: OutlineItem[]; depth: number; cur: number;
@@ -237,7 +241,7 @@ type Drag = { heads: number[]; x: number; y: number; on: boolean; gap: number | 
  * under it, whatever that is, so a pocket of tags (an O/V) shows its tags, and a file without hats shows its blocks at
  * "down to hats". Headings past the depth show under one opened by hand, and search matches always show.
  */
-export function outlineRows(items: OutlineItem[], depth: number, folded: Set<string>, opened: Set<string>, keep: boolean[] | null, hide: boolean) {
+export function outlineRows(items: OutlineItem[], depth: number, folded: ReadonlySet<string>, opened: ReadonlySet<string>, keep: boolean[] | null, hide: boolean) {
   const rows: { item: OutlineItem; i: number; open: boolean }[] = [];
   // each heading's step of nesting: 1 for a top heading, one more than the heading it sits under
   const nest: number[] = [];
@@ -267,8 +271,12 @@ export function outlineRows(items: OutlineItem[], depth: number, folded: Set<str
 }
 
 const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits, hide, step, numbers, getView, onJump, flash, visible, follow }: RowsProps) {
-  const [folded, setFolded] = useState<Set<string>>(new Set());
-  const [opened, setOpened] = useState<Set<string>>(new Set());
+  // folds and opens by hand last until the depth changes or a 1-4 button is pressed. They belong to that depth and press,
+  // so the render that brings the heading you're in to the top already has them cleared (an effect would clear them a
+  // render late, after the scroll below measured rows that were about to move)
+  const foldKey = `${depth}:${relevel}`;
+  const [folds, setFolds] = useState<Folds>({ key: foldKey, folded: NONE, opened: NONE });
+  const { folded, opened } = folds.key === foldKey ? folds : { folded: NONE, opened: NONE };
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [drop, setDrop] = useState<{ top: number } | null>(null);
@@ -291,7 +299,6 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   const [ready, setReady] = useState(false);
   // folds follow the heading's key (its text under its parents), so typing above it doesn't move them
   const keyOf = (item: OutlineItem) => item.key;
-  useEffect(() => { setFolded(new Set()); setOpened(new Set()); }, [depth, relevel]);
   const seenRelevel = useRef(relevel); // a new 1-4 click brings the heading you're in to the top of the list, like CardMirror
   // the doc changed: row numbers point elsewhere now
   useEffect(() => { setSel((s) => (s.size ? new Set() : s)); setMenu((m) => (m ? null : m)); }, [items]);
@@ -328,8 +335,12 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   const rows = useMemo(() => outlineRows(items, depth, folded, opened, keep, hide), [items, depth, folded, opened, keep, hide]);
   const toggle = (item: OutlineItem, open: boolean) => {
     const k = keyOf(item);
-    if (open) { setFolded((s) => new Set(s).add(k)); setOpened((s) => { const n = new Set(s); n.delete(k); return n; }); }
-    else { setOpened((s) => new Set(s).add(k)); setFolded((s) => { const n = new Set(s); n.delete(k); return n; }); }
+    setFolds((f) => {
+      const was = f.key === foldKey ? f : { folded: NONE, opened: NONE };
+      const fo = new Set(was.folded), op = new Set(was.opened);
+      if (open) { fo.add(k); op.delete(k); } else { op.add(k); fo.delete(k); }
+      return { key: foldKey, folded: fo, opened: op };
+    });
   };
 
   // the row to light: the match Up/Down is on, else the current heading (or the nearest shown one above it)
@@ -459,9 +470,15 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     const h = headsOf(rowsIdx);
     if (!h) return;
     const { v, heads } = h;
+    // Read mode is read-only: Select and Copy still work
+    if ((what === 'delete' || what === 'alpha' || what === 'cut') && isReading(v.state)) { flash(`Leave read mode to ${what === 'alpha' ? 'alphabetize' : what}.`); return; }
     if (what === 'select') apply(v, selectSections(v.state, heads));
     else if (what === 'delete') apply(v, deleteSections(v.state, heads));
-    else if (what === 'alpha') apply(v, alphabetize(v.state, heads));
+    else if (what === 'alpha') {
+      const tr = alphabetize(v.state, heads);
+      if (!tr && new Set(topSections(v.state.doc, heads).map((s) => s.level)).size > 1) flash('Alphabetize sorts headings of one level. Select only pockets, hats, blocks or tags.');
+      apply(v, tr);
+    }
     else if (what === 'copy' || what === 'cut') {
       const doc = v.state.doc;
       const ok = await copySlice(sectionsSlice(doc, heads));
@@ -502,7 +519,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
   const startDrag = (e: React.MouseEvent, rowsIdx: number[]) => {
     if (hits) return; // results are for finding; clear the search to rearrange
     const h = headsOf(rowsIdx);
-    if (!h) return;
+    if (!h || isReading(h.v.state)) return; // Read mode: a click still jumps, but nothing moves
     const d: Drag = { heads: h.heads, x: e.clientX, y: e.clientY, on: false, gap: null, raf: 0 };
     dragRef.current = d;
     const list = listRef.current!;
@@ -557,7 +574,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       dragRef.current = null;
       const v = getView();
       if (!d.on && rowsIdx.length > 1) setSel(new Set()); // a plain click on a selected row selects just it
-      if (!ok || !d.on || d.gap === null || !v) return;
+      if (!ok || !d.on || d.gap === null || !v || isReading(v.state)) return;
       const tr = moveSections(v.state, d.heads, d.gap, !!ev && copyModifier(ev));
       if (tr) { v.dispatch(tr); setSel(new Set()); }
       v.focus();
@@ -604,6 +621,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
     const what = n > 1 ? `${n} headings` : 'heading';
     const searching = !!hits;
     const v = getView();
+    const reading = !!v && isReading(v.state);
     const marks = v ? numberMarks(v.state) : new Map();
     const its = menuRows.map((i) => items[i]).filter(Boolean);
     const cards = its.filter((it) => it.level === 4), blocks = its.filter((it) => it.level === 3);
@@ -621,10 +639,10 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
         <div className="mn-sec" role="group" aria-label={n > 1 ? `${n} headings` : 'Heading'}>
           <div className="mn-h">{n > 1 ? `${n} headings, with everything under them` : 'Heading, with everything under it'}</div>
           {item('Select', () => void act('select', menuRows), `Select the ${what} and everything under ${n > 1 ? 'them' : 'it'}`)}
-          {!searching && item('Cut', () => void act('cut', menuRows))}
+          {!searching && !reading && item('Cut', () => void act('cut', menuRows))}
           {item('Copy', () => void act('copy', menuRows))}
-          {!searching && item('Delete', () => void act('delete', menuRows))}
-          {!searching && n > 1 && item(`Alphabetize ${n} headings`, () => void act('alpha', menuRows), 'Sort by heading text; each lands in one of the places the selection held')}
+          {!searching && !reading && item('Delete', () => void act('delete', menuRows))}
+          {!searching && !reading && n > 1 && item(`Alphabetize ${n} headings`, () => void act('alpha', menuRows), 'Sort by heading text; each lands in one of the places the selection held')}
         </div>
         {!searching && numberItems.length > 0 && <div className="mn-sec" role="group" aria-label="Numbering"><div className="mn-h">Numbering</div>{numberItems}</div>}
       </div>, document.body);

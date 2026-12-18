@@ -409,6 +409,9 @@ export function WhoHere({ docId }: { docId: number }) {
   const i = live?.docId === docId ? live : over?.docId === docId ? over : null;
   shown.current = open;
   const close = useCallback(() => { setOpen(false); setAsking(false); setOver(null); setFolding(new Set()); setLit(null); }, []);
+  // nothing to show (another tab, or the session ended): it closes, so its clock and Esc catcher don't run on unseen
+  const gone = !i;
+  useEffect(() => { if (gone && open) close(); }, [gone, open, close]);
   useEffect(() => { if (!open) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [open]);
   useEffect(() => {
     if (!open) return;
