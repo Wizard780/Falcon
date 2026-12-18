@@ -67,6 +67,138 @@ export function sanitizeFilename(name: string): string {
   return out;
 }
 
+const CASELIST_ALLOWED_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.rtf', '.txt']);
+
+/** Whether a caselist slug or event string represents Public Forum (`Pro`/`Con` sides on openCaselist). */
+export function isPfCaselist(caselist?: string, event?: string): boolean {
+  const ev = (event ?? '').trim().toLowerCase();
+  if (ev) {
+    return ev === 'pf' || ev === 'public forum' || ev.includes('public forum');
+  }
+  const cl = (caselist ?? '').trim().toLowerCase();
+  return /^(?:hs|ms|college|open)?pf\d*$/.test(cl) || cl.includes('hspf');
+}
+
+/**
+ * Format a side string to match `@speechanddebate/nsda-js-utils` `displaySide(side, event)`:
+ * `Pro`/`Con` for Public Forum caselists, `Aff`/`Neg` otherwise.
+ */
+export function displayCaselistSide(
+  side: string,
+  opts?: { caselist?: string; event?: string },
+): 'Aff' | 'Neg' | 'Pro' | 'Con' | '' {
+  const code = normalizeSideCode(side);
+  const pf = isPfCaselist(opts?.caselist, opts?.event);
+  if (code === 'A') return pf ? 'Pro' : 'Aff';
+  if (code === 'N') return pf ? 'Con' : 'Neg';
+  return '';
+}
+
+/** Format a tournament name using openCaselist's exact `postRound` / `AddRound` transform. */
+export function formatCaselistTournament(tournament: string): string {
+  return (tournament ?? '')
+    .trim()
+    .replaceAll('/', '')
+    .replaceAll('\\', '')
+    .replaceAll('  ', ' ')
+    .replaceAll(' ', '-');
+}
+
+/** Format a round identifier using openCaselist's exact `postRound` + `nsda-js-utils` `roundName` transform. */
+export function formatCaselistRound(round: string): string {
+  const trimmed = (round ?? '').trim().replace(/[/\\]+/g, '');
+  if (!trimmed) return '';
+  if (trimmed === 'All') return 'All-Rounds';
+  const named = Number.parseInt(trimmed, 10) ? `Round ${trimmed}` : trimmed;
+  return named.replaceAll(' ', '-');
+}
+
+function normalizeCaselistExtension(extension?: string): string {
+  const raw = (extension ?? '').trim().toLowerCase();
+  if (!raw) return '.docx';
+  const withDot = raw.startsWith('.') ? raw : `.${raw}`;
+  return CASELIST_ALLOWED_EXTENSIONS.has(withDot) ? withDot : '.docx';
+}
+
+export type CaselistFilenameMissingField = 'school' | 'team' | 'side' | 'tournament' | 'round';
+
+export interface CaselistFilenameParams {
+  caselist?: string;
+  event?: string;
+  school?: string;
+  team?: string;
+  side?: string;
+  tournament?: string;
+  round?: string;
+  extension?: string;
+  fallback?: string;
+}
+
+export interface CaselistFilenameResult {
+  /** Filename matching openCaselist's `{School}-{Team}-{Side}-{Tournament}-{Round}.docx` convention (or partial/fallback when incomplete). */
+  filename: string;
+  /** True when school, team, side, tournament, and round are all populated. */
+  complete: boolean;
+  /** Required openCaselist naming fields that are currently empty. */
+  missing: CaselistFilenameMissingField[];
+}
+
+/**
+ * Compute openCaselist's exact open-source upload filename and completeness metadata.
+ * Mirrors `ashtarcommunications/caselist` (`server/v1/controllers/rounds/postRound.js` and `client/src/team/AddRound.jsx`):
+ * `${school}-${team}-${displaySide(side, event)}-${tourn}-${round === 'All' ? 'All-Rounds' : roundName(round).replaceAll(' ', '-')}.docx`.
+ */
+export function resolveCaselistFilename(params: CaselistFilenameParams): CaselistFilenameResult {
+  const schoolPart = (params.school ?? '').trim().replace(/[/\\]+/g, '');
+  const teamPart = (params.team ?? '').trim().replace(/[/\\]+/g, '');
+  const sidePart = displayCaselistSide(params.side ?? '', {
+    caselist: params.caselist,
+    event: params.event,
+  });
+  const tournPart = formatCaselistTournament(params.tournament ?? '');
+  const roundPart = formatCaselistRound(params.round ?? '');
+  const ext = normalizeCaselistExtension(params.extension);
+
+  const missing: CaselistFilenameMissingField[] = [];
+  if (!schoolPart) missing.push('school');
+  if (!teamPart) missing.push('team');
+  if (!sidePart) missing.push('side');
+  if (!tournPart) missing.push('tournament');
+  if (!roundPart) missing.push('round');
+
+  const complete = missing.length === 0;
+  if (complete) {
+    return {
+      filename: `${schoolPart}-${teamPart}-${sidePart}-${tournPart}-${roundPart}${ext}`,
+      complete: true,
+      missing,
+    };
+  }
+
+  // If at least one identifying field beyond the default side is present, build the partial Caselist name.
+  if (schoolPart || teamPart || tournPart || roundPart) {
+    const parts = [schoolPart, teamPart, sidePart, tournPart, roundPart].filter(Boolean);
+    return {
+      filename: `${parts.join('-')}${ext}`,
+      complete: false,
+      missing,
+    };
+  }
+
+  const fallbackBase =
+    sanitizeFilename((params.fallback ?? '').replace(/\.(docx|doc|pdf|rtf|txt)$/i, '')) || 'Speech';
+  return {
+    filename: `${fallbackBase}${ext}`,
+    complete: false,
+    missing,
+  };
+}
+
+/** Convenience wrapper returning only the computed openCaselist upload filename. */
+export function formatCaselistFilename(params: CaselistFilenameParams): string {
+  return resolveCaselistFilename(params).filename;
+}
+
 function formatRoundNumber(raw?: string): string {
   const r = (raw ?? '').trim();
   if (!r) return '';

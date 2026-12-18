@@ -17,8 +17,10 @@ describe('Debate drawer Upload to Caselist button & flex sizing', () => {
     expect(css).toMatch(/\.db-btn\.full:not\(\.sm\):not\(\.xs\)\s*\{[^}]*padding:\s*0\s+16px/);
   });
 
-  it('uses the configured UI font in DebateDrawer cite text instead of raw browser monospace', () => {
-    expect(css).toMatch(/\.db-cite-text\s*\{[^}]*font-family:\s*var\(--ui-font\)/);
+  it('keeps DebateDrawer prose and cite text on the configured UI font with no unstyled <pre> blocks', () => {
+    const drawerTsx = read('src/ui/DebateDrawer.tsx');
+    expect(css).toMatch(/\.db-drawer\s*\{[^}]*var\(--ui-font\)/);
+    expect(drawerTsx).not.toMatch(/<pre[\s>]/);
   });
 });
 

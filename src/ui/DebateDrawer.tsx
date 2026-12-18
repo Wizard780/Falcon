@@ -10,6 +10,7 @@ import type {
   CaselistSchool,
   CaselistTarget,
   CaselistTeam,
+  CaselistTeamData,
   DebateAuthStatus,
   JudgeCandidate,
   JudgeParadigm,
@@ -21,14 +22,27 @@ import type {
 } from '../debate/types';
 import {
   defaultSpeechForSide,
+  displayCaselistSide,
   draftRoundReportFromDoc,
   exportDocForCaselist,
   formatSpeechDocName,
+  isPfCaselist,
   normalizeSideCode,
   normalizeSideLabel,
-  sanitizeFilename,
+  resolveCaselistFilename,
   speechPresetsForSide,
+  type CaselistFilenameMissingField,
 } from '../debate/naming';
+import {
+  citePreviewText,
+  filterCites,
+  formatCiteForClipboard,
+  formatCiteRoundMeta,
+  groupCitesByRound,
+  isLongTeamNote,
+  parseCiteBlocks,
+  tokenizeInlineText,
+} from '../debate/scout-format';
 import {
   friendlyDebateError,
   getCaselistTarget,
@@ -78,11 +92,11 @@ export interface DebateDrawerProps {
 }
 
 const FALLBACK_CASELISTS: CaselistItem[] = [
-  { name: 'hspf26', label: 'HS Public Forum 25–26' },
-  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26' },
-  { name: 'hspolicy26', label: 'HS Policy 25–26' },
-  { name: 'ndtceda26', label: 'NDT/CEDA 25–26' },
-  { name: 'nfald26', label: 'NFA LD 25–26' },
+  { name: 'hspf26', label: 'HS Public Forum 25–26', event: 'pf' },
+  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26', event: 'ld' },
+  { name: 'hspolicy26', label: 'HS Policy 25–26', event: 'cx' },
+  { name: 'ndtceda26', label: 'NDT/CEDA 25–26', event: 'cx' },
+  { name: 'nfald26', label: 'NFA LD 25–26', event: 'ld' },
 ];
 
 const DEFAULT_RATE_LIMIT: RateLimitStatus = {
@@ -104,16 +118,105 @@ function isMultiple(p: ParadigmLookupResult | null): p is { multiple: true; cand
   return !!p && 'multiple' in p && p.multiple === true;
 }
 
-function ensureDocx(name: string): string {
-  const clean = sanitizeFilename(name.replace(/\.docx$/i, '')) || 'Speech';
-  return `${clean}.docx`;
+function formatMissingFields(fields: CaselistFilenameMissingField[]): string {
+  if (fields.length === 0) return '';
+  if (fields.length === 1) return fields[0];
+  if (fields.length === 2) return `${fields[0]} and ${fields[1]}`;
+  return `${fields.slice(0, -1).join(', ')}, and ${fields[fields.length - 1]}`;
 }
+
+const CITES_PAGE_SIZE = 30;
 
 function sideLabelsForReport(side: string): [string, string] {
   const code = normalizeSideCode(side);
   if (code === 'A') return ['1AC', '2AR'];
   if (code === 'N') return ['1NC', '2NR'];
   return ['Args', 'Final'];
+}
+
+function RichText({
+  text,
+  markdown = false,
+  onCopyEmail,
+}: {
+  text: string;
+  markdown?: boolean;
+  onCopyEmail: (email: string) => void;
+}) {
+  const tokens = useMemo(() => tokenizeInlineText(text, { markdown }), [text, markdown]);
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        if (tok.type === 'link') {
+          return (
+            <a
+              key={idx}
+              className="db-inline-link"
+              href={tok.href}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {tok.label}
+            </a>
+          );
+        }
+        if (tok.type === 'email') {
+          return (
+            <button
+              key={idx}
+              type="button"
+              className="db-inline-email"
+              title={`Copy ${tok.value}`}
+              onClick={() => onCopyEmail(tok.value)}
+            >
+              {tok.value}
+            </button>
+          );
+        }
+        if (tok.type === 'strong') return <strong key={idx}>{tok.value}</strong>;
+        if (tok.type === 'em') return <em key={idx}>{tok.value}</em>;
+        return <span key={idx}>{tok.value}</span>;
+      })}
+    </>
+  );
+}
+
+function CiteContent({
+  text,
+  onCopyEmail,
+}: {
+  text: string;
+  onCopyEmail: (email: string) => void;
+}) {
+  const blocks = useMemo(() => parseCiteBlocks(text), [text]);
+  if (!blocks.length) return null;
+  return (
+    <div className="db-cite-body">
+      {blocks.map((b, idx) => {
+        if (b.kind === 'heading') {
+          return (
+            <div key={idx} className={`db-cite-h db-cite-h${b.level}`}>
+              <RichText text={b.text} markdown onCopyEmail={onCopyEmail} />
+            </div>
+          );
+        }
+        if (b.kind === 'bullet') {
+          return (
+            <div key={idx} className="db-cite-bullet">
+              <span className="db-cite-dot" aria-hidden="true">•</span>
+              <span><RichText text={b.text} markdown onCopyEmail={onCopyEmail} /></span>
+            </div>
+          );
+        }
+        if (b.kind === 'rule') return <hr key={idx} className="db-cite-rule" />;
+        return (
+          <p key={idx} className="db-cite-p">
+            <RichText text={b.text} markdown onCopyEmail={onCopyEmail} />
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps) {
@@ -183,6 +286,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   // ---------- Tab 2: Scout ----------
   const [scoutCaselist, setScoutCaselistState] = useState<string>(getScoutCaselist);
+  const [scoutLoadedCaselist, setScoutLoadedCaselist] = useState<string>(getScoutCaselist);
   const [scoutInput, setScoutInput] = useState('');
   const [teamSuggestions, setTeamSuggestions] = useState<CaselistTeam[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
@@ -192,7 +296,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [scoutCandidates, setScoutCandidates] = useState<CaselistTeam[]>([]);
   const [scoutRounds, setScoutRounds] = useState<CaselistRound[]>([]);
   const [scoutCites, setScoutCites] = useState<CaselistCite[]>([]);
-  const [citesExpanded, setCitesExpanded] = useState(false);
+  const [scoutTeamNotes, setScoutTeamNotes] = useState('');
+  const [scoutNotesMeta, setScoutNotesMeta] = useState<{ updatedBy?: string | null; updatedAt?: string | null } | null>(null);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [scoutSubtab, setScoutSubtab] = useState<'rounds' | 'cites'>('rounds');
+  const [citeSideFilter, setCiteSideFilter] = useState<'all' | 'A' | 'N'>('all');
+  const [citeQuery, setCiteQuery] = useState('');
+  const [citesVisibleLimit, setCitesVisibleLimit] = useState(CITES_PAGE_SIZE);
+  const [expandedCites, setExpandedCites] = useState<Record<string, boolean>>({});
+  const [expandedRoundCites, setExpandedRoundCites] = useState<Record<string, boolean>>({});
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
@@ -217,12 +329,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   const [discloseDocId, setDiscloseDocId] = useState<number>(() => speechDocId ?? activeDocId);
   const [exportMode, setExportMode] = useState<SaveMode>('send');
-  const [uploadFilename, setUploadFilename] = useState('');
-  const [filenameTouched, setFilenameTouched] = useState(false);
   const [discloseRound, setDiscloseRound] = useState({
     tournament: activeRound?.tournament ?? '',
     round: activeRound?.round ?? '',
-    side: normalizeSideLabel(activeRound?.side ?? '') || 'Aff',
+    side: normalizeSideCode(activeRound?.side ?? '') === 'N' ? 'Neg' : 'Aff',
     opponent: activeRound?.opponent ?? '',
     judge: activeRound?.judge ?? '',
     report: '',
@@ -247,16 +357,35 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     [docs, discloseDocId, activeDocId],
   );
 
-  // Auto-populate upload filename unless user manually edited it
-  useEffect(() => {
-    if (filenameTouched) return;
-    const base = selectedDoc?.name && selectedDoc.name !== 'Untitled'
-      ? selectedDoc.name
-      : activeRound
-        ? formatSpeechDocName(activeRound, { speech: defaultSpeechForSide(activeRound.side), template: speechTemplate })
-        : 'Speech';
-    setUploadFilename(ensureDocx(base));
-  }, [selectedDoc?.name, activeRound, filenameTouched, speechTemplate]);
+  const selectedCaselist = useMemo(
+    () => caselists.find((c) => c.name === target.caselist),
+    [caselists, target.caselist],
+  );
+  const targetEvent = selectedCaselist?.event ?? target.caselistEvent;
+  const targetIsPf = isPfCaselist(target.caselist, targetEvent);
+  const caselistFile = useMemo(
+    () =>
+      resolveCaselistFilename({
+        caselist: target.caselist,
+        event: targetEvent,
+        school: target.school,
+        team: target.team,
+        side: discloseRound.side,
+        tournament: discloseRound.tournament,
+        round: discloseRound.round,
+        fallback: selectedDoc?.name && selectedDoc.name !== 'Untitled' ? selectedDoc.name : undefined,
+      }),
+    [
+      target.caselist,
+      targetEvent,
+      target.school,
+      target.team,
+      discloseRound.side,
+      discloseRound.tournament,
+      discloseRound.round,
+      selectedDoc?.name,
+    ],
+  );
 
   // Sync draft editor when opening editor or switching to a different round (never clobber in-progress edits)
   const syncDraftFromRound = useCallback((r: TabroomRound | null) => {
@@ -500,23 +629,84 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   };
 
   // ---------- Scout Actions ----------
-  const loadTeamDirect = useCallback(async (cl: string, team: CaselistTeam) => {
+  const copyText = useCallback((text: string, label: string) => {
+    void navigator.clipboard.writeText(text).then(
+      () => flash(`Copied ${label}`),
+      () => flash(`Could not copy ${label}`),
+    );
+  }, [flash]);
+
+  const applyTeamData = useCallback(
+    (teamData: CaselistTeamData, baseTeam: CaselistTeam, opts: { preserveSubtab?: boolean } = {}) => {
+      const mergedNotes = teamData.notes || '';
+      const mergedTeam: CaselistTeam = teamData.team
+        ? {
+            ...baseTeam,
+            ...teamData.team,
+            schoolLabel: baseTeam.schoolLabel || teamData.team.schoolLabel,
+            label: teamData.team.label || baseTeam.label,
+            debaters: teamData.team.debaters?.length ? teamData.team.debaters : baseTeam.debaters,
+            names: teamData.team.names?.length ? teamData.team.names : baseTeam.names,
+            notes: mergedNotes || undefined,
+          }
+        : { ...baseTeam, notes: mergedNotes || undefined };
+
+      setScoutMatch(mergedTeam);
+      setScoutRounds(teamData.rounds ?? []);
+      setScoutCites(teamData.cites ?? []);
+      setScoutTeamNotes(mergedNotes);
+      setScoutNotesMeta(
+        teamData.notesUpdatedBy || teamData.notesUpdatedAt
+          ? { updatedBy: teamData.notesUpdatedBy, updatedAt: teamData.notesUpdatedAt }
+          : null,
+      );
+
+      if (!opts.preserveSubtab) {
+        setNotesExpanded(false);
+        setCiteSideFilter('all');
+        setCiteQuery('');
+        setCitesVisibleLimit(CITES_PAGE_SIZE);
+        setExpandedCites({});
+        setExpandedRoundCites({});
+        setExpandedReports({});
+        setScoutSubtab(
+          (teamData.rounds?.length ?? 0) === 0 && (teamData.cites?.length ?? 0) > 0 ? 'cites' : 'rounds',
+        );
+      }
+    },
+    [],
+  );
+
+  const loadTeamDirect = useCallback(async (cl: string, team: CaselistTeam, refresh = false) => {
     if (!debate) return;
     const seq = ++scoutSeqRef.current;
     setScoutLoading(true);
     setScoutError(null);
-    setScoutMatch(team);
+    setScoutLoadedCaselist(cl);
+    if (!refresh) {
+      setScoutMatch(team);
+      setScoutRounds([]);
+      setScoutCites([]);
+      setScoutTeamNotes(team.notes ?? '');
+      setScoutNotesMeta(null);
+      setNotesExpanded(false);
+      setCiteSideFilter('all');
+      setCiteQuery('');
+      setCitesVisibleLimit(CITES_PAGE_SIZE);
+      setExpandedCites({});
+      setExpandedRoundCites({});
+      setExpandedReports({});
+      setScoutSubtab('rounds');
+    }
     setTeamSuggestions([]);
     try {
-      const r = await debate.getTeam({ caselist: cl, school: team.school, team: team.team });
+      const r = await debate.getTeam({ caselist: cl, school: team.school, team: team.team, refresh });
       if (scoutSeqRef.current !== seq) return;
       if (!r.ok) {
         setScoutError(friendlyDebateError(r.error, r.message));
         return;
       }
-      setScoutRounds(r.rounds);
-      setScoutCites(r.cites);
-      setCitesExpanded(false);
+      applyTeamData(r, team, { preserveSubtab: refresh });
       void refreshRateLimit();
     } catch (e) {
       if (scoutSeqRef.current !== seq) return;
@@ -524,7 +714,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, refreshRateLimit]);
+  }, [debate, refreshRateLimit, applyTeamData]);
 
   const runScout = useCallback(async (opp: string, clOverride?: string) => {
     if (!debate) return;
@@ -549,14 +739,36 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       }
       setScoutCandidates(r.candidates);
       if (r.match) {
-        setScoutMatch(r.match);
-        setScoutRounds(r.teamData?.rounds ?? []);
-        setScoutCites(r.teamData?.cites ?? []);
-        setCitesExpanded(false);
+        const resolvedCl = r.caselist?.name || cl;
+        setScoutLoadedCaselist(resolvedCl);
+        if (r.teamData) {
+          applyTeamData(r.teamData, r.match);
+        } else {
+          setScoutMatch(r.match);
+          setScoutRounds([]);
+          setScoutCites([]);
+          setScoutTeamNotes(r.match.notes ?? '');
+          setScoutNotesMeta(null);
+          setNotesExpanded(false);
+          setScoutSubtab('rounds');
+          const teamRes = await debate.getTeam({
+            caselist: resolvedCl,
+            school: r.match.school,
+            team: r.match.team,
+          });
+          if (scoutSeqRef.current !== seq) return;
+          if (!teamRes.ok) {
+            setScoutError(friendlyDebateError(teamRes.error, teamRes.message));
+            return;
+          }
+          applyTeamData(teamRes, r.match);
+        }
       } else {
         setScoutMatch(null);
         setScoutRounds([]);
         setScoutCites([]);
+        setScoutTeamNotes('');
+        setScoutNotesMeta(null);
         if (!r.candidates.length) setScoutError(`No team matching “${query}” found in ${cl}.`);
       }
       void refreshRateLimit();
@@ -566,7 +778,31 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, scoutCaselist, refreshRateLimit]);
+  }, [debate, scoutCaselist, refreshRateLimit, applyTeamData]);
+
+  const citesByRound = useMemo(() => groupCitesByRound(scoutCites), [scoutCites]);
+  const citeSideCounts = useMemo(() => {
+    let aff = 0;
+    let neg = 0;
+    for (const c of scoutCites) {
+      const code = normalizeSideCode(c.side);
+      if (code === 'A') aff++;
+      else if (code === 'N') neg++;
+    }
+    return { aff, neg };
+  }, [scoutCites]);
+  const filteredCites = useMemo(
+    () => filterCites(scoutCites, { side: citeSideFilter, query: citeQuery }),
+    [scoutCites, citeSideFilter, citeQuery],
+  );
+  const visibleCites = useMemo(
+    () => filteredCites.slice(0, citesVisibleLimit),
+    [filteredCites, citesVisibleLimit],
+  );
+  const noteIsLong = useMemo(() => isLongTeamNote(scoutTeamNotes), [scoutTeamNotes]);
+  const allVisibleCitesOpen = visibleCites.length > 0 && visibleCites.every(
+    (c) => expandedCites[String(c.id)] ?? filteredCites.length === 1,
+  );
 
   // Respond to external scout request from ParadigmStrip
   const lastScoutNonce = useRef<number>(0);
@@ -824,9 +1060,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         setUploadError(friendlyDebateError('too_large'));
         return;
       }
-      const filename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+      const filename = caselistFile.filename;
       const r = await debate.uploadRound({
         caselist: target.caselist,
+        event: targetEvent,
         school: target.school,
         team: target.team,
         tournament: discloseRound.tournament.trim(),
@@ -860,7 +1097,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     ? formatSpeechDocName(activeRound, { speech: chosenSpeech, template: speechTemplate })
     : 'Speech';
 
-  const finalFilename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+  const finalFilename = caselistFile.filename;
+  const discloseSideDisplay =
+    displayCaselistSide(discloseRound.side, { caselist: target.caselist, event: targetEvent }) ||
+    discloseRound.side ||
+    '—';
   const exportModeMeta = EXPORT_MODES.find((m) => m.id === exportMode) ?? EXPORT_MODES[0];
   const destLabel = target.caselist && target.school && target.team
     ? `${target.caselist} / ${target.schoolLabel || target.school} / ${target.teamLabel || target.team}`
@@ -1486,21 +1727,81 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 </div>
               )}
 
-              {/* Matched Team Rounds & Cites */}
+              {/* Matched Team Notes, Rounds & Cites */}
               {scoutMatch && (
                 <div className="db-card">
-                  <div className="db-row-between">
+                  {/* Team Notes right above the team header (omitted cleanly when empty) */}
+                  {scoutTeamNotes && (
+                    <div
+                      className="db-team-notes"
+                      aria-label="Team notes"
+                    >
+                      <div className="db-team-notes-head">
+                        <span
+                          className="db-team-notes-lbl"
+                          title={scoutNotesMeta?.updatedBy ? `Updated by ${scoutNotesMeta.updatedBy}` : undefined}
+                        >
+                          Team Notes
+                        </span>
+                        <div className="db-team-notes-actions">
+                          <button
+                            type="button"
+                            className="db-note-btn"
+                            title="Copy team notes"
+                            onClick={() => copyText(scoutTeamNotes, 'team notes')}
+                          >
+                            <SvgIcon name="copy" />
+                            <span>Copy</span>
+                          </button>
+                          {noteIsLong && (
+                            <button
+                              type="button"
+                              className="db-note-btn"
+                              aria-expanded={notesExpanded}
+                              onClick={() => setNotesExpanded((v) => !v)}
+                            >
+                              <span>{notesExpanded ? 'Less' : 'More'}</span>
+                              <SvgIcon name={notesExpanded ? 'up2' : 'chev'} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        className={`db-team-notes-body${noteIsLong ? (notesExpanded ? ' expanded' : ' clamped') : ''}`}
+                      >
+                        <RichText
+                          text={scoutTeamNotes}
+                          onCopyEmail={(em) => copyText(em, em)}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Team Header */}
+                  <div className="db-team-head">
                     <div style={{ minWidth: 0 }}>
-                      <div className="db-item-title">{scoutMatch.label || `${scoutMatch.school} ${scoutMatch.team}`}</div>
-                      {scoutMatch.debaters && scoutMatch.debaters.length > 0 && (
-                        <div className="db-item-mut">{scoutMatch.debaters.join(' & ')}</div>
+                      <div className="db-team-name">{scoutMatch.label || `${scoutMatch.school} ${scoutMatch.team}`}</div>
+                      {((scoutMatch.debaters && scoutMatch.debaters.length > 0) || (scoutMatch.names && scoutMatch.names.length > 0)) && (
+                        <div className="db-team-debaters">
+                          {(scoutMatch.debaters?.length ? scoutMatch.debaters : scoutMatch.names)!.join(' & ')}
+                        </div>
                       )}
                     </div>
-                    <div className="db-row">
-                      <span className="db-badge">{scoutCaselist}</span>
+                    <div className="db-team-head-actions">
+                      <span className="db-badge">{scoutLoadedCaselist}</span>
+                      <button
+                        type="button"
+                        className="jp-ico"
+                        disabled={scoutLoading}
+                        title="Refresh team notes, rounds, and cites"
+                        aria-label="Refresh team"
+                        onClick={() => void loadTeamDirect(scoutLoadedCaselist, scoutMatch, true)}
+                      >
+                        <span className={scoutLoading ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
+                      </button>
                       <a
                         className="jp-ext"
-                        href={`https://opencaselist.com/${encodeURIComponent(scoutCaselist)}/${encodeURIComponent(scoutMatch.school)}/${encodeURIComponent(scoutMatch.team)}`}
+                        href={`https://opencaselist.com/${encodeURIComponent(scoutLoadedCaselist)}/${encodeURIComponent(scoutMatch.school)}/${encodeURIComponent(scoutMatch.team)}`}
                         target="_blank"
                         rel="noreferrer"
                         title="Open team page on openCaselist"
@@ -1510,118 +1811,325 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                     </div>
                   </div>
 
-                  {scoutLoading ? (
-                    <div className="db-muted">Loading rounds…</div>
-                  ) : scoutRounds.length === 0 ? (
-                    <div className="db-empty">No rounds disclosed for this team yet.</div>
-                  ) : (
-                    <div className="db-list">
-                      {scoutRounds.map((rd) => {
-                        const [ownLbl, finalLbl] = sideLabelsForReport(rd.side);
-                        const sideLabel = normalizeSideLabel(rd.side) || rd.side;
-                        const dlKey = `scout-${rd.id}`;
-                        const reportOpen = !!expandedReports[String(rd.id)];
-                        const hasParsed = rd.parsed.own.length > 0 || rd.parsed.final.length > 0;
-                        return (
-                          <div key={String(rd.id)} className="db-item db-item-static">
-                            <div className="db-item-top">
-                              {rd.parsed.result && (
-                                <span className={`db-badge ${rd.parsed.result === 'W' ? 'w' : 'l'}`}>
-                                  {rd.parsed.result}
+                  {/* Rounds | Cites Subtabs */}
+                  <div className="db-seg db-subtabs" role="tablist" aria-label="Team disclosure view">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={scoutSubtab === 'rounds'}
+                      data-on={scoutSubtab === 'rounds' || undefined}
+                      onClick={() => setScoutSubtab('rounds')}
+                    >
+                      Rounds ({scoutRounds.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={scoutSubtab === 'cites'}
+                      data-on={scoutSubtab === 'cites' || undefined}
+                      onClick={() => setScoutSubtab('cites')}
+                    >
+                      Cites ({scoutCites.length})
+                    </button>
+                  </div>
+
+                  {scoutLoading && scoutRounds.length === 0 && scoutCites.length === 0 ? (
+                    <div className="db-muted">Loading team rounds &amp; cites…</div>
+                  ) : scoutSubtab === 'rounds' ? (
+                    scoutRounds.length === 0 ? (
+                      <div className="db-empty">
+                        No rounds disclosed for this team yet.
+                        {scoutCites.length > 0 && (
+                          <div style={{ marginTop: 6 }}>
+                            <button
+                              type="button"
+                              className="db-btn sm"
+                              onClick={() => setScoutSubtab('cites')}
+                            >
+                              View {scoutCites.length} {scoutCites.length === 1 ? 'cite' : 'cites'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="db-list">
+                        {scoutRounds.map((rd) => {
+                          const [ownLbl, finalLbl] = sideLabelsForReport(rd.side);
+                          const sideLabel = normalizeSideLabel(rd.side) || rd.side;
+                          const dlKey = `scout-${rd.id}`;
+                          const rdKey = String(rd.id);
+                          const reportOpen = !!expandedReports[rdKey];
+                          const roundCites = citesByRound.get(rdKey) ?? [];
+                          const roundCitesOpen = !!expandedRoundCites[rdKey];
+                          const hasParsed = rd.parsed.own.length > 0 || rd.parsed.final.length > 0;
+                          return (
+                            <div key={rdKey} className="db-item db-item-static">
+                              <div className="db-item-top">
+                                {rd.parsed.result && (
+                                  <span className={`db-badge ${rd.parsed.result === 'W' ? 'w' : 'l'}`}>
+                                    {rd.parsed.result}
+                                  </span>
+                                )}
+                                {sideLabel && <span className="db-badge">{sideLabel}</span>}
+                                <span className="db-item-title">
+                                  {[rd.tournament, rd.round ? `Rd ${rd.round}` : ''].filter(Boolean).join(' · ') || 'Round'}
                                 </span>
+                                {rd.opensource && (
+                                  <button
+                                    type="button"
+                                    className="db-btn sm"
+                                    disabled={downloadingKey === dlKey}
+                                    onClick={() => void openCaselistDocx({
+                                      caselist: scoutLoadedCaselist,
+                                      school: scoutMatch.school,
+                                      team: scoutMatch.team,
+                                      path: rd.opensource!,
+                                    }, dlKey)}
+                                  >
+                                    {downloadingKey === dlKey ? 'Opening…' : 'Open .docx'}
+                                  </button>
+                                )}
+                              </div>
+
+                              {(rd.opponent || rd.judge) && (
+                                <div className="db-item-sub">
+                                  {rd.opponent && <span>vs {rd.opponent}</span>}
+                                  {rd.judge && <span>Judge: {rd.judge}</span>}
+                                </div>
                               )}
-                              {sideLabel && <span className="db-badge">{sideLabel}</span>}
-                              <span className="db-item-title">
-                                {[rd.tournament, rd.round ? `Rd ${rd.round}` : ''].filter(Boolean).join(' · ') || 'Round'}
-                              </span>
-                              {rd.opensource && (
-                                <button
-                                  className="db-btn sm"
-                                  disabled={downloadingKey === dlKey}
-                                  onClick={() => void openCaselistDocx({
-                                    caselist: scoutCaselist,
-                                    school: scoutMatch.school,
-                                    team: scoutMatch.team,
-                                    path: rd.opensource!,
-                                  }, dlKey)}
-                                >
-                                  {downloadingKey === dlKey ? 'Opening…' : 'Open .docx'}
-                                </button>
+
+                              {rd.parsed.own.length > 0 && (
+                                <div className="db-arg-row">
+                                  <span className="db-arg-lbl">{ownLbl}</span>
+                                  <div className="db-arg-vals">
+                                    {rd.parsed.own.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
+                                  </div>
+                                </div>
+                              )}
+
+                              {rd.parsed.final.length > 0 && (
+                                <div className="db-arg-row">
+                                  <span className="db-arg-lbl">{finalLbl}</span>
+                                  <div className="db-arg-vals">
+                                    {rd.parsed.final.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
+                                  </div>
+                                </div>
+                              )}
+
+                              {rd.report && (!hasParsed || reportOpen) && (
+                                <p className={`db-snippet${reportOpen ? ' full' : ''}`}>
+                                  {rd.report}
+                                </p>
+                              )}
+
+                              {(roundCites.length > 0 || (rd.report && hasParsed)) && (
+                                <div className="db-round-actions">
+                                  {roundCites.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className="db-round-cite-btn"
+                                      aria-expanded={roundCitesOpen}
+                                      data-on={roundCitesOpen || undefined}
+                                      onClick={() => setExpandedRoundCites((m) => ({ ...m, [rdKey]: !roundCitesOpen }))}
+                                    >
+                                      <span>Cites ({roundCites.length})</span>
+                                      <SvgIcon name={roundCitesOpen ? 'up2' : 'chev'} />
+                                    </button>
+                                  )}
+                                  {rd.report && hasParsed && (
+                                    <button
+                                      type="button"
+                                      className="db-btn xs ghost"
+                                      onClick={() => setExpandedReports((m) => ({ ...m, [rdKey]: !reportOpen }))}
+                                    >
+                                      {reportOpen ? 'Hide raw report' : 'Raw report'}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {roundCitesOpen && roundCites.length > 0 && (
+                                <div className="db-round-cites">
+                                  {roundCites.map((c) => (
+                                    <div key={String(c.id)} className="db-round-cite-card">
+                                      <div className="db-row-between">
+                                        <span className="db-cite-title">{c.title || 'Cite'}</span>
+                                        <button
+                                          type="button"
+                                          className="db-note-btn"
+                                          title="Copy cite"
+                                          onClick={() => copyText(formatCiteForClipboard(c), c.title || 'cite')}
+                                        >
+                                          <SvgIcon name="copy" />
+                                          <span>Copy</span>
+                                        </button>
+                                      </div>
+                                      {c.cites && (
+                                        <CiteContent
+                                          text={c.cites}
+                                          onCopyEmail={(em) => copyText(em, em)}
+                                        />
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
                               )}
                             </div>
-
-                            {(rd.opponent || rd.judge) && (
-                              <div className="db-item-sub">
-                                {rd.opponent && <span>vs {rd.opponent}</span>}
-                                {rd.judge && <span>Judge: {rd.judge}</span>}
-                              </div>
-                            )}
-
-                            {rd.parsed.own.length > 0 && (
-                              <div className="db-arg-row">
-                                <span className="db-arg-lbl">{ownLbl}</span>
-                                <div className="db-arg-vals">
-                                  {rd.parsed.own.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
-                                </div>
-                              </div>
-                            )}
-
-                            {rd.parsed.final.length > 0 && (
-                              <div className="db-arg-row">
-                                <span className="db-arg-lbl">{finalLbl}</span>
-                                <div className="db-arg-vals">
-                                  {rd.parsed.final.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
-                                </div>
-                              </div>
-                            )}
-
-                            {rd.report && (!hasParsed || reportOpen) && (
-                              <p className={`db-snippet${reportOpen ? ' full' : ''}`}>
-                                {rd.report}
-                              </p>
-                            )}
-
-                            {rd.report && hasParsed && (
-                              <div>
-                                <button
-                                  className="db-btn xs ghost"
-                                  onClick={() => setExpandedReports((m) => ({ ...m, [String(rd.id)]: !reportOpen }))}
-                                >
-                                  {reportOpen ? 'Hide raw report' : 'Raw report'}
-                                </button>
-                              </div>
+                          );
+                        })}
+                      </div>
+                    )
+                  ) : (
+                    /* Cites Subtab */
+                    scoutCites.length === 0 ? (
+                      <div className="db-empty">No cites disclosed for this team yet.</div>
+                    ) : (
+                      <>
+                        {/* Side filter + Expand/Collapse toolbar */}
+                        {(citeSideCounts.aff > 0 || citeSideCounts.neg > 0 || filteredCites.length > 1) && (
+                          <div className="db-cites-bar">
+                            <div className="db-chips" role="group" aria-label="Filter cites by side">
+                              {(citeSideCounts.aff > 0 || citeSideCounts.neg > 0) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="db-chip"
+                                    data-on={citeSideFilter === 'all' || undefined}
+                                    onClick={() => { setCiteSideFilter('all'); setCitesVisibleLimit(CITES_PAGE_SIZE); }}
+                                  >
+                                    All ({scoutCites.length})
+                                  </button>
+                                  {citeSideCounts.aff > 0 && (
+                                    <button
+                                      type="button"
+                                      className="db-chip"
+                                      data-on={citeSideFilter === 'A' || undefined}
+                                      onClick={() => { setCiteSideFilter('A'); setCitesVisibleLimit(CITES_PAGE_SIZE); }}
+                                    >
+                                      Aff ({citeSideCounts.aff})
+                                    </button>
+                                  )}
+                                  {citeSideCounts.neg > 0 && (
+                                    <button
+                                      type="button"
+                                      className="db-chip"
+                                      data-on={citeSideFilter === 'N' || undefined}
+                                      onClick={() => { setCiteSideFilter('N'); setCitesVisibleLimit(CITES_PAGE_SIZE); }}
+                                    >
+                                      Neg ({citeSideCounts.neg})
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                            {filteredCites.length > 1 && (
+                              <button
+                                type="button"
+                                className="db-btn xs ghost"
+                                onClick={() => {
+                                  const nextOpen = !allVisibleCitesOpen;
+                                  setExpandedCites((prev) => {
+                                    const next = { ...prev };
+                                    for (const c of visibleCites) next[String(c.id)] = nextOpen;
+                                    return next;
+                                  });
+                                }}
+                              >
+                                {allVisibleCitesOpen ? 'Collapse all' : 'Expand all'}
+                              </button>
                             )}
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        )}
 
-                  {/* Collapsible Cites */}
-                  {scoutCites.length > 0 && (
-                    <div>
-                      <button
-                        className="db-btn sm full"
-                        onClick={() => setCitesExpanded((v) => !v)}
-                      >
-                        <span>Cites ({scoutCites.length})</span>
-                        <SvgIcon name={citesExpanded ? 'up2' : 'chev'} />
-                      </button>
-                      {citesExpanded && (
-                        <div className="db-list" style={{ marginTop: 8 }}>
-                          {scoutCites.map((c) => (
-                            <div key={String(c.id)} className="db-item db-item-static">
-                              <div className="db-item-top">
-                                {c.side && <span className="db-badge">{normalizeSideLabel(c.side) || c.side}</span>}
-                                <span className="db-item-title">{c.title || 'Cite'}</span>
-                                <span className="db-item-mut">{[c.tournament, c.round].filter(Boolean).join(' ')}</span>
-                              </div>
-                              {c.cites && <pre className="db-cite-text">{c.cites}</pre>}
+                        {scoutCites.length > 3 && (
+                          <input
+                            className="db-input"
+                            placeholder="Filter cites by title, text, or tournament…"
+                            aria-label="Filter team cites"
+                            value={citeQuery}
+                            onChange={(e) => {
+                              setCiteQuery(e.target.value);
+                              setCitesVisibleLimit(CITES_PAGE_SIZE);
+                            }}
+                          />
+                        )}
+
+                        {filteredCites.length === 0 ? (
+                          <div className="db-empty">
+                            No cites match this filter.
+                            <div style={{ marginTop: 6 }}>
+                              <button
+                                type="button"
+                                className="db-btn sm"
+                                onClick={() => { setCiteSideFilter('all'); setCiteQuery(''); }}
+                              >
+                                Clear filter
+                              </button>
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                          </div>
+                        ) : (
+                          <div className="db-list">
+                            {visibleCites.map((c) => {
+                              const cKey = String(c.id);
+                              const isOpen = expandedCites[cKey] ?? filteredCites.length === 1;
+                              const sideLabel = normalizeSideLabel(c.side) || c.side;
+                              const meta = formatCiteRoundMeta(c);
+                              const preview = !isOpen ? citePreviewText(c.cites) : '';
+                              return (
+                                <div
+                                  key={cKey}
+                                  className="db-item db-item-static db-cite-card"
+                                  data-open={isOpen || undefined}
+                                >
+                                  <div className="db-cite-head">
+                                    <button
+                                      type="button"
+                                      className="db-cite-toggle"
+                                      aria-expanded={isOpen}
+                                      onClick={() => setExpandedCites((m) => ({ ...m, [cKey]: !isOpen }))}
+                                    >
+                                      <SvgIcon name={isOpen ? 'chev' : 'chevR'} />
+                                      {sideLabel && <span className="db-badge">{sideLabel}</span>}
+                                      <span className="db-cite-title">{c.title || 'Untitled cite'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="db-note-btn"
+                                      title="Copy cite"
+                                      aria-label={`Copy ${c.title || 'cite'}`}
+                                      onClick={() => copyText(formatCiteForClipboard(c), c.title || 'cite')}
+                                    >
+                                      <SvgIcon name="copy" />
+                                    </button>
+                                  </div>
+                                  {meta && <div className="db-cite-meta">{meta}</div>}
+                                  {!isOpen && preview && <p className="db-cite-preview">{preview}</p>}
+                                  {isOpen && (
+                                    c.cites ? (
+                                      <CiteContent
+                                        text={c.cites}
+                                        onCopyEmail={(em) => copyText(em, em)}
+                                      />
+                                    ) : (
+                                      <div className="db-cite-meta">No cite body provided.</div>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {filteredCites.length > visibleCites.length && (
+                              <button
+                                type="button"
+                                className="db-btn sm full"
+                                onClick={() => setCitesVisibleLimit((n) => n + CITES_PAGE_SIZE)}
+                              >
+                                Show more cites ({filteredCites.length - visibleCites.length} remaining)
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )
                   )}
                 </div>
               )}
@@ -1816,7 +2324,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         const cl = e.target.value;
                         const item = caselists.find((c) => c.name === cl);
                         setSchoolFilter('');
-                        updateTarget({ caselist: cl, caselistLabel: item?.label, school: '', team: '' });
+                        updateTarget({
+                          caselist: cl,
+                          caselistLabel: item?.label,
+                          caselistEvent: item?.event,
+                          school: '',
+                          team: '',
+                        });
                       }}
                     >
                       {caselists.map((c) => (
@@ -1899,7 +2413,6 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       value={selectedDoc?.id ?? activeDocId}
                       onChange={(e) => {
                         setDiscloseDocId(Number(e.target.value));
-                        setFilenameTouched(false);
                       }}
                     >
                       {docs.map((d) => (
@@ -1930,17 +2443,37 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 </div>
 
                 <div className="db-field">
-                  <label htmlFor="db-dis-fn">Upload filename</label>
+                  <div className="db-row-between">
+                    <label htmlFor="db-dis-fn">Upload filename</label>
+                    <span className="db-item-mut">Auto-named by openCaselist</span>
+                  </div>
                   <input
                     id="db-dis-fn"
-                    className="db-input"
-                    value={uploadFilename}
-                    onChange={(e) => {
-                      setFilenameTouched(true);
-                      setUploadFilename(e.target.value);
-                    }}
-                    placeholder="Rd 4 Aff vs Opponent - 1AC.docx"
+                    className="db-input db-input-ro"
+                    readOnly
+                    value={caselistFile.filename}
+                    title={caselistFile.filename}
+                    placeholder={`School-Team-${targetIsPf ? 'Pro' : 'Aff'}-Tournament-Round-1.docx`}
                   />
+                  <div className="db-banner warn db-rename-warn" role="status">
+                    {caselistFile.complete ? (
+                      <>
+                        <strong>File will be renamed: {caselistFile.filename}</strong>
+                        <span>
+                          openCaselist automatically renames uploaded files using your school, team, side, tournament, and round.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <strong>openCaselist automatically renames uploaded files</strong>
+                        <span>
+                          Files are renamed to{' '}
+                          <code>{`School-Team-${targetIsPf ? 'Pro' : 'Aff'}-Tournament-Round-1.docx`}</code>.
+                          {' '}Fill in {formatMissingFields(caselistFile.missing)} to preview the exact filename.
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1992,7 +2525,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         data-on={discloseRound.side === s || undefined}
                         onClick={() => setDiscloseRound((r) => ({ ...r, side: s }))}
                       >
-                        {s}
+                        {displayCaselistSide(s, { caselist: target.caselist, event: targetEvent }) || s}
                       </button>
                     ))}
                   </div>
@@ -2052,7 +2585,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 <div className="db-confirm-row">
                   <span>ROUND</span>
                   <b>
-                    {[discloseRound.tournament || '—', discloseRound.round || '—', discloseRound.side || '—'].join(' · ')}
+                    {[discloseRound.tournament || '—', discloseRound.round || '—', discloseSideDisplay].join(' · ')}
                   </b>
                 </div>
               </div>
