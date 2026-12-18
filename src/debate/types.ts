@@ -175,7 +175,7 @@ export interface ScoutResult {
 
 export interface WikiHit {
   id: string;
-  type: 'file' | 'cite' | 'round' | 'recent' | 'openev';
+  type: 'file' | 'cite' | 'round' | 'recent' | 'openev' | 'team';
   source: 'live' | 'local';
   caselist: string;
   caselistLabel: string;
@@ -215,6 +215,8 @@ export interface WikiSearchProgress {
   fromCache?: boolean;
   full?: boolean;
   capped?: string[];
+  rateLimited?: boolean;
+  waitMs?: number;
 }
 
 export interface UploadRoundPayload {
@@ -256,9 +258,17 @@ export interface DebateBridge {
   scout(opts: { caselist?: string; opponent: string }): Promise<DebateResult<ScoutResult>>;
   getTeam(opts: { caselist: string; school: string; team: string; refresh?: boolean }): Promise<DebateResult<CaselistTeamData>>;
   searchTeams(opts: { caselist: string; query: string }): Promise<DebateResult<{ teams: CaselistTeam[] }>>;
-  searchLocal(opts: { query: string; caselists?: string[] }): Promise<DebateResult<{ hits: WikiHit[]; totalIndexed: number }>>;
-  syncIndex(opts: { caselist: string; year?: number }): Promise<DebateResult<{ recentCount: number; openevCount: number; totalIndexed: number }>>;
-  searchWiki(opts: { query: string; caselists: string[]; includeLocal?: boolean }): Promise<DebateResult<WikiSearchProgress>>;
+  searchLocal(opts: { query: string; caselists?: string[]; limit?: number }): Promise<DebateResult<{ hits: WikiHit[]; totalIndexed: number }>>;
+  syncIndex(opts: {
+    caselist?: string;
+    caselists?: string[];
+    year?: number;
+    enrichTeams?: boolean;
+    maxEnrichTeams?: number;
+    ifStale?: boolean;
+    force?: boolean;
+  }): Promise<DebateResult<{ recentCount: number; openevCount: number; enrichedTeams?: number; totalIndexed: number; skipped?: boolean }>>;
+  searchWiki(opts: { query: string; caselists: string[]; includeLocal?: boolean; forceRefresh?: boolean }): Promise<DebateResult<WikiSearchProgress>>;
   cancelSearch(): Promise<DebateResult<{}>>;
   rateLimitStatus(): Promise<DebateResult<{ rateLimit: RateLimitStatus }>>;
   downloadOpenSource(opts: { caselist?: string; school?: string; team?: string; path: string }): Promise<DebateResult<{ filename: string; data: Uint8Array }>>;

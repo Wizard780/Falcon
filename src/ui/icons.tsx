@@ -55,7 +55,7 @@ const P16: Record<string, string> = {
   refresh: '<path d="M13 6.5a5 5 0 0 0-9.3-1.6"/><path d="M3.5 2.3v2.8h2.8"/><path d="M3 9.5a5 5 0 0 0 9.3 1.6"/><path d="M12.5 13.7v-2.8H9.7"/>',
   download: '<path d="M8 2.5v7.5M5 7l3 3 3-3"/><path d="M2.5 10.5v1.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1.5"/>',
   upload: '<path d="M8 10.5V3M5 6l3-3 3 3"/><path d="M2.5 10.5v1.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-1.5"/>',
-  globe: '<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5a8.2 8.2 0 0 1 0 11M8 2.5a8.2 8.2 0 0 0 0 11"/>',
+  globe: '',
   // sharing (cards to and from recipients, live editing): a paper plane
   send: '<path d="M14.2 1.8 7.2 8.8"/><path d="M14.2 1.8 9.8 14.2 7.2 8.8 1.8 6.2z"/>',
   // SpeechDrop's tab: a tray that files drop into
@@ -90,6 +90,19 @@ function Logo() {
   );
 }
 
+/** The Tabroom & Caselist globe: its meridians are separate paths so CSS can turn them across the sphere on hover (.debate-b). */
+function Globe() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.5 8h11" />
+      <path className="globe-m globe-m-in" opacity={0} d="M8 2.5C4.96 2.5 2.5 4.96 2.5 8C2.5 11.04 4.96 13.5 8 13.5" />
+      <path className="globe-m globe-m-left" d="M8 2.5C6.76 2.5 5.75 4.96 5.75 8C5.75 11.04 6.76 13.5 8 13.5" />
+      <path className="globe-m globe-m-right" d="M8 2.5C9.24 2.5 10.25 4.96 10.25 8C10.25 11.04 9.24 13.5 8 13.5" />
+    </svg>
+  );
+}
+
 /** The speech timer's icon. The hand starts at twelve and winds back to it as `left` goes from 1 to 0. */
 export function Stopwatch({ left }: { left: number }) {
   const a = left * 2 * Math.PI;
@@ -104,5 +117,6 @@ export function Stopwatch({ left }: { left: number }) {
 
 export function SvgIcon({ name }: { name: string }) {
   if (name === 'logo') return <Logo />;
+  if (name === 'globe') return <Globe />;
   return <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" dangerouslySetInnerHTML={{ __html: P16[name] }} />;
 }
