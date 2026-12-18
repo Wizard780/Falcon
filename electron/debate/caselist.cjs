@@ -1,5 +1,6 @@
-// openCaselist v1 API client: header-driven rate limiting, zero-quota team scouting,
-// local index seeding (/recent + /openev + visited teams), adaptive shard search, download & upload.
+// openCaselist v1 API client: adaptive rate-limit handling, fast local wiki library
+// (/recent + /openev + active team enrichment + visited teams + discovered hits),
+// multi-circuit batched search with superset cache reuse, team scouting, download & upload.
 const path = require('node:path');
 const {
   TABROOM_STUDENT_URL,
@@ -19,6 +20,118 @@ const MAX_SHARDS_PER_GROUP = 6;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 20_000;
 const SCHOOL_NORM_CACHE_MAX = 8000;
+const SYNC_RECENT_TTL_MS = 30 * 60 * 1000;
+const SYNC_OPENEV_TTL_MS = 6 * 60 * 60 * 1000;
+const TEAM_ENRICH_TTL_MS = 6 * 60 * 60 * 1000;
+const MIN_API_REMAINING_FOR_ENRICH = 150;
+
+const OPENEV_CAMPS = {
+  BDPW: 'Baylor',
+  CNDI: 'Berkeley (CNDI)',
+  BDL: 'Boston Debate League',
+  CDC: 'Classic Debate Camp',
+  CDL: 'Chicago Debate League',
+  DBQ: 'Debate Boutique',
+  DDI: 'Dartmouth DDI',
+  DDIx: 'Dartmouth DDIx',
+  ENDI: 'Emory (ENDI)',
+  GDS: 'Georgetown (GDS)',
+  UGA: 'Georgia',
+  GMDI: 'George Mason (GMDI)',
+  GDI: 'Gonzaga (GDI)',
+  HDC: 'Harvard',
+  HOU: 'Houston',
+  HSS: 'Hoya-Spartan Scholars',
+  KKB: 'Kankee Briefs',
+  JDI: 'Kansas (JDI)',
+  MGC: 'Mean Green Comet',
+  UM7: 'Michigan',
+  UMC: 'Michigan Classic',
+  MNDI: 'Michigan (MNDI)',
+  SDI: 'Michigan State (SDI)',
+  MSDI: 'Missouri State (MSDI)',
+  MGF: 'MoneyGram Foundation',
+  NSD: 'National Symposium for Debate',
+  NAUDL: 'NAUDL',
+  NDI: 'Nebraska (NDI)',
+  NHSI: 'Northwestern (NHSI)',
+  SSDI: 'Samford',
+  SA: 'Sonoma Academy',
+  SCDI: 'Sun Country (SCDI)',
+  UMKC: 'UMKC',
+  UTNIF: 'Texas (UTNIF)',
+  UNT: 'North Texas (UNT)',
+  UTD: 'UT Dallas (UTD)',
+  TDI: 'The Debate Intensive',
+  RKS: 'Wake Forest (RKS)',
+  WSDI: 'Weber State (WSDI)',
+  WYO: 'Wyoming',
+};
+
+const OPENEV_TAGS = {
+  aff: 'Affirmatives',
+  neg: 'Case Negatives',
+  cp: 'Counterplans',
+  atcp: 'Counterplan Answers',
+  da: 'Disadvantages',
+  atda: 'Disadvantage Answers',
+  impact: 'Impact Files',
+  atk: 'Kritik Answers',
+  k: 'Kritiks',
+  ld: 'Lincoln Douglas',
+  pol: 'Politics',
+  pf: 'Public Forum',
+  th: 'Theory',
+  t: 'Topicality',
+  f: 'Framework',
+};
+
+function defaultOpenEvYear(now = Date.now()) {
+  const d = new Date(now);
+  return d.getUTCMonth() >= 5 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+}
+
+let observedOpenEvYear = 0;
+
+function parseOpenEvTags(raw) {
+  if (!raw) return [];
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        obj = JSON.parse(trimmed);
+      } catch {
+        return trimmed.split(/[,;]+/).map((s) => OPENEV_TAGS[s.trim().toLowerCase()] || s.trim()).filter(Boolean);
+      }
+    } else {
+      return trimmed.split(/[,;]+/).map((s) => OPENEV_TAGS[s.trim().toLowerCase()] || s.trim()).filter(Boolean);
+    }
+  }
+  if (Array.isArray(obj)) {
+    return obj.map((k) => OPENEV_TAGS[String(k || '').toLowerCase()] || String(k || '').trim()).filter(Boolean);
+  }
+  if (obj && typeof obj === 'object') {
+    return Object.entries(obj)
+      .filter(([, v]) => Boolean(v))
+      .map(([k]) => OPENEV_TAGS[k.toLowerCase()] || k);
+  }
+  return [];
+}
+
+function humanizeFilename(filePath) {
+  if (!filePath) return '';
+  const base = path.basename(String(filePath).replace(/\\/g, '/'))
+    .replace(/\.(?:docx?|pdf|rtf|txt)$/i, '');
+  if (!base) return '';
+  return base
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 // ---- Header-driven Rate-Limit Tracker ----
 
@@ -35,6 +148,7 @@ let recentSearches = []; // epoch ms timestamps of recent /v1/search requests
 function resetRateLimiter() {
   rateBuckets = makeInitialBuckets();
   recentSearches = [];
+  observedOpenEvYear = 0;
 }
 
 function parseResetHeader(raw, now = Date.now()) {
@@ -62,8 +176,8 @@ function updateRateLimitFromHeaders(bucketName, headers, status = 200, now = Dat
   const resetRaw = readHeader(headers, 'x-ratelimit-reset');
   const retryAfterRaw = readHeader(headers, 'retry-after');
 
-  const limit = Number(limitRaw);
-  const remaining = Number(remRaw);
+  const limit = limitRaw != null && String(limitRaw).trim() !== '' ? Number(limitRaw) : NaN;
+  const remaining = remRaw != null && String(remRaw).trim() !== '' ? Number(remRaw) : NaN;
   const resetAt = parseResetHeader(resetRaw, now);
 
   if (Number.isFinite(limit) && limit > 0) bucket.limit = limit;
@@ -88,7 +202,7 @@ function pruneRecentSearches(now = Date.now()) {
 function getSearchWaitMs(now = Date.now()) {
   pruneRecentSearches(now);
   const s = rateBuckets.search;
-  const maxPerWindow = Math.min(4, s.limit || 4);
+  const maxPerWindow = Math.max(1, s.limit || 4);
   let wait = 0;
 
   if (recentSearches.length >= maxPerWindow) {
@@ -104,7 +218,7 @@ function getSearchWaitMs(now = Date.now()) {
 function getRateLimitStatus(now = Date.now()) {
   pruneRecentSearches(now);
   const s = rateBuckets.search;
-  const maxPerWindow = Math.min(4, s.limit || 4);
+  const maxPerWindow = Math.max(1, s.limit || 4);
   const localRemaining = Math.max(0, maxPerWindow - recentSearches.length);
   const serverRemaining = s.resetAt && s.resetAt <= now ? (s.limit || 4) : s.remaining;
   const effectiveRemaining = Math.min(localRemaining, serverRemaining);
@@ -1095,6 +1209,10 @@ async function getTeam(
     const entries = [];
     for (const r of rounds) {
       const rid = r.round_id || r.id || `${r.tournament || ''}_${r.round || ''}_${r.side || ''}`;
+      const docPath = r.opensource || r.path || '';
+      const docLabel = humanizeFilename(docPath);
+      const reportSnippet = (r.parsedReport?.own?.length ? r.parsedReport.own.join(', ') : '') || stripHtml(r.report || '');
+      const snippetParts = [reportSnippet, docLabel && !reportSnippet.toLowerCase().includes(docLabel.toLowerCase()) ? docLabel : ''].filter(Boolean);
       entries.push({
         id: `round:${c}/${s}/${t}/${rid}`,
         kind: 'round',
@@ -1105,13 +1223,13 @@ async function getTeam(
         team: t,
         teamLabel: r.team_display_name || `${s} ${t}`,
         title: `${r.tournament || 'Round'} ${r.round || ''} (${r.side || ''})`.replace(/\s+/g, ' ').trim(),
-        snippet: (r.parsedReport?.own?.length ? r.parsedReport.own.join(', ') : '') || stripHtml(r.report || ''),
+        snippet: snippetParts.join(' · '),
         opponent: r.opponent || '',
         judge: r.judge || '',
         side: r.side || '',
         tournament: r.tournament || '',
         round: r.round || '',
-        path: r.opensource || r.path || '',
+        path: docPath,
         updatedAt: roundRecencyValue(r) || Date.now(),
       });
     }
@@ -1157,81 +1275,202 @@ async function getTeam(
   return result;
 }
 
-// ---- Sync /recent + /openev into Local Index (1,500/15m bucket!) ----
+// ---- Sync /recent + /openev + active team rounds/cites into Local Library (uses 2,000/15m bucket) ----
 
-async function syncRecentAndOpenEv(token, { caselist, year } = {}, { store, fetchImpl = fetch } = {}) {
+async function runWithConcurrency(items, concurrency, worker) {
+  const queue = items.slice();
+  const limit = Math.max(1, Math.min(concurrency, queue.length || 1));
+  const workers = Array.from({ length: limit }, async () => {
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (item !== undefined) await worker(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function syncRecentAndOpenEv(
+  token,
+  {
+    caselist,
+    caselists,
+    year,
+    enrichTeams = true,
+    maxEnrichTeams = 12,
+    ifStale = false,
+    force = false,
+  } = {},
+  { store, fetchImpl = fetch } = {}
+) {
+  const requested = [];
+  if (Array.isArray(caselists)) {
+    for (const c of caselists) {
+      const clean = String(c || '').trim();
+      if (clean) requested.push(clean);
+    }
+  }
+  if (caselist && String(caselist).trim()) {
+    requested.push(String(caselist).trim());
+  }
+  const uniqueRequested = Array.from(new Set(requested));
+  const wantsOpenEv = !Array.isArray(caselists) || uniqueRequested.some((c) => /^openev(?:[-_]?\d*)?$/i.test(c));
+  const targetCaselists = uniqueRequested.filter((c) => !/^openev(?:[-_]?\d*)?$/i.test(c));
+
+  const staleCaselists = [];
+  let needOpenEv = wantsOpenEv;
+
+  if (ifStale && !force && store && typeof store.getCache === 'function') {
+    for (const c of targetCaselists) {
+      const last = await store.getCache('meta', `sync:recent:${c.toLowerCase()}`);
+      if (!last) staleCaselists.push(c);
+    }
+    if (needOpenEv) {
+      const lastOpenEv = await store.getCache('meta', 'sync:openev');
+      if (lastOpenEv) needOpenEv = false;
+    }
+    if (staleCaselists.length === 0 && !needOpenEv) {
+      const stats = typeof store.localIndexStats === 'function' ? await store.localIndexStats() : { count: 0 };
+      if (stats.count > 0) {
+        return {
+          recentCount: 0,
+          openevCount: 0,
+          enrichedTeams: 0,
+          totalIndexed: stats.count,
+          skipped: true,
+        };
+      }
+      // Index was cleared or empty even though sync markers existed -> re-sync everything requested
+      staleCaselists.push(...targetCaselists);
+      needOpenEv = wantsOpenEv;
+    }
+  } else {
+    staleCaselists.push(...targetCaselists);
+  }
+
   const entries = [];
+  const recentTeamsMap = new Map();
   let recentCount = 0;
   let openevCount = 0;
+  let enrichedTeams = 0;
 
   const tasks = [];
-  if (caselist && String(caselist).trim()) {
-    const c = String(caselist).trim();
+  for (const c of staleCaselists) {
     tasks.push(
       caselistJson(token, `/caselists/${encodeURIComponent(c)}/recent`, { fetchImpl })
-        .then((data) => {
+        .then(async (data) => {
           const list = Array.isArray(data) ? data : [];
-          recentCount = list.length;
+          recentCount += list.length;
           for (const r of list) {
-            const school = r.school_name || r.school || '';
-            const team = r.team_name || r.team || '';
+            const school = String(r.school_name || r.school || '').trim();
+            const team = String(r.team_name || r.team || '').trim();
+            const schoolLabel = String(r.school_display_name || school).trim();
+            const teamLabel = String(r.team_display_name || `${schoolLabel} ${team}`.trim()).trim();
+            const docPath = String(r.opensource || r.path || '').trim();
+            const docLabel = humanizeFilename(docPath);
             const rid = r.round_id || r.id || `${school}_${team}_${r.tournament || ''}_${r.round || ''}`;
+            const updatedAt = Date.parse(r.updated_at || r.created_at || '') || Date.now();
+            const roundTitle = `${r.tournament || 'Recent'} ${r.round ? `Rd ${r.round}` : ''} ${r.side ? `(${r.side})` : ''}`.replace(/\s+/g, ' ').trim();
+            const title = String(r.title || '').trim() || docLabel || roundTitle;
+            const rawSnippet = stripHtml(r.report || r.cites || '');
+            const snippetParts = [
+              rawSnippet,
+              docLabel && docLabel !== title ? docLabel : '',
+              r.opponent ? `vs ${r.opponent}` : '',
+              r.tournament && !title.toLowerCase().includes(String(r.tournament).toLowerCase()) ? roundTitle : '',
+            ].filter(Boolean);
+
             entries.push({
-              id: `recent:${c}/${rid}`,
+              id: school && team ? `round:${c}/${school}/${team}/${rid}` : `recent:${c}/${rid}`,
               kind: 'recent',
               caselist: c,
               caselistLabel: r.caselist_display_name || c,
               school,
-              schoolLabel: r.school_display_name || school,
+              schoolLabel,
               team,
-              teamLabel: r.team_display_name || `${r.school_display_name || school} ${team}`.trim(),
-              title: r.title || `${r.tournament || 'Recent'} ${r.round || ''} (${r.side || ''})`.replace(/\s+/g, ' ').trim(),
-              snippet: stripHtml(r.report || r.cites || ''),
+              teamLabel,
+              title,
+              snippet: snippetParts.join(' · '),
               opponent: r.opponent || '',
               judge: r.judge || '',
               side: r.side || '',
               tournament: r.tournament || '',
               round: r.round || '',
-              path: r.opensource || r.path || '',
-              updatedAt: Date.parse(r.updated_at || r.created_at || '') || Date.now(),
+              path: docPath,
+              updatedAt,
             });
+
+            if (school && team) {
+              const tKey = `${c}/${school}/${team}`.toLowerCase();
+              const prev = recentTeamsMap.get(tKey);
+              if (!prev || updatedAt > prev.updatedAt) {
+                recentTeamsMap.set(tKey, { caselist: c, school, team, updatedAt });
+              }
+            }
+          }
+          if (store && typeof store.setCache === 'function') {
+            await store.setCache('meta', `sync:recent:${c.toLowerCase()}`, Date.now(), SYNC_RECENT_TTL_MS);
           }
         })
         .catch(() => {})
     );
   }
 
-  const openEvEndpoint = year ? `/openev?year=${encodeURIComponent(String(year))}` : '/openev';
-  tasks.push(
-    caselistJson(token, openEvEndpoint, { fetchImpl })
-      .then((data) => {
-        const list = Array.isArray(data) ? data : [];
-        openevCount = list.length;
-        for (const ev of list) {
-          const eid = ev.openev_id || ev.id || ev.path || ev.name || Math.random().toString(36).slice(2);
-          entries.push({
-            id: `openev:${eid}`,
-            kind: 'openev',
-            caselist: 'openev',
-            caselistLabel: `OpenEv ${ev.year || year || ''}`.trim(),
-            school: ev.camp || '',
-            schoolLabel: ev.camp || 'OpenEv',
-            team: ev.lab || '',
-            teamLabel: ev.camp ? `${ev.camp}${ev.lab ? ` (${ev.lab})` : ''}` : 'OpenEv',
-            title: ev.name || ev.title || path.basename(ev.path || 'OpenEv File'),
-            snippet: [ev.tags, ev.camp, ev.lab, ev.year].filter(Boolean).join(' · '),
-            opponent: '',
-            judge: '',
-            side: '',
-            tournament: ev.camp || '',
-            round: '',
-            path: ev.path || '',
-            updatedAt: Date.parse(ev.updated_at || ev.created_at || '') || Date.now(),
-          });
-        }
-      })
-      .catch(() => {})
-  );
+  if (needOpenEv) {
+    tasks.push(
+      (async () => {
+        try {
+          const primaryEndpoint = year ? `/openev?year=${encodeURIComponent(String(year))}` : '/openev';
+          let data = await caselistJson(token, primaryEndpoint, { fetchImpl });
+          let list = Array.isArray(data) ? data : [];
+          if (list.length === 0 && !year) {
+            const fallbackYear = defaultOpenEvYear() - 1;
+            const fallback = await caselistJson(token, `/openev?year=${encodeURIComponent(String(fallbackYear))}`, { fetchImpl }).catch(() => []);
+            if (Array.isArray(fallback) && fallback.length > 0) list = fallback;
+          }
+          openevCount = list.length;
+          for (const ev of list) {
+            const evYear = Number(ev.year || year) || 0;
+            if (evYear > observedOpenEvYear) observedOpenEvYear = evYear;
+            const eid = ev.openev_id || ev.id || ev.path || ev.name || Math.random().toString(36).slice(2);
+            const campCode = String(ev.camp || '').trim();
+            const campLabel = OPENEV_CAMPS[campCode] || campCode;
+            const tags = parseOpenEvTags(ev.tags);
+            const docPath = String(ev.path || '').trim();
+            const title = String(ev.name || ev.title || '').trim() || humanizeFilename(docPath) || path.basename(docPath || 'OpenEv File');
+            const snippet = [
+              campLabel,
+              ev.lab ? String(ev.lab).trim() : '',
+              ...tags,
+              evYear ? String(evYear) : '',
+            ].filter(Boolean).join(' · ');
+
+            entries.push({
+              id: `openev:${eid}`,
+              kind: 'openev',
+              caselist: 'openev',
+              caselistLabel: evYear ? `OpenEv ${evYear}` : 'OpenEv',
+              school: campCode,
+              schoolLabel: campLabel || 'OpenEv',
+              team: ev.lab || '',
+              teamLabel: campLabel ? `${campLabel}${ev.lab ? ` (${ev.lab})` : ''}` : 'OpenEv',
+              title,
+              snippet,
+              opponent: '',
+              judge: '',
+              side: '',
+              tournament: campLabel || '',
+              round: '',
+              path: docPath,
+              updatedAt: Date.parse(ev.updated_at || ev.created_at || '') || Date.now(),
+            });
+          }
+          if (store && typeof store.setCache === 'function') {
+            await store.setCache('meta', 'sync:openev', Date.now(), SYNC_OPENEV_TTL_MS);
+          }
+        } catch { /* best-effort */ }
+      })()
+    );
+  }
 
   await Promise.all(tasks);
 
@@ -1241,22 +1480,60 @@ async function syncRecentAndOpenEv(token, { caselist, year } = {}, { store, fetc
     totalIndexed = res.total;
   }
 
-  return { recentCount, openevCount, totalIndexed };
+  // Enrich recently active teams with their full round reports & cites (uses 2,000/15m bucket, 0 search quota)
+  if (enrichTeams && maxEnrichTeams > 0 && recentTeamsMap.size > 0 && store) {
+    const sortedTeams = Array.from(recentTeamsMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    const toEnrich = [];
+    for (const tm of sortedTeams) {
+      if (toEnrich.length >= maxEnrichTeams) break;
+      const metaKey = `enriched:${tm.caselist}/${tm.school}/${tm.team}`.toLowerCase();
+      const recentlyDone = !force && typeof store.getCache === 'function'
+        ? await store.getCache('meta', metaKey)
+        : null;
+      if (!recentlyDone) toEnrich.push({ ...tm, metaKey });
+    }
+
+    await runWithConcurrency(toEnrich, 3, async (tm) => {
+      if (rateBuckets.api.remaining <= MIN_API_REMAINING_FOR_ENRICH) return;
+      try {
+        const res = await getTeam(token, tm.caselist, tm.school, tm.team, { store, fetchImpl });
+        if ((res.rounds && res.rounds.length > 0) || (res.cites && res.cites.length > 0)) {
+          enrichedTeams++;
+          if (typeof store.setCache === 'function') {
+            await store.setCache('meta', tm.metaKey, Date.now(), TEAM_ENRICH_TTL_MS);
+          }
+        }
+      } catch { /* skip team if unavailable */ }
+    });
+
+    if (typeof store.localIndexStats === 'function') {
+      const stats = await store.localIndexStats();
+      totalIndexed = stats.count;
+    }
+  }
+
+  return { recentCount, openevCount, enrichedTeams, totalIndexed, skipped: false };
 }
 
-// ---- Rate-Limit-Proof Live Wiki Search ----
+// ---- Unified Wiki Search (Local Library + Superset Cache + Batched Deep Search) ----
+
+// OpenCaselist's /v1/search rejects queries containing any of [|~^;?!&%$*+=] with HTTP 400.
+const CASELIST_FORBIDDEN_QUERY_CHARS_RE = /[|~^;?!&%$*+=]+/g;
 
 function formatSearchQuery(query) {
-  const trimmed = String(query || '').trim();
-  if (!trimmed) return '';
-  // Respect explicit Solr operators: quotes, wildcards, field queries, grouping, boolean operators
-  if (/["*~():]/.test(trimmed) || /\b(?:AND|OR|NOT)\b/.test(trimmed)) {
-    return trimmed;
+  const cleaned = String(query || '')
+    .replace(CASELIST_FORBIDDEN_QUERY_CHARS_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  // Preserve explicit quotes, grouping, field queries, and boolean operators
+  if (/["():]/.test(cleaned) || /\b(?:AND|OR|NOT)\b/.test(cleaned)) {
+    return cleaned;
   }
-  if (/\s+/.test(trimmed)) {
-    return `"${trimmed}"`;
+  if (/\s+/.test(cleaned)) {
+    return `"${cleaned}"`;
   }
-  return trimmed;
+  return cleaned;
 }
 
 function sleepAbortable(ms, signal) {
@@ -1294,20 +1571,37 @@ function cleanSnippet(s) {
 }
 
 function normalizeSearchHit(raw, idx = 0) {
-  const type = raw.type === 'cite' ? 'cite' : 'file';
-  const downloadPath = type === 'file'
+  const rawType = String(raw.type || '').toLowerCase();
+  const where = String(raw.download_path || raw.path || '').split('/')[0];
+  const rawCaselist = String(raw.caselist || raw.shard || raw.caselist_name || where || '').trim();
+  const isOpenEv = /^openev(?:[-_]?\d*)?$/i.test(rawCaselist) || /^openev$/i.test(where);
+  const type = rawType === 'team'
+    ? 'team'
+    : rawType === 'cite'
+      ? 'cite'
+      : isOpenEv
+        ? 'openev'
+        : 'file';
+  const downloadPath = (type === 'file' || type === 'openev')
     ? String(raw.download_path || raw.download_url || raw.opensource || '').trim()
     : '';
-  const where = String(raw.download_path || raw.path || '').split('/')[0];
-  const caselist = String(raw.caselist || raw.shard || raw.caselist_name || where || '').trim();
-  const caselistLabel = String(raw.caselist_display_name || caselist).trim();
+  const caselist = isOpenEv ? 'openev' : rawCaselist;
+  const caselistLabel = isOpenEv
+    ? String(raw.year ? `OpenEv ${raw.year}` : 'OpenEv')
+    : String(raw.caselist_display_name || caselist).trim();
   const school = String(raw.school || raw.school_name || '').trim();
   const team = String(raw.team || raw.team_name || '').trim();
   const teamLabel = String(raw.team_display_name || `${raw.school_display_name || school} ${team}`.trim()).trim();
-  const title = cleanSnippet(raw.title || raw.name || (downloadPath ? path.basename(downloadPath) : '') || 'Match');
+  const title = type === 'team'
+    ? cleanSnippet(teamLabel || raw.title || team || 'Team')
+    : cleanSnippet(raw.title || raw.name || (downloadPath ? path.basename(downloadPath) : '') || 'Match');
   const snippet = cleanSnippet(raw.snippet || raw.highlight || raw.content || raw.text || '');
   const id = String(
-    (type === 'file' ? downloadPath : (raw.path || raw.cite_id)) ||
+    (type === 'team'
+      ? `team:${caselist}/${school}/${team}`
+      : (type === 'file' || type === 'openev')
+        ? downloadPath
+        : (raw.path || raw.cite_id)) ||
     raw.id ||
     `${type}:${caselist}/${school}/${team}/${title}:${idx}`
   );
@@ -1327,19 +1621,28 @@ function normalizeSearchHit(raw, idx = 0) {
 }
 
 let activeSearchController = null;
+let activeSearchState = null; // { key, controller, promise }
 
 function cancelSearch() {
   if (activeSearchController) {
     activeSearchController.abort();
     activeSearchController = null;
+    activeSearchState = null;
     return true;
   }
   return false;
 }
 
+function toRemoteShard(name) {
+  if (/^openev$/i.test(name)) {
+    return `openev-${observedOpenEvYear || defaultOpenEvYear()}`;
+  }
+  return name;
+}
+
 async function searchWiki(
   token,
-  { query, caselists = [], includeLocal = true, onProgress, signal } = {},
+  { query, caselists = [], includeLocal = true, forceRefresh = false, onProgress, signal } = {},
   { store, fetchImpl = fetch } = {}
 ) {
   const rawQuery = String(query || '').trim();
@@ -1350,6 +1653,8 @@ async function searchWiki(
       fromCache: false,
       full: true,
       capped: false,
+      rateLimited: false,
+      waitMs: 0,
       rateLimit: getRateLimitStatus(),
       stopped: false,
     };
@@ -1358,25 +1663,93 @@ async function searchWiki(
   const caselistList = Array.from(
     new Set((Array.isArray(caselists) ? caselists : []).map((c) => String(c || '').trim()).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b));
+  const requestedLower = caselistList.map((c) => c.toLowerCase());
+  const requestedSet = new Set(requestedLower);
 
-  // 1. Instant zero-quota local index hits
+  // 1. Instant local index hits (OpenEv + recent disclosures + enriched active teams + scouted teams + discovered docs)
   let localHits = [];
   if (includeLocal && store && typeof store.searchLocalIndex === 'function') {
     const localRes = await store.searchLocalIndex({ query: rawQuery, caselists: caselistList });
     localHits = localRes.hits || [];
+    if (localHits.length > 0) {
+      onProgress?.({
+        status: 'local',
+        hits: [],
+        localHits,
+        fromCache: false,
+        rateLimit: getRateLimitStatus(),
+        done: 0,
+        total: 1,
+        waitingMs: 0,
+      });
+    }
   }
 
   const formatted = formatSearchQuery(rawQuery);
-  const cacheKey = `${formatted.toLowerCase()}::${caselistList.map((c) => c.toLowerCase()).join(',')}`;
+  if (!formatted) {
+    const rateLimit = getRateLimitStatus();
+    onProgress?.({
+      status: 'done',
+      hits: [],
+      localHits,
+      fromCache: false,
+      rateLimit,
+      done: 1,
+      total: 1,
+      waitingMs: 0,
+    });
+    return {
+      hits: [],
+      localHits,
+      fromCache: false,
+      full: true,
+      capped: false,
+      rateLimited: false,
+      waitMs: 0,
+      rateLimit,
+      stopped: false,
+    };
+  }
 
-  // 2. Check 30m disk cache first -> 0 quota!
-  if (store && typeof store.getCache === 'function') {
-    const cached = await store.getCache('search', cacheKey);
-    if (cached && Array.isArray(cached.hits)) {
+  const normalizedQuery = formatted.toLowerCase();
+  const cacheKey = `${normalizedQuery}::${requestedLower.join(',')}`;
+
+  // 2. Check persistent disk cache (exact key OR superset scope reuse) -> 0 API calls!
+  if (!forceRefresh && store) {
+    let cachedHits = null;
+    let cachedFull = true;
+    let cachedCapped = false;
+
+    if (typeof store.getCache === 'function') {
+      const exact = await store.getCache('search', cacheKey);
+      if (exact && Array.isArray(exact.hits)) {
+        cachedHits = exact.hits;
+        cachedFull = exact.full !== false;
+        cachedCapped = Boolean(exact.capped);
+      }
+    }
+
+    if (!cachedHits && requestedLower.length > 0 && typeof store.findCache === 'function') {
+      const superset = await store.findCache('search', (val) => {
+        if (!val || !Array.isArray(val.hits) || val.full !== true) return false;
+        if (val.query !== normalizedQuery) return false;
+        if (!Array.isArray(val.caselists)) return false;
+        if (val.caselists.length === 0) return true; // uncapped global search covers every circuit
+        const cachedSet = new Set(val.caselists.map((c) => String(c || '').toLowerCase()));
+        return requestedLower.every((c) => cachedSet.has(c));
+      });
+      if (superset) {
+        cachedHits = superset.hits.filter((h) => requestedSet.has(String(h.caselist || '').toLowerCase()));
+        cachedFull = true;
+        cachedCapped = false;
+      }
+    }
+
+    if (cachedHits) {
       const rateLimit = getRateLimitStatus();
       onProgress?.({
         status: 'done',
-        hits: cached.hits,
+        hits: cachedHits,
         localHits,
         fromCache: true,
         rateLimit,
@@ -1385,15 +1758,36 @@ async function searchWiki(
         waitingMs: 0,
       });
       return {
-        hits: cached.hits,
+        hits: cachedHits,
         localHits,
         fromCache: true,
-        full: cached.full !== false,
-        capped: Boolean(cached.capped),
+        full: cachedFull,
+        capped: cachedCapped,
+        rateLimited: false,
+        waitMs: 0,
         rateLimit,
         stopped: false,
       };
     }
+  }
+
+  // 3. Coalesce duplicate in-flight searches for the exact same query & scope
+  if (!forceRefresh && activeSearchState && activeSearchState.key === cacheKey && !activeSearchState.controller.signal.aborted) {
+    const shared = await activeSearchState.promise;
+    onProgress?.({
+      status: shared.stopped ? 'cancelled' : 'done',
+      hits: shared.hits,
+      localHits: localHits.length ? localHits : shared.localHits,
+      fromCache: shared.fromCache,
+      rateLimit: getRateLimitStatus(),
+      done: 1,
+      total: 1,
+      waitingMs: 0,
+    });
+    return {
+      ...shared,
+      localHits: localHits.length ? localHits : shared.localHits,
+    };
   }
 
   // Prepare abort controller linked to cancelSearch() and optional external signal
@@ -1406,157 +1800,204 @@ async function searchWiki(
     else signal.addEventListener('abort', externalAbort, { once: true });
   }
 
-  // Build shard groups: multi-shard OR reduces 4/min calls dramatically
-  const queue = [];
-  if (caselistList.length === 0) {
-    queue.push([]); // global search (no shard param)
-  } else {
-    for (let i = 0; i < caselistList.length; i += MAX_SHARDS_PER_GROUP) {
-      queue.push(caselistList.slice(i, i + MAX_SHARDS_PER_GROUP));
-    }
-  }
-
-  const hits = [];
-  const seenKeys = new Set();
-  let done = 0;
-  let total = queue.length;
-  let capped = false;
-  let stopped = false;
-
-  const emit = (status, waitingMs = 0) => {
-    onProgress?.({
-      status,
-      hits: hits.slice(),
-      localHits,
-      rateLimit: getRateLimitStatus(),
-      done,
-      total,
-      waitingMs,
-    });
-  };
-
-  emit('searching', 0);
-
-  try {
-    while (queue.length > 0) {
-      if (controller.signal.aborted) {
-        stopped = true;
-        break;
+  const runSearch = async () => {
+    // Build remote circuit groups: multi-circuit OR batches up to 6 circuits into a single request
+    const remoteShards = Array.from(new Set(caselistList.map(toRemoteShard)));
+    const queue = [];
+    if (remoteShards.length === 0) {
+      queue.push([]); // global search (no shard param)
+    } else {
+      for (let i = 0; i < remoteShards.length; i += MAX_SHARDS_PER_GROUP) {
+        queue.push(remoteShards.slice(i, i + MAX_SHARDS_PER_GROUP));
       }
+    }
 
-      const group = queue.shift();
+    const hits = [];
+    const seenKeys = new Set();
+    let done = 0;
+    let total = queue.length;
+    let capped = false;
+    let stopped = false;
+    let rateLimited = false;
+    let rateLimitWaitMs = 0;
 
-      // Wait cleanly for rate-limit slot before firing
-      let waitMs = getSearchWaitMs();
-      if (waitMs > 0) {
-        emit('waiting', waitMs);
-        const aborted = await sleepAbortable(waitMs, controller.signal);
-        if (aborted) {
+    const emit = (status, waitingMs = 0) => {
+      onProgress?.({
+        status,
+        hits: hits.slice(),
+        localHits,
+        rateLimit: getRateLimitStatus(),
+        done,
+        total,
+        waitingMs,
+      });
+    };
+
+    emit('searching', 0);
+
+    try {
+      while (queue.length > 0) {
+        if (controller.signal.aborted) {
           stopped = true;
           break;
         }
-      }
 
-      const shardExpr = group.length === 0
-        ? ''
-        : group.length === 1
-          ? group[0]
-          : `(${group.join(' OR ')})`;
+        const group = queue.shift();
 
-      const qs = new URLSearchParams({ q: formatted });
-      if (shardExpr) qs.set('shard', shardExpr);
-      const endpoint = `/search?${qs.toString()}`;
-
-      let rows = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        recentSearches.push(Date.now());
-        try {
-          const data = await caselistJson(token, endpoint, {
-            bucket: 'search',
-            fetchImpl,
-            signal: controller.signal,
-          });
-          rows = Array.isArray(data)
-            ? data
-            : Array.isArray(data?.docs)
-              ? data.docs
-              : Array.isArray(data?.results)
-                ? data.results
-                : [];
-          break;
-        } catch (err) {
-          if (controller.signal.aborted || err.name === 'AbortError') {
+        // Pace cleanly if upstream rate-limit window is cooling down
+        const waitMs = getSearchWaitMs();
+        if (waitMs > 0) {
+          emit('waiting', waitMs);
+          const aborted = await sleepAbortable(waitMs, controller.signal);
+          if (aborted) {
             stopped = true;
             break;
           }
-          if (err.message === 'rate_limited' && attempt === 0) {
-            const backoff = err.waitMs || getSearchWaitMs() || 15_000;
-            emit('waiting', backoff);
-            const aborted = await sleepAbortable(backoff, controller.signal);
-            if (aborted) {
+        }
+
+        const shardExpr = group.length === 0
+          ? ''
+          : group.length === 1
+            ? group[0]
+            : `(${group.join(' OR ')})`;
+
+        const qs = new URLSearchParams({ q: formatted });
+        if (shardExpr) qs.set('shard', shardExpr);
+        const endpoint = `/search?${qs.toString()}`;
+
+        let rows = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          recentSearches.push(Date.now());
+          try {
+            const data = await caselistJson(token, endpoint, {
+              bucket: 'search',
+              fetchImpl,
+              signal: controller.signal,
+            });
+            rows = Array.isArray(data)
+              ? data
+              : Array.isArray(data?.docs)
+                ? data.docs
+                : Array.isArray(data?.results)
+                  ? data.results
+                  : [];
+            break;
+          } catch (err) {
+            if (controller.signal.aborted || err.name === 'AbortError') {
               stopped = true;
               break;
             }
-            continue;
+            if (err.message === 'rate_limited') {
+              const backoff = err.waitMs || getSearchWaitMs() || 15_000;
+              if (attempt === 0) {
+                emit('waiting', backoff);
+                const aborted = await sleepAbortable(backoff, controller.signal);
+                if (aborted) {
+                  stopped = true;
+                  break;
+                }
+                continue;
+              }
+              rateLimited = true;
+              rateLimitWaitMs = backoff;
+              break;
+            }
+            throw err;
           }
-          throw err;
         }
-      }
 
-      if (stopped || rows === null) break;
+        if (stopped || rateLimited || rows === null) break;
 
-      // Adaptive heavy-shard splitting: if a multi-shard group hit Solr's 100-row cap, split in half
-      if (rows.length >= SEARCH_ROW_CAP && group.length > 1) {
-        const mid = Math.ceil(group.length / 2);
-        const left = group.slice(0, mid);
-        const right = group.slice(mid);
-        queue.unshift(left, right);
-        total += 1; // replacing 1 group with 2 -> net +1
-        emit('splitting', 0);
-        continue;
-      }
-
-      if (rows.length >= SEARCH_ROW_CAP) {
-        capped = true;
-      }
-
-      for (let i = 0; i < rows.length; i++) {
-        const norm = normalizeSearchHit(rows[i], hits.length + i);
-        const dedupKey = norm.path
-          ? `p:${norm.path.toLowerCase()}`
-          : `k:${norm.caselist}|${norm.school}|${norm.team}|${norm.title}|${norm.snippet.slice(0, 80)}`.toLowerCase();
-        if (!seenKeys.has(dedupKey)) {
-          seenKeys.add(dedupKey);
-          hits.push(norm);
+        // Adaptive splitting: if a multi-circuit batch hit the 100-row cap, split in half
+        if (rows.length >= SEARCH_ROW_CAP && group.length > 1) {
+          const mid = Math.ceil(group.length / 2);
+          const left = group.slice(0, mid);
+          const right = group.slice(mid);
+          queue.unshift(left, right);
+          total += 1; // replacing 1 group with 2 -> net +1
+          emit('splitting', 0);
+          continue;
         }
-      }
 
-      done++;
-      emit(queue.length > 0 ? 'searching' : 'done', 0);
+        if (rows.length >= SEARCH_ROW_CAP) {
+          capped = true;
+        }
+
+        for (let i = 0; i < rows.length; i++) {
+          const norm = normalizeSearchHit(rows[i], hits.length + i);
+          const dedupKey = norm.path
+            ? `p:${norm.path.toLowerCase()}`
+            : norm.type === 'team'
+              ? `t:${norm.id.toLowerCase()}`
+              : `k:${norm.caselist}|${norm.school}|${norm.team}|${norm.title}|${norm.snippet.slice(0, 80)}`.toLowerCase();
+          if (!seenKeys.has(dedupKey)) {
+            seenKeys.add(dedupKey);
+            hits.push(norm);
+          }
+        }
+
+        done++;
+        emit(queue.length > 0 ? 'searching' : 'done', 0);
+      }
+    } finally {
+      if (activeSearchController === controller) activeSearchController = null;
+      if (activeSearchState?.controller === controller) activeSearchState = null;
+      if (signal) signal.removeEventListener('abort', externalAbort);
     }
-  } finally {
-    if (activeSearchController === controller) activeSearchController = null;
-    if (signal) signal.removeEventListener('abort', externalAbort);
-  }
 
-  const full = !stopped && !capped;
-  if (!stopped && store && typeof store.setCache === 'function') {
-    await store.setCache('search', cacheKey, { hits, full, capped });
-  }
+    const full = !stopped && !capped && !rateLimited;
+    if (!stopped && !rateLimited && store && typeof store.setCache === 'function') {
+      await store.setCache('search', cacheKey, {
+        query: normalizedQuery,
+        caselists: caselistList,
+        hits,
+        full,
+        capped,
+      });
+    }
 
-  const rateLimit = getRateLimitStatus();
-  if (stopped) emit('cancelled', 0);
-  else emit('done', 0);
+    // Feed discovered live hits back into the persistent local library so future searches find them instantaneously
+    if (hits.length > 0 && store && typeof store.upsertLocalEntries === 'function') {
+      try {
+        const now = Date.now();
+        const localEntries = hits.map((h) => ({
+          id: h.id,
+          kind: h.type,
+          caselist: h.caselist,
+          caselistLabel: h.caselistLabel || h.caselist,
+          school: h.school,
+          schoolLabel: h.school,
+          team: h.team,
+          teamLabel: h.teamLabel,
+          title: h.title,
+          snippet: h.snippet,
+          path: h.path || '',
+          updatedAt: now,
+        }));
+        await store.upsertLocalEntries(localEntries);
+      } catch { /* best-effort persistence */ }
+    }
 
-  return {
-    hits,
-    localHits,
-    fromCache: false,
-    full,
-    capped,
-    rateLimit,
-    stopped,
+    const rateLimit = getRateLimitStatus();
+    if (stopped) emit('cancelled', 0);
+    else emit('done', 0);
+
+    return {
+      hits,
+      localHits,
+      fromCache: false,
+      full,
+      capped,
+      rateLimited,
+      waitMs: rateLimitWaitMs,
+      rateLimit,
+      stopped,
+    };
   };
+
+  const promise = runSearch();
+  activeSearchState = { key: cacheKey, controller, promise };
+  return promise;
 }
 
 // ---- Download & Upload ----
@@ -1761,6 +2202,9 @@ module.exports = {
   compareCaselistRounds,
   sortCaselistRounds,
   formatSearchQuery,
+  parseOpenEvTags,
+  humanizeFilename,
+  defaultOpenEvYear,
   getRounds,
   listCaselists,
   listSchools,
