@@ -22,6 +22,8 @@ export interface TabroomRound {
   judgeId?: string | null;
   room?: string;
   startTime?: string | null;
+  date?: string | null;
+  year?: number | null;
   current?: boolean;
   manual?: boolean;
 }

@@ -12,7 +12,14 @@ const caselistMod = require('../electron/debate/caselist.cjs');
 const ipcMod = require('../electron/debate/ipc.cjs');
 
 const { createDebateStore } = storeMod;
-const { TABROOM_PARTITION, parseStudentRoundsHtml, parseParadigmHtml, summarizeParadigm } = tabroomMod;
+const {
+  TABROOM_PARTITION,
+  normalizeRoundDate,
+  extractRoundYear,
+  parseStudentRoundsHtml,
+  parseParadigmHtml,
+  summarizeParadigm,
+} = tabroomMod;
 const {
   MAX_UPLOAD_BYTES,
   getRateLimitStatus,
@@ -22,6 +29,7 @@ const {
   schoolScore,
   pickTeam,
   parseReport,
+  getRounds,
   searchTeamsZeroQuota,
   scoutOpponent,
   searchWiki,
@@ -307,6 +315,7 @@ describe('Tabroom HTML parsers (tabroom.cjs)', () => {
         judgeId: '15555',
         room: 'Rm 204',
         startTime: '10:30 AM',
+        year: 2026,
         current: true,
       }),
     );
@@ -319,7 +328,170 @@ describe('Tabroom HTML parsers (tabroom.cjs)', () => {
         judge: 'Jane Doe',
         judgeId: null,
         room: 'Rm 101',
+        year: null,
         current: false,
+      }),
+    );
+  });
+
+  it('extracts date and year metadata from Tabroom HTML columns, <time> attrs, and year headings', () => {
+    expect(normalizeRoundDate('2025-01-01 00:00:00')).toBe('2025-01-01');
+    expect(normalizeRoundDate('Nov 22, 2025 10:30 AM')).toBe('2025-11-22');
+    expect(normalizeRoundDate('11/15/2024')).toBe('2024-11-15');
+    expect(extractRoundYear('2025-01-01 00:00:00')).toBe(2025);
+    expect(extractRoundYear('TOC 2026')).toBe(2026);
+    expect(extractRoundYear('Citron Debate + Speech Series 5')).toBeNull();
+
+    const html = `
+      <html>
+        <body>
+          <h2>2024–2025 Season</h2>
+          <h3>Glenbrooks</h3>
+          <table>
+            <thead>
+              <tr><th>Round</th><th>Side</th><th>Opponent</th><th>Judge</th><th>Date</th><th>Start</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>3</td>
+                <td>Aff</td>
+                <td>Lexington AB</td>
+                <td>Patel</td>
+                <td><time datetime="2024-11-23T14:00:00Z">11/23/2024</time></td>
+                <td>2:00 PM</td>
+              </tr>
+              <tr>
+                <td>4</td>
+                <td>Neg</td>
+                <td>Greenhill XY</td>
+                <td>Lee</td>
+                <td></td>
+                <td>4:30 PM</td>
+              </tr>
+            </tbody>
+          </table>
+          <h3>2023</h3>
+          <table>
+            <thead>
+              <tr><th>Tournament</th><th>Round</th><th>Side</th><th>Opponent</th><th>Year</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Harvard</td>
+                <td>Octas</td>
+                <td>Aff</td>
+                <td>Bronx Science KL</td>
+                <td>2023</td>
+              </tr>
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const parsed = parseStudentRoundsHtml(html);
+    expect(parsed.rounds).toHaveLength(3);
+    expect(parsed.rounds[0]).toEqual(
+      expect.objectContaining({
+        tournament: 'Glenbrooks',
+        round: '3',
+        date: '2024-11-23',
+        year: 2024,
+        startTime: '2:00 PM',
+      }),
+    );
+    // Falls back to preceding season heading when cell date is blank
+    expect(parsed.rounds[1]).toEqual(
+      expect.objectContaining({
+        tournament: 'Glenbrooks',
+        round: '4',
+        date: null,
+        year: 2024,
+      }),
+    );
+    // Year-only heading ("2023") is not used as tournament name; Year column sets year cleanly
+    expect(parsed.rounds[2]).toEqual(
+      expect.objectContaining({
+        tournament: 'Harvard',
+        round: 'Octas',
+        year: 2023,
+      }),
+    );
+  });
+
+  it('preserves SQL start_time date/year in getRounds and avoids merging same tournament across different years', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/tabroom/rounds?current=true')) {
+        return mockResponse([]);
+      }
+      if (url.includes('/tabroom/rounds')) {
+        return mockResponse([
+          {
+            id: 101,
+            tournament: 'John Lewis SVUDL',
+            round: '1',
+            side: 'A',
+            opponent: 'Bergen SS',
+            judge: 'Burke',
+            start_time: '2025-10-18 09:00:00',
+          },
+          {
+            id: 102,
+            tournament: 'John Lewis SVUDL',
+            round: '1',
+            side: 'N',
+            opponent: 'Bergen SS',
+            judge: 'Smith',
+            start_time: '2024-10-19 09:00:00',
+          },
+        ]);
+      }
+      if (url.includes('user/student/index.mhtml')) {
+        return mockResponse(`
+          <html><body>
+            <h3>John Lewis SVUDL</h3>
+            <table>
+              <thead><tr><th>Round</th><th>Side</th><th>Opponent</th><th>Judge</th><th>Room</th><th>Date</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>1</td><td>Aff</td><td>Bergen SS</td>
+                  <td><a href="/index/paradigm.mhtml?judge_person_id=991">Burke</a></td>
+                  <td>Rm 301</td>
+                  <td>2025-10-18</td>
+                </tr>
+              </tbody>
+            </table>
+          </body></html>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const res = await getRounds(
+      { caselistToken: 'tok', tabroomCookies: 'TabroomToken=abc' },
+      { fetchImpl, minGapMs: 0 },
+    );
+
+    expect(res.rounds).toHaveLength(2);
+    expect(res.rounds[0]).toEqual(
+      expect.objectContaining({
+        id: '101',
+        tournament: 'John Lewis SVUDL',
+        date: '2025-10-18',
+        year: 2025,
+        room: 'Rm 301',
+        judgeId: '991',
+      }),
+    );
+    // 2024 round must NOT inherit 2025 round's room or judgeId
+    expect(res.rounds[1]).toEqual(
+      expect.objectContaining({
+        id: '102',
+        tournament: 'John Lewis SVUDL',
+        date: '2024-10-19',
+        year: 2024,
+        room: '',
+        judgeId: null,
       }),
     );
   });

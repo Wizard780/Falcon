@@ -4,6 +4,8 @@ const path = require('node:path');
 const {
   TABROOM_STUDENT_URL,
   fetchTabroomPage,
+  normalizeRoundDate,
+  extractRoundYear,
   parseStudentRoundsHtml,
   stripHtml,
 } = require('./tabroom.cjs');
@@ -628,7 +630,18 @@ function normalizeApiRound(r, idx = 0) {
     ? String(r.judge_person_id)
     : (r.judgeId != null ? String(r.judgeId) : null);
   const room = String(r.room || r.room_name || '').trim();
-  const startTime = String(r.start_time || r.startTime || r.time || r.date || '').trim();
+  const rawStart = r.start_time ?? r.startTime ?? r.time ?? '';
+  const rawDate = r.date ?? r.round_date ?? r.tourn_start ?? r.start_date ?? r.created_at ?? '';
+  const startTime = typeof rawStart === 'number' && Number.isFinite(rawStart)
+    ? new Date(rawStart > 1e12 ? rawStart : rawStart * 1000).toISOString()
+    : String(rawStart || rawDate || '').trim();
+  const date = normalizeRoundDate(rawDate) || normalizeRoundDate(rawStart) || normalizeRoundDate(startTime) || null;
+  const year = extractRoundYear(r.year)
+    ?? extractRoundYear(date)
+    ?? extractRoundYear(rawDate)
+    ?? extractRoundYear(rawStart)
+    ?? extractRoundYear(startTime)
+    ?? extractRoundYear(tournament);
   const id = String(r.id || r.round_id || `cl:${tournament}|${round}|${opponent}|${idx}`);
   return {
     id,
@@ -640,6 +653,8 @@ function normalizeApiRound(r, idx = 0) {
     judgeId,
     room,
     startTime,
+    date,
+    year,
     current: Boolean(r.current),
   };
 }
@@ -648,12 +663,14 @@ function roundMatchKey(r) {
   const t = String(r.tournament || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const rd = String(r.round || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const opp = String(r.opponent || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return { t, rd, opp };
+  const year = r.year != null ? Number(r.year) : null;
+  return { t, rd, opp, year };
 }
 
 function roundsLikelyMatch(a, b) {
   const ka = roundMatchKey(a);
   const kb = roundMatchKey(b);
+  if (ka.year && kb.year && ka.year !== kb.year) return false;
   if (ka.rd && kb.rd && ka.rd !== kb.rd) return false;
   if (ka.opp && kb.opp && (ka.opp === kb.opp || ka.opp.includes(kb.opp) || kb.opp.includes(ka.opp))) {
     return true;
@@ -691,7 +708,7 @@ async function getRounds(auth, { fetchImpl = fetch, minGapMs = 350 } = {}) {
     }
   }
 
-  // Enrich with Tabroom student HTML (room, judgeId, HTML-only current rounds)
+  // Enrich with Tabroom student HTML (room, judgeId, date/year, HTML-only current rounds)
   if (auth.tabroomCookies) {
     try {
       const res = await fetchTabroomPage(TABROOM_STUDENT_URL, {
@@ -709,6 +726,8 @@ async function getRounds(auth, { fetchImpl = fetch, minGapMs = 350 } = {}) {
             if (!match.judgeId && hr.judgeId) match.judgeId = hr.judgeId;
             if (!match.judge && hr.judge) match.judge = hr.judge;
             if (!match.startTime && hr.startTime) match.startTime = hr.startTime;
+            if (!match.date && hr.date) match.date = hr.date;
+            if (match.year == null && hr.year != null) match.year = hr.year;
             if (hr.current) match.current = true;
           } else if (hr.current || !apiRounds.length) {
             apiRounds.push(hr);

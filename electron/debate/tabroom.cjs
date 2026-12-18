@@ -288,6 +288,124 @@ function extractStudentName(html) {
   return '';
 }
 
+const MONTH_MAP = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+const YEAR_HEADING_RE = /^(?:199\d|20\d{2})(?:\s*[-–—/]\s*(?:(?:199\d|20)?\d{2}))?(?:\s+season)?$/i;
+
+function isValidCalendarDate(year, month, day) {
+  if (!Number.isInteger(year) || year < 1990 || year > 2100) return false;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return false;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function formatIsoDate(year, month, day) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function normalizeRoundDate(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw >= 1990 && raw <= 2100) return null;
+    const ms = raw > 1e12 ? raw : (raw >= 946684800 && raw <= 4102444800 ? raw * 1000 : NaN);
+    if (!Number.isFinite(ms)) return null;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+
+  const s = String(raw).trim();
+  if (!s) return null;
+
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s);
+    const ms = s.length >= 13 ? n : n * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      const y = d.getUTCFullYear();
+      if (y >= 1990 && y <= 2100) return formatIsoDate(y, d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD (Tabroom SQL datetime & ISO-8601 without timezone shift)
+  let m = s.match(/(?:^|[^\d])((?:19|20)\d{2})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])(?=$|[^\d])/);
+  if (m) {
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    if (isValidCalendarDate(y, mo, d)) return formatIsoDate(y, mo, d);
+  }
+
+  // US MM/DD/YYYY or MM/DD/YY
+  m = s.match(/(?:^|[^\d])(0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])[-/]((?:19|20)?\d{2})(?=$|[^\d])/);
+  if (m) {
+    const mo = Number(m[1]), d = Number(m[2]);
+    let y = Number(m[3]);
+    if (m[3].length === 2) y += y <= 50 ? 2000 : 1900;
+    if (isValidCalendarDate(y, mo, d)) return formatIsoDate(y, mo, d);
+  }
+
+  // Month Day, Year (e.g. "Nov 22, 2025")
+  m = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:,|\s)+\s*((?:19|20)\d{2})\b/i);
+  if (m) {
+    const mo = MONTH_MAP[m[1].toLowerCase()];
+    const d = Number(m[2]);
+    const y = Number(m[3]);
+    if (mo && isValidCalendarDate(y, mo, d)) return formatIsoDate(y, mo, d);
+  }
+
+  // Day Month Year (e.g. "22 Nov 2025")
+  m = s.match(/\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:,|\s)+\s*((?:19|20)\d{2})\b/i);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = MONTH_MAP[m[2].toLowerCase()];
+    const y = Number(m[3]);
+    if (mo && isValidCalendarDate(y, mo, d)) return formatIsoDate(y, mo, d);
+  }
+
+  return null;
+}
+
+function extractRoundYear(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const int = Math.trunc(raw);
+    if (int >= 1990 && int <= 2100 && int === raw) return int;
+    const normDate = normalizeRoundDate(raw);
+    return normDate ? Number(normDate.slice(0, 4)) : null;
+  }
+
+  const s = String(raw).trim();
+  if (!s) return null;
+
+  const normDate = normalizeRoundDate(s);
+  if (normDate) return Number(normDate.slice(0, 4));
+
+  const m = s.match(/(?:^|[^\d])((?:199\d|20\d{2}))(?=$|[^\d])/);
+  if (m) {
+    const y = Number(m[1]);
+    if (y >= 1990 && y <= 2100) return y;
+  }
+  return null;
+}
+
+function extractAttrDateHint(htmlChunk) {
+  if (!htmlChunk) return '';
+  const m = String(htmlChunk).match(/(?:datetime|data-sort|data-date|data-timestamp)=["']([^"']+)["']/i);
+  return m ? decodeEntities(m[1]).trim() : '';
+}
+
 function mapRoundColumns(headerCells) {
   const cols = {
     tournament: -1,
@@ -297,6 +415,8 @@ function mapRoundColumns(headerCells) {
     judge: -1,
     room: -1,
     startTime: -1,
+    date: -1,
+    year: -1,
   };
   headerCells.forEach((raw, idx) => {
     const h = raw.toLowerCase();
@@ -306,7 +426,9 @@ function mapRoundColumns(headerCells) {
     else if (cols.opponent < 0 && /\b(opp|opponent|vs|versus|entries|entry|pairing|code)\b/.test(h)) cols.opponent = idx;
     else if (cols.judge < 0 && /\b(judge|judges|panel|critic)\b/.test(h)) cols.judge = idx;
     else if (cols.room < 0 && /\b(room|loc|location|flight)\b/.test(h)) cols.room = idx;
-    else if (cols.startTime < 0 && /\b(start|time|sched|date)\b/.test(h)) cols.startTime = idx;
+    else if (cols.year < 0 && /\b(year|season)\b/.test(h)) cols.year = idx;
+    else if (cols.date < 0 && /\b(date|dates)\b/.test(h)) cols.date = idx;
+    else if (cols.startTime < 0 && /\b(start|time|sched)\b/.test(h)) cols.startTime = idx;
   });
   return cols;
 }
@@ -348,25 +470,68 @@ function parseStudentRoundsHtml(html) {
     const matchedCols = [cols.round, cols.side, cols.opponent, cols.judge, cols.room].filter((i) => i >= 0).length;
     if (matchedCols < 2) continue;
 
-    // Inspect preceding HTML for tournament heading and current/past section cues
-    const before = source.slice(Math.max(0, tableIndex - 1500), tableIndex);
-    const headings = [];
-    const hRe = /<h[2-5][^>]*>([\s\S]*?)<\/h[2-5]>/gi;
-    let hMatch;
-    while ((hMatch = hRe.exec(before)) !== null) headings.push(stripHtml(hMatch[1]));
-    let fallbackTournament = '';
-    for (let i = headings.length - 1; i >= 0; i--) {
-      const h = headings[i];
-      if (h && !GENERIC_HEADINGS.has(h.toLowerCase())) {
-        fallbackTournament = h;
-        break;
+    // Inspect preceding HTML for tournament heading, year/date cues, and current/past section cues.
+    // Restrict tournament-level headings to text after any previous </table> so prior tables never bleed into this one.
+    const beforeFull = source.slice(Math.max(0, tableIndex - 1500), tableIndex);
+    const lastPrevTableEnd = beforeFull.toLowerCase().lastIndexOf('</table>');
+    const before = lastPrevTableEnd >= 0 ? beforeFull.slice(lastPrevTableEnd + '</table>'.length) : beforeFull;
+
+    const extractHeadings = (chunk) => {
+      const list = [];
+      const hRe = /<h[2-5][^>]*>([\s\S]*?)<\/h[2-5]>/gi;
+      let hMatch;
+      while ((hMatch = hRe.exec(chunk)) !== null) {
+        list.push({ text: stripHtml(hMatch[1]), endIndex: hMatch.index + hMatch[0].length });
       }
+      return list;
+    };
+
+    const headings = extractHeadings(before);
+    let fallbackTournament = '';
+    let fallbackDate = null;
+    let fallbackYear = null;
+    for (let i = headings.length - 1; i >= 0; i--) {
+      const h = headings[i].text;
+      if (!h) continue;
+      if (YEAR_HEADING_RE.test(h)) {
+        if (fallbackYear == null) fallbackYear = extractRoundYear(h);
+        continue;
+      }
+      if (GENERIC_HEADINGS.has(h.toLowerCase())) {
+        // Stop before crossing an explicit section boundary (e.g. "Past Results" -> previous section)
+        if (fallbackTournament) break;
+        continue;
+      }
+      if (!fallbackTournament) {
+        fallbackTournament = h;
+        if (!fallbackDate) fallbackDate = normalizeRoundDate(h);
+        if (fallbackYear == null) fallbackYear = extractRoundYear(h);
+      }
+    }
+    // Allow an outer season/year-only heading above multiple tables (stopping at generic section headings)
+    if (fallbackYear == null && lastPrevTableEnd >= 0) {
+      const fullHeadings = extractHeadings(beforeFull);
+      for (let i = fullHeadings.length - 1; i >= 0; i--) {
+        const h = fullHeadings[i].text;
+        if (!h) continue;
+        if (YEAR_HEADING_RE.test(h)) {
+          fallbackYear = extractRoundYear(h);
+          break;
+        }
+        if (GENERIC_HEADINGS.has(h.toLowerCase())) break;
+      }
+    }
+    if (!fallbackDate && headings.length > 0) {
+      const afterLastHeading = before.slice(headings[headings.length - 1].endIndex);
+      const attrHint = extractAttrDateHint(afterLastHeading);
+      fallbackDate = normalizeRoundDate(attrHint) || normalizeRoundDate(stripHtml(afterLastHeading));
+      if (fallbackYear == null && fallbackDate) fallbackYear = extractRoundYear(fallbackDate);
     }
 
     const insideCurrentDiv = currentStart >= 0 && tableIndex >= currentStart && tableIndex <= currentEnd;
     const attrCurrent = /\bcurrent\b/i.test(tableAttrs);
-    const headingCurrent = headings.some((h) => /\bcurrent\b/i.test(h)) && !headings.some((h) => /\bpast\b/i.test(h));
-    const headingPast = headings.some((h) => /\bpast\b/i.test(h));
+    const headingCurrent = headings.some((h) => /\bcurrent\b/i.test(h.text)) && !headings.some((h) => /\bpast\b/i.test(h.text));
+    const headingPast = headings.some((h) => /\bpast\b/i.test(h.text));
     const isCurrent = Boolean(insideCurrentDiv || attrCurrent || (headingCurrent && !headingPast));
 
     for (let i = headerRowIdx + 1; i < rows.length; i++) {
@@ -388,7 +553,26 @@ function parseStudentRoundsHtml(html) {
       const opponent = getText(cols.opponent);
       const judge = getText(cols.judge);
       const room = getText(cols.room);
-      const startTime = getText(cols.startTime);
+      const rawDateText = getText(cols.date);
+      const rawDateAttr = extractAttrDateHint(getRaw(cols.date));
+      const rawStartText = getText(cols.startTime);
+      const rawStartAttr = extractAttrDateHint(getRaw(cols.startTime));
+      const rawYearText = getText(cols.year);
+
+      const startTime = rawStartText || rawDateText;
+      const date = normalizeRoundDate(rawDateAttr)
+        || normalizeRoundDate(rawDateText)
+        || normalizeRoundDate(rawStartAttr)
+        || normalizeRoundDate(rawStartText)
+        || fallbackDate
+        || null;
+      const year = extractRoundYear(rawYearText)
+        ?? extractRoundYear(date)
+        ?? extractRoundYear(rawStartAttr)
+        ?? extractRoundYear(rawStartText)
+        ?? extractRoundYear(tournament)
+        ?? fallbackYear
+        ?? null;
 
       if (!round && !opponent && !judge && !room) continue;
 
@@ -396,7 +580,8 @@ function parseStudentRoundsHtml(html) {
       const jidMatch = judgeSource.match(/judge_person_id=(\d+)/i);
       const judgeId = jidMatch ? jidMatch[1] : null;
 
-      const key = `${tournament}|${round}|${side}|${opponent}|${judge}|${room}`.toLowerCase();
+      const dateKey = date || (year != null ? String(year) : '');
+      const key = `${tournament}|${round}|${side}|${opponent}|${judge}|${room}${dateKey ? `|${dateKey}` : ''}`.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
 
@@ -411,6 +596,8 @@ function parseStudentRoundsHtml(html) {
         judgeId,
         room,
         startTime,
+        date,
+        year,
         current: isCurrent,
       });
     }
@@ -1009,6 +1196,8 @@ module.exports = {
   clearPartitionCookies,
   decodeEntities,
   stripHtml,
+  normalizeRoundDate,
+  extractRoundYear,
   parseStudentRoundsHtml,
   parseParadigmHtml,
   summarizeParadigm,

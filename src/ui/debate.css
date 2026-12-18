@@ -955,13 +955,462 @@ button.jp-pill:hover { filter: brightness(1.08); }
   user-select: text;
 }
 
+/* ---------- BoardUI-inspired Accordion (.acc-*) ---------- */
+.acc-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.acc-v-divided > .acc-item + .acc-item {
+  border-top: 1px solid var(--u-line);
+}
+
+.acc-v-contained {
+  gap: 3px;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--u-well);
+  box-shadow: inset 0 0 0 1px var(--u-line);
+}
+
+.acc-v-separated {
+  gap: 6px;
+}
+
+.acc-item {
+  min-width: 0;
+  transition: background 180ms ease-out;
+}
+.acc-item[data-disabled] {
+  opacity: .5;
+}
+
+.acc-item-contained {
+  border-radius: 10px;
+  background: var(--u-card);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-line) 75%, transparent);
+}
+.acc-item-contained[data-expanded] {
+  background: color-mix(in srgb, var(--u-raised) 55%, var(--u-card));
+}
+
+.acc-item-separated {
+  border-radius: 10px;
+  background: var(--u-card);
+  box-shadow: inset 0 0 0 1px var(--u-line);
+}
+
+.acc-heading {
+  margin: 0;
+  display: flex;
+  font: inherit;
+}
+
+.acc-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  color: var(--u-tx);
+  cursor: pointer;
+  outline: none;
+  transition: background 160ms ease-out, color 160ms ease-out;
+}
+.acc-trigger:disabled {
+  cursor: not-allowed;
+}
+
+.acc-trigger-divided {
+  padding: 9px 4px;
+  border-radius: 7px;
+}
+.acc-trigger-divided:hover:not(:disabled) {
+  background: var(--u-hover);
+}
+
+.acc-trigger-contained {
+  padding: 9px 10px;
+  border-radius: 10px;
+}
+.acc-trigger-contained:hover:not(:disabled) {
+  background: var(--u-hover);
+}
+
+.acc-trigger-separated {
+  padding: 9px 11px;
+  border-radius: 10px;
+}
+.acc-trigger-separated:hover:not(:disabled) {
+  background: var(--u-hover);
+}
+
+.db-drawer .acc-trigger:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--ink-ui);
+}
+
+.acc-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--u-tx2);
+}
+
+.acc-trigger-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.acc-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--u-tx);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.acc-badge-slot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.acc-desc {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--u-mut);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acc-meta {
+  flex: none;
+  font: 500 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--u-mut);
+  white-space: nowrap;
+}
+
+.acc-indicator {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--u-mut);
+  transition: transform 300ms var(--u-ease), color 300ms var(--u-ease);
+}
+.acc-trigger:hover:not(:disabled) > .acc-indicator {
+  color: var(--u-tx2);
+}
+.acc-item[data-expanded] > .acc-heading > .acc-trigger > .acc-indicator {
+  color: var(--u-tx);
+}
+.acc-item[data-expanded] > .acc-heading > .acc-trigger > .acc-indicator-chevron {
+  transform: rotate(180deg);
+}
+.acc-item[data-expanded] > .acc-heading > .acc-trigger > .acc-indicator-plus {
+  transform: rotate(45deg);
+}
+
+/* Smooth CSS Grid 0fr <-> 1fr height transition so nested accordions never clip */
+.acc-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 300ms var(--u-ease);
+}
+.acc-item[data-expanded] > .acc-panel {
+  grid-template-rows: 1fr;
+}
+
+.acc-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* BoardUI-inspired inner content reveal (direct-child scoped for nested accordions) */
+.acc-content {
+  opacity: 0;
+  transform: translateY(-4px);
+  filter: blur(4px);
+  transition:
+    opacity 300ms var(--u-ease),
+    transform 300ms var(--u-ease),
+    filter 300ms var(--u-ease);
+}
+.acc-item[data-expanded] > .acc-panel > .acc-panel-inner > .acc-content {
+  opacity: 1;
+  transform: translateY(0);
+  filter: blur(0px);
+}
+
+.acc-content-divided {
+  padding: 2px 0 10px;
+}
+.acc-content-contained {
+  padding: 0 8px 8px;
+}
+.acc-content-separated {
+  padding: 0 10px 10px;
+}
+
+/* ---------- Tabroom Rounds Filters & Grouped Rows ---------- */
+.db-rounds-card {
+  gap: 9px;
+}
+
+.db-rounds-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.db-mini-action {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: 5px;
+}
+
+.db-rounds-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.db-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.db-search-ico {
+  position: absolute;
+  left: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--u-mut);
+  pointer-events: none;
+}
+.db-search-ico svg {
+  width: 13px;
+  height: 13px;
+}
+.db-search-input {
+  height: 30px;
+  padding: 0 28px 0 28px;
+  font-size: 12.5px;
+}
+.db-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+.db-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--u-mut);
+  cursor: pointer;
+  transition: background 120ms ease-out, color 120ms ease-out;
+}
+.db-search-clear:hover {
+  background: var(--u-hover);
+  color: var(--u-tx);
+}
+.db-search-clear svg {
+  width: 12px;
+  height: 12px;
+}
+
+.db-rounds-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-year-sel {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.db-year-sel .db-select {
+  height: 28px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-side-seg {
+  flex: none;
+}
+.db-side-seg button {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.db-year-acc-group > .db-year-acc:first-child > .acc-heading > .acc-trigger-divided {
+  padding-top: 4px;
+}
+.db-year-acc > .acc-heading > .acc-trigger > .acc-trigger-body > .acc-title-row > .acc-title {
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.01em;
+}
+
+.db-tourn-acc > .acc-heading > .acc-trigger > .acc-trigger-body > .acc-title-row > .acc-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.db-round-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-round-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--u-well);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-line) 85%, transparent);
+  color: var(--u-tx);
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease-out, box-shadow 140ms ease-out;
+}
+.db-round-row:hover {
+  background: var(--u-raised);
+}
+.db-round-row[data-on] {
+  background: var(--u-raised);
+  box-shadow: inset 0 0 0 1px var(--ink-ui), var(--u-top);
+}
+
+.db-round-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.db-round-num {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--u-tx);
+  white-space: nowrap;
+}
+
+.db-side-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--u-ctl);
+  color: var(--u-tx2);
+  font: 600 10.5px/1 var(--mono);
+  letter-spacing: .01em;
+}
+.db-side-pill.aff {
+  background: color-mix(in srgb, #3a9fc4 16%, var(--u-ctl));
+  color: #7ccbe8;
+}
+.db-side-pill.neg {
+  background: color-mix(in srgb, #d9822b 16%, var(--u-ctl));
+  color: #f0b26a;
+}
+:root[data-chrome="light"] .db-side-pill.aff {
+  background: color-mix(in srgb, #0369a1 12%, var(--u-ctl));
+  color: #0369a1;
+}
+:root[data-chrome="light"] .db-side-pill.neg {
+  background: color-mix(in srgb, #b45309 12%, var(--u-ctl));
+  color: #92400e;
+}
+
+.db-round-opp {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--u-tx);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-round-room {
+  flex: none;
+  white-space: nowrap;
+}
+
+.db-round-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--u-mut);
+}
+
+.db-round-judge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-round-date {
+  flex: none;
+  font: 500 10.5px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--u-mut);
+  white-space: nowrap;
+}
+
+.db-rounds-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Spinning refresh indicator */
 @keyframes db-spin { to { transform: rotate(360deg); } }
 .db-spin { animation: db-spin 850ms linear infinite; }
 
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  .db-drawer, .db-drawer[data-open], .jp-round, .jp-btn, .jp-ico, .db-btn, .db-item, .db-tab, .db-chip { transition: none !important; }
+  .db-drawer, .db-drawer[data-open], .jp-round, .jp-btn, .jp-ico, .db-btn, .db-item, .db-tab, .db-chip,
+  .db-round-row, .acc-item, .acc-trigger, .acc-indicator, .acc-panel, .acc-content { transition: none !important; }
+  .acc-content { transform: none !important; filter: none !important; }
   .db-spin { animation: none !important; }
 }
 .reduce-motion .db-drawer,
@@ -972,5 +1421,12 @@ button.jp-pill:hover { filter: brightness(1.08); }
 .reduce-motion .db-btn,
 .reduce-motion .db-item,
 .reduce-motion .db-tab,
-.reduce-motion .db-chip { transition: none !important; }
+.reduce-motion .db-chip,
+.reduce-motion .db-round-row,
+.reduce-motion .acc-item,
+.reduce-motion .acc-trigger,
+.reduce-motion .acc-indicator,
+.reduce-motion .acc-panel,
+.reduce-motion .acc-content { transition: none !important; }
+.reduce-motion .acc-content { transform: none !important; filter: none !important; }
 .reduce-motion .db-spin { animation: none !important; }
