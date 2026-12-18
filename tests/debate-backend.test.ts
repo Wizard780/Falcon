@@ -28,6 +28,7 @@ const {
   scoutOpponent,
   getTeam,
   searchWiki,
+  formatCaselistFilename,
   uploadRound,
 } = caselistMod;
 const { registerDebateIpc, formatError, toAuthStatus } = ipcMod;
@@ -1063,7 +1064,7 @@ describe('rate-limit-proof search and upload (caselist.cjs)', () => {
 
     expect(okRes).toEqual({
       ok: true,
-      filename: 'Rd 4 Aff.docx',
+      filename: 'Cranbrook-FoZh-Pro-TOC-2026-Round-4.docx',
       teamUrl: 'https://opencaselist.com/hspf26/Cranbrook/FoZh',
     });
     expect(captured).toHaveLength(1);
@@ -1080,8 +1081,65 @@ describe('rate-limit-proof search and upload (caselist.cjs)', () => {
       judge: 'Anthony Trufanov',
       report: '1AC -- Warming',
       opensource: Buffer.from(bytes).toString('base64'),
-      filename: 'Rd 4 Aff.docx',
+      filename: 'Cranbrook-FoZh-Pro-TOC-2026-Round-4.docx',
     });
+
+    // Formats Policy/LD elim rounds, All rounds, explicit event overrides, and preserves allowed extensions
+    expect(
+      formatCaselistFilename({
+        caselist: 'hspolicy26',
+        school: 'HoraceMann',
+        team: 'ErCh',
+        side: 'Neg',
+        tournament: 'Harvard / MIT',
+        round: 'Octas',
+        filename: 'Cutting Board.docx',
+      }),
+    ).toBe('HoraceMann-ErCh-Neg-Harvard-MIT-Octas.docx');
+    expect(
+      formatCaselistFilename({
+        caselist: 'custom26',
+        event: 'pf',
+        school: 'Lexington',
+        team: 'AB',
+        side: 'N',
+        tournament: 'All Tournaments',
+        round: 'All',
+        filename: 'speech.pdf',
+      }),
+    ).toBe('Lexington-AB-Con-All-Tournaments-All-Rounds.pdf');
+    expect(
+      formatCaselistFilename({
+        caselist: 'hsld26',
+        school: 'Greenhill',
+        team: 'XY',
+        side: 'A',
+        tournament: 'Glenbrooks',
+        round: '2',
+        filename: 'bad.exe',
+      }),
+    ).toBe('Greenhill-XY-Aff-Glenbrooks-Round-2.docx');
+
+    // Explicit event='cx' overrides caselist name and uses Aff/Neg in uploadRound
+    const policyRes = await uploadRound(
+      'tok',
+      {
+        caselist: 'hspolicy26',
+        event: 'cx',
+        school: 'HoraceMann',
+        team: 'ErCh',
+        tournament: 'Glenbrooks',
+        round: 'Octas',
+        side: 'Neg',
+        filename: 'Cutting Board.docx',
+        data: bytes,
+      },
+      { fetchImpl },
+    );
+    expect(policyRes.filename).toBe('HoraceMann-ErCh-Neg-Glenbrooks-Octas.docx');
+    expect(JSON.parse(String(captured[1].init.body)).filename).toBe(
+      'HoraceMann-ErCh-Neg-Glenbrooks-Octas.docx',
+    );
 
     // Rejects >10MB before issuing any network request
     const tooBigFetch = vi.fn();

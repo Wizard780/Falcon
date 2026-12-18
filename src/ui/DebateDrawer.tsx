@@ -21,13 +21,16 @@ import type {
 } from '../debate/types';
 import {
   defaultSpeechForSide,
+  displayCaselistSide,
   draftRoundReportFromDoc,
   exportDocForCaselist,
   formatSpeechDocName,
+  isPfCaselist,
   normalizeSideCode,
   normalizeSideLabel,
-  sanitizeFilename,
+  resolveCaselistFilename,
   speechPresetsForSide,
+  type CaselistFilenameMissingField,
 } from '../debate/naming';
 import {
   friendlyDebateError,
@@ -78,11 +81,11 @@ export interface DebateDrawerProps {
 }
 
 const FALLBACK_CASELISTS: CaselistItem[] = [
-  { name: 'hspf26', label: 'HS Public Forum 25–26' },
-  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26' },
-  { name: 'hspolicy26', label: 'HS Policy 25–26' },
-  { name: 'ndtceda26', label: 'NDT/CEDA 25–26' },
-  { name: 'nfald26', label: 'NFA LD 25–26' },
+  { name: 'hspf26', label: 'HS Public Forum 25–26', event: 'pf' },
+  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26', event: 'ld' },
+  { name: 'hspolicy26', label: 'HS Policy 25–26', event: 'cx' },
+  { name: 'ndtceda26', label: 'NDT/CEDA 25–26', event: 'cx' },
+  { name: 'nfald26', label: 'NFA LD 25–26', event: 'ld' },
 ];
 
 const DEFAULT_RATE_LIMIT: RateLimitStatus = {
@@ -104,9 +107,11 @@ function isMultiple(p: ParadigmLookupResult | null): p is { multiple: true; cand
   return !!p && 'multiple' in p && p.multiple === true;
 }
 
-function ensureDocx(name: string): string {
-  const clean = sanitizeFilename(name.replace(/\.docx$/i, '')) || 'Speech';
-  return `${clean}.docx`;
+function formatMissingFields(fields: CaselistFilenameMissingField[]): string {
+  if (fields.length === 0) return '';
+  if (fields.length === 1) return fields[0];
+  if (fields.length === 2) return `${fields[0]} and ${fields[1]}`;
+  return `${fields.slice(0, -1).join(', ')}, and ${fields[fields.length - 1]}`;
 }
 
 function sideLabelsForReport(side: string): [string, string] {
@@ -217,12 +222,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   const [discloseDocId, setDiscloseDocId] = useState<number>(() => speechDocId ?? activeDocId);
   const [exportMode, setExportMode] = useState<SaveMode>('send');
-  const [uploadFilename, setUploadFilename] = useState('');
-  const [filenameTouched, setFilenameTouched] = useState(false);
   const [discloseRound, setDiscloseRound] = useState({
     tournament: activeRound?.tournament ?? '',
     round: activeRound?.round ?? '',
-    side: normalizeSideLabel(activeRound?.side ?? '') || 'Aff',
+    side: normalizeSideCode(activeRound?.side ?? '') === 'N' ? 'Neg' : 'Aff',
     opponent: activeRound?.opponent ?? '',
     judge: activeRound?.judge ?? '',
     report: '',
@@ -247,16 +250,35 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     [docs, discloseDocId, activeDocId],
   );
 
-  // Auto-populate upload filename unless user manually edited it
-  useEffect(() => {
-    if (filenameTouched) return;
-    const base = selectedDoc?.name && selectedDoc.name !== 'Untitled'
-      ? selectedDoc.name
-      : activeRound
-        ? formatSpeechDocName(activeRound, { speech: defaultSpeechForSide(activeRound.side), template: speechTemplate })
-        : 'Speech';
-    setUploadFilename(ensureDocx(base));
-  }, [selectedDoc?.name, activeRound, filenameTouched, speechTemplate]);
+  const selectedCaselist = useMemo(
+    () => caselists.find((c) => c.name === target.caselist),
+    [caselists, target.caselist],
+  );
+  const targetEvent = selectedCaselist?.event ?? target.caselistEvent;
+  const targetIsPf = isPfCaselist(target.caselist, targetEvent);
+  const caselistFile = useMemo(
+    () =>
+      resolveCaselistFilename({
+        caselist: target.caselist,
+        event: targetEvent,
+        school: target.school,
+        team: target.team,
+        side: discloseRound.side,
+        tournament: discloseRound.tournament,
+        round: discloseRound.round,
+        fallback: selectedDoc?.name && selectedDoc.name !== 'Untitled' ? selectedDoc.name : undefined,
+      }),
+    [
+      target.caselist,
+      targetEvent,
+      target.school,
+      target.team,
+      discloseRound.side,
+      discloseRound.tournament,
+      discloseRound.round,
+      selectedDoc?.name,
+    ],
+  );
 
   // Sync draft editor when opening editor or switching to a different round (never clobber in-progress edits)
   const syncDraftFromRound = useCallback((r: TabroomRound | null) => {
@@ -824,9 +846,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         setUploadError(friendlyDebateError('too_large'));
         return;
       }
-      const filename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+      const filename = caselistFile.filename;
       const r = await debate.uploadRound({
         caselist: target.caselist,
+        event: targetEvent,
         school: target.school,
         team: target.team,
         tournament: discloseRound.tournament.trim(),
@@ -860,7 +883,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     ? formatSpeechDocName(activeRound, { speech: chosenSpeech, template: speechTemplate })
     : 'Speech';
 
-  const finalFilename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+  const finalFilename = caselistFile.filename;
+  const discloseSideDisplay =
+    displayCaselistSide(discloseRound.side, { caselist: target.caselist, event: targetEvent }) ||
+    discloseRound.side ||
+    '—';
   const exportModeMeta = EXPORT_MODES.find((m) => m.id === exportMode) ?? EXPORT_MODES[0];
   const destLabel = target.caselist && target.school && target.team
     ? `${target.caselist} / ${target.schoolLabel || target.school} / ${target.teamLabel || target.team}`
@@ -1817,7 +1844,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         const cl = e.target.value;
                         const item = caselists.find((c) => c.name === cl);
                         setSchoolFilter('');
-                        updateTarget({ caselist: cl, caselistLabel: item?.label, school: '', team: '' });
+                        updateTarget({
+                          caselist: cl,
+                          caselistLabel: item?.label,
+                          caselistEvent: item?.event,
+                          school: '',
+                          team: '',
+                        });
                       }}
                     >
                       {caselists.map((c) => (
@@ -1900,7 +1933,6 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       value={selectedDoc?.id ?? activeDocId}
                       onChange={(e) => {
                         setDiscloseDocId(Number(e.target.value));
-                        setFilenameTouched(false);
                       }}
                     >
                       {docs.map((d) => (
@@ -1931,17 +1963,37 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 </div>
 
                 <div className="db-field">
-                  <label htmlFor="db-dis-fn">Upload filename</label>
+                  <div className="db-row-between">
+                    <label htmlFor="db-dis-fn">Upload filename</label>
+                    <span className="db-item-mut">Auto-named by openCaselist</span>
+                  </div>
                   <input
                     id="db-dis-fn"
-                    className="db-input"
-                    value={uploadFilename}
-                    onChange={(e) => {
-                      setFilenameTouched(true);
-                      setUploadFilename(e.target.value);
-                    }}
-                    placeholder="Rd 4 Aff vs Opponent - 1AC.docx"
+                    className="db-input db-input-ro"
+                    readOnly
+                    value={caselistFile.filename}
+                    title={caselistFile.filename}
+                    placeholder={`School-Team-${targetIsPf ? 'Pro' : 'Aff'}-Tournament-Round-1.docx`}
                   />
+                  <div className="db-banner warn db-rename-warn" role="status">
+                    {caselistFile.complete ? (
+                      <>
+                        <strong>File will be renamed: {caselistFile.filename}</strong>
+                        <span>
+                          openCaselist automatically renames uploaded files using your school, team, side, tournament, and round.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <strong>openCaselist automatically renames uploaded files</strong>
+                        <span>
+                          Files are renamed to{' '}
+                          <code>{`School-Team-${targetIsPf ? 'Pro' : 'Aff'}-Tournament-Round-1.docx`}</code>.
+                          {' '}Fill in {formatMissingFields(caselistFile.missing)} to preview the exact filename.
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1993,7 +2045,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         data-on={discloseRound.side === s || undefined}
                         onClick={() => setDiscloseRound((r) => ({ ...r, side: s }))}
                       >
-                        {s}
+                        {displayCaselistSide(s, { caselist: target.caselist, event: targetEvent }) || s}
                       </button>
                     ))}
                   </div>
@@ -2053,7 +2105,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 <div className="db-confirm-row">
                   <span>ROUND</span>
                   <b>
-                    {[discloseRound.tournament || '—', discloseRound.round || '—', discloseRound.side || '—'].join(' · ')}
+                    {[discloseRound.tournament || '—', discloseRound.round || '—', discloseSideDisplay].join(' · ')}
                   </b>
                 </div>
               </div>

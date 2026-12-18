@@ -1513,9 +1513,62 @@ async function downloadOpenSource(token, filePath, { fetchImpl = fetch } = {}) {
   return { filename, data: new Uint8Array(buf) };
 }
 
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.rtf', '.txt']);
+
+function isPfEvent(caselist, event) {
+  const ev = String(event || '').trim().toLowerCase();
+  if (ev) return ev === 'pf' || ev === 'public forum' || ev.includes('public forum');
+  const cl = String(caselist || '').trim().toLowerCase();
+  return /^(?:hs|ms|college|open)?pf\d*$/.test(cl) || cl.includes('hspf');
+}
+
+function displayCaselistSide(side, { caselist, event } = {}) {
+  const norm = normalizeSide(side);
+  const pf = isPfEvent(caselist, event);
+  if (norm === 'A') return pf ? 'Pro' : 'Aff';
+  if (norm === 'N') return pf ? 'Con' : 'Neg';
+  return String(side || '').trim();
+}
+
+function formatCaselistRoundName(round) {
+  const rd = String(round || '').trim().replace(/[/\\]+/g, '');
+  if (!rd) return '';
+  if (rd === 'All') return 'All-Rounds';
+  const named = Number.parseInt(rd, 10) ? `Round ${rd}` : rd;
+  return named.replaceAll(' ', '-');
+}
+
+function extractAllowedExtension(filename, fallback = '.docx') {
+  const raw = path.basename(String(filename || '').replace(/\\/g, '/')).trim();
+  const ext = path.extname(raw).toLowerCase();
+  if (ALLOWED_UPLOAD_EXTENSIONS.has(ext)) return ext;
+  return fallback;
+}
+
+/**
+ * Build openCaselist's exact server-side open-source filename (matching `postRound.js`):
+ * `${school}-${team}-${displaySide(side, event)}-${tourn}-${roundPart}${ext}`.
+ */
+function formatCaselistFilename({ caselist, event, school, team, side, tournament, round, filename } = {}) {
+  const s = String(school || '').trim().replace(/[/\\]+/g, '');
+  const t = String(team || '').trim().replace(/[/\\]+/g, '');
+  const sideLabel = displayCaselistSide(side, { caselist, event });
+  const tourn = String(tournament || '')
+    .trim()
+    .replaceAll('/', '')
+    .replaceAll('\\', '')
+    .replaceAll('  ', ' ')
+    .replaceAll(' ', '-');
+  const rd = formatCaselistRoundName(round);
+  const ext = extractAllowedExtension(filename, '.docx');
+  const parts = [s, t, sideLabel, tourn, rd].filter(Boolean);
+  if (parts.length === 0) return `round${ext}`;
+  return `${parts.join('-')}${ext}`;
+}
+
 async function uploadRound(
   token,
-  { caselist, school, team, tournament, round, side, opponent, judge, report, filename, data } = {},
+  { caselist, event, school, team, tournament, round, side, opponent, judge, report, filename, data } = {},
   { fetchImpl = fetch } = {}
 ) {
   const c = String(caselist || '').trim();
@@ -1541,7 +1594,16 @@ async function uploadRound(
     if (bytes.byteLength > MAX_UPLOAD_BYTES) {
       throw new Error('file_too_large');
     }
-    safeFilename = path.basename(String(filename || 'round.docx').replace(/\\/g, '/')) || 'round.docx';
+    safeFilename = formatCaselistFilename({
+      caselist: c,
+      event,
+      school: s,
+      team: t,
+      side: normSide,
+      tournament: tourn,
+      round: rd,
+      filename,
+    });
   }
 
   const body = {
@@ -1627,5 +1689,6 @@ module.exports = {
   searchWiki,
   cancelSearch,
   downloadOpenSource,
+  formatCaselistFilename,
   uploadRound,
 };
