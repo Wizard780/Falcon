@@ -89,10 +89,27 @@ function inside(root, p) {
   return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function sameFileList(a, b) {
+  if (a.length !== b.length) return false;
+  let sameOrder = true;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].path !== b[i].path || a[i].mtime !== b[i].mtime || a[i].size !== b[i].size) { sameOrder = false; break; }
+  }
+  if (sameOrder) return true;
+  const byPath = new Map();
+  for (let i = 0; i < a.length; i++) byPath.set(a[i].path, a[i]);
+  for (let i = 0; i < b.length; i++) {
+    const prev = byPath.get(b[i].path);
+    if (!prev || prev.mtime !== b[i].mtime || prev.size !== b[i].size) return false;
+  }
+  return true;
+}
+
 function createIndex(storeFile) {
   let folders = null; // string[] once loaded
   let loadPromise = null;
   let cachedAllFiles = null; // memoized flat list of { path, root, mtime, size? }
+  let version = 1; // bumped only when the indexed file list actually changes
   const cache = new Map(); // folder -> { files, at, scanning: Promise | null, error }
 
   async function load() {
@@ -115,11 +132,17 @@ function createIndex(storeFile) {
     if (c.scanning) return c.scanning;
     c.scanning = (async () => {
       const ok = await fs.stat(folder).then((s) => s.isDirectory(), () => false);
-      c.error = ok ? null : 'missing';
-      c.files = ok ? await scan(folder) : [];
+      const nextError = ok ? null : 'missing';
+      const nextFiles = ok ? await scan(folder) : [];
+      const changed = c.at === 0 || c.error !== nextError || !sameFileList(c.files, nextFiles);
+      c.error = nextError;
+      if (changed) c.files = nextFiles;
       c.at = Date.now();
       c.scanning = null;
-      cachedAllFiles = null;
+      if (changed && cache.get(folder) === c) {
+        cachedAllFiles = null;
+        version++;
+      }
     })();
     return c.scanning;
   }
@@ -136,14 +159,19 @@ function createIndex(storeFile) {
     },
     async add(paths) {
       const list = await load();
+      let changed = false;
       for (const raw of paths) {
         const p = path.resolve(raw);
         // a folder already covered by an allowed one adds nothing; one that covers allowed folders replaces them
         if (list.some((f) => inside(f, p))) continue;
         for (const f of list.filter((f) => inside(p, f))) { list.splice(list.indexOf(f), 1); cache.delete(f); }
         list.push(p);
+        changed = true;
       }
-      cachedAllFiles = null;
+      if (changed) {
+        cachedAllFiles = null;
+        version++;
+      }
       await store();
       await Promise.all(list.map((f) => (cache.get(f)?.at ? null : rescan(f))));
     },
@@ -154,6 +182,7 @@ function createIndex(storeFile) {
         list.splice(i, 1);
         cache.delete(p);
         cachedAllFiles = null;
+        version++;
         await store();
       }
     },
@@ -175,6 +204,13 @@ function createIndex(storeFile) {
         );
       }
       return cachedAllFiles;
+    },
+    /** Versioned snapshot: returns `{ version, files: null }` when nothing changed since `sinceVersion`,
+     * avoiding structured-cloning thousands of entries across Electron IPC on every Cmd-K open. */
+    async filesSince(sinceVersion) {
+      const files = await this.files();
+      if (typeof sinceVersion === 'number' && sinceVersion === version) return { version, files: null };
+      return { version, files };
     },
     /** May the page open `p` by path? Only a .docx inside an allowed folder. */
     async allows(p) {

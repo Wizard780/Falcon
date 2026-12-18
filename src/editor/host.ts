@@ -121,6 +121,8 @@ export type FalconBridge = {
   importIndexFolders?: (paths: string[]) => Promise<IndexFolder[]>;
   /** Every .docx in the allowed folders (openPath opens any of them). */
   indexedFiles?: () => Promise<IndexedFile[]>;
+  /** Same list, or `files: null` when nothing changed since `since` (avoids re-cloning thousands of entries on open). */
+  indexedFilesSince?: (since: number) => Promise<{ version: number; files: IndexedFile[] | null }>;
   /** Search cards: the cards in those folders whose tag, cite, headings or file name hold every word. */
   searchCards?: (query: string, hidden?: string[]) => Promise<{ hits: CardHit[]; status: CardIndexStatus }>;
   /** Words added with right-click > Add to Dictionary, sorted. */

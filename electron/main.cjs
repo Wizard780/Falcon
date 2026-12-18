@@ -502,6 +502,7 @@ ipcMain.handle('falcon:dict-remove', async (e, w) => {
   return (await dictWords(e)).filter((x) => x !== w); // the list can lag the removal by a moment
 });
 ipcMain.handle('falcon:index-files', () => index().files());
+ipcMain.handle('falcon:index-files-since', (_e, since) => index().filesSince(typeof since === 'number' ? since : -1));
 ipcMain.handle('falcon:card-search', (_e, q, hidden) => searchCards(typeof q === 'string' ? q.slice(0, 200) : '', 60, Array.isArray(hidden) ? hidden.filter((h) => typeof h === 'string') : []));
 // the same file whatever the case of its name, on the Mac's and Windows' case-insensitive disks
 const samePath = (a, b) => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase());

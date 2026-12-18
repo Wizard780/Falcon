@@ -2217,7 +2217,10 @@ export function App() {
   const reading = view ? isReading(view.state) : false;
   const linkedFrom = view ? canGoBack(view.state) : false;
   const name = meta.name || 'Untitled';
-  const docList = docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId }));
+  const docList = useMemo(
+    () => docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId })),
+    [docs, speechId],
+  );
 
   // ---- settings that act on the app (the rest act through CSS or in the editor) ----
   const [prefTick, setPrefTick] = useState(0);
