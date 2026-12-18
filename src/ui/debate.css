@@ -1,21 +1,37 @@
 /* Tabroom & openCaselist UI: compact Judge Paradigm Strip (.jp-*) and right-side Debate Drawer (.db-*).
    Strictly native Falcon chrome tokens, zero gradients, calm high-contrast hierarchy in light & dark themes. */
 
-/* ---------- Rail indicator dot ---------- */
-.db-rail-dot {
-  position: absolute;
-  right: 7px;
-  top: 7px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--u-tx2);
-  box-shadow: 0 0 0 2px var(--u-deep);
-  pointer-events: none;
+/* ---------- Rail button (Tabroom & Caselist globe) ---------- */
+/* the globe tilts onto its axis on hover with a small overshoot (like .sb-logo and .gear-b),
+   while its meridians turn once across the sphere (App.tsx sets data-spin until it lands) */
+.debate-b svg { transition: transform 500ms cubic-bezier(.34, 1.45, .5, 1); }
+@media (hover: hover) and (pointer: fine) {
+  .debate-b:hover svg { transform: rotate(-12deg); }
 }
-.db-rail-dot.live { background: var(--ink-ui); }
-.fs-b[data-on] .db-rail-dot { box-shadow: 0 0 0 2px var(--u-raised); }
-.fstrip[data-wide] .db-rail-dot { position: static; flex: none; margin-left: auto; box-shadow: none; }
+.globe-m-in { opacity: 0; }
+.debate-b[data-spin] .globe-m-in { animation: globe-in 600ms var(--u-ease) both; }
+.debate-b[data-spin] .globe-m-left { animation: globe-cross 600ms var(--u-ease) both; }
+.debate-b[data-spin] .globe-m-right { animation: globe-out 600ms var(--u-ease) both; }
+@keyframes globe-in {
+  0% { d: path("M8 2.5C4.96 2.5 2.5 4.96 2.5 8C2.5 11.04 4.96 13.5 8 13.5"); opacity: 0; }
+  8% { opacity: 1; }
+  100% { d: path("M8 2.5C6.76 2.5 5.75 4.96 5.75 8C5.75 11.04 6.76 13.5 8 13.5"); opacity: 1; }
+}
+@keyframes globe-cross {
+  0% { d: path("M8 2.5C6.76 2.5 5.75 4.96 5.75 8C5.75 11.04 6.76 13.5 8 13.5"); }
+  100% { d: path("M8 2.5C9.24 2.5 10.25 4.96 10.25 8C10.25 11.04 9.24 13.5 8 13.5"); }
+}
+@keyframes globe-out {
+  0% { d: path("M8 2.5C9.24 2.5 10.25 4.96 10.25 8C10.25 11.04 9.24 13.5 8 13.5"); opacity: 1; }
+  88% { opacity: 1; }
+  100% { d: path("M8 2.5C11.04 2.5 13.5 4.96 13.5 8C13.5 11.04 11.04 13.5 8 13.5"); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .debate-b svg, .debate-b:hover svg, .debate-b[data-spin] .globe-m { transition: none; transform: none; animation: none; }
+}
+.reduce-motion .debate-b svg,
+.reduce-motion .debate-b:hover svg,
+.reduce-motion .debate-b[data-spin] .globe-m { transition: none; transform: none; animation: none; }
 
 /* ---------- Compact Judge Paradigm Strip (.jp-*) ---------- */
 .jp-wrap {
