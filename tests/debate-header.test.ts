@@ -18,7 +18,7 @@ function makeMockDebateBridge(authStatus: DebateAuthStatus): DebateBridge {
     listSchools: vi.fn(async () => ({ ok: true as const, schools: [] })),
     listTeams: vi.fn(async () => ({ ok: true as const, teams: [] })),
     scout: vi.fn(async () => ({ ok: true as const, caselist: null, match: null, candidates: [] })),
-    getTeam: vi.fn(async () => ({ ok: true as const, rounds: [], cites: [] })),
+    getTeam: vi.fn(async () => ({ ok: true as const, notes: '', rounds: [], cites: [] })),
     searchTeams: vi.fn(async () => ({ ok: true as const, teams: [] })),
     searchLocal: vi.fn(async () => ({ ok: true as const, hits: [], totalIndexed: 0 })),
     syncIndex: vi.fn(async () => ({ ok: true as const, recentCount: 0, openevCount: 0, totalIndexed: 0 })),

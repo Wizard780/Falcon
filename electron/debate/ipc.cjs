@@ -277,6 +277,11 @@ function toSchoolItem(s) {
   return { name, label: String(s?.display_name ?? s?.label ?? name) };
 }
 
+function normalizeNotesText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\r\n?/g, '\n').trim();
+}
+
 function toTeamItem(t, fallbackSchool = '') {
   const school = String(t?.school ?? t?.school_name ?? fallbackSchool ?? '').trim();
   const team = String(t?.team ?? t?.name ?? '').trim();
@@ -287,6 +292,7 @@ function toTeamItem(t, fallbackSchool = '') {
   const names = Array.isArray(t?.names)
     ? t.names
     : slots.map((n) => [t?.[`debater${n}_first`], t?.[`debater${n}_last`]].filter(Boolean).join(' ')).filter(Boolean);
+  const notes = normalizeNotesText(t?.notes);
   return {
     school,
     schoolLabel: String(t?.schoolLabel ?? t?.school_display_name ?? school),
@@ -294,6 +300,7 @@ function toTeamItem(t, fallbackSchool = '') {
     label: String(t?.teamLabel ?? t?.display_name ?? t?.label ?? `${school} ${team}`.trim()),
     debaters,
     names,
+    ...(notes ? { notes } : {}),
   };
 }
 
@@ -318,10 +325,38 @@ function toCiteItem(c) {
     id: c.cite_id ?? c.id ?? `${c.round_id || ''}:${c.title || ''}`,
     roundId: c.round_id ?? c.roundId ?? null,
     title: String(c.title ?? ''),
-    cites: String(c.cites ?? ''),
+    cites: String(c.cites ?? c.text ?? ''),
     side: String(c.side ?? ''),
     tournament: String(c.tournament ?? ''),
     round: String(c.round ?? ''),
+    opponent: String(c.opponent ?? ''),
+    judge: String(c.judge ?? ''),
+    updated: c.updated_at || c.created_at || c.updated || null,
+  };
+}
+
+function toTeamData(res, fallbackSchool = '', fallbackTeam = '') {
+  const notes = normalizeNotesText(
+    typeof res?.notes === 'string' ? res.notes : res?.teamInfo?.notes
+  );
+  const teamMeta = res?.teamInfo
+    ? toTeamItem(
+        {
+          ...res.teamInfo,
+          school: res.teamInfo.school ?? res.teamInfo.school_name ?? res.school ?? fallbackSchool,
+          team: res.teamInfo.team ?? res.teamInfo.name ?? res.team ?? fallbackTeam,
+          notes,
+        },
+        res.school || fallbackSchool
+      )
+    : null;
+  return {
+    notes,
+    notesUpdatedBy: res?.teamInfo?.updated_by ? String(res.teamInfo.updated_by) : null,
+    notesUpdatedAt: res?.teamInfo?.updated_at ? String(res.teamInfo.updated_at) : null,
+    team: teamMeta,
+    rounds: (res?.rounds || []).map(toRoundItem),
+    cites: (res?.cites || []).map(toCiteItem),
   };
 }
 
@@ -402,15 +437,22 @@ function formatRateLimit(localIndexed = 0) {
       { caselist, opponent, includeTeam: includeTeam !== false },
       { store, ...fetchOpt }
     );
-    const match = res.best ? toTeamItem(res.best) : null;
-    const candidates = (res.candidates || []).map((t) => toTeamItem(t));
     const caselistName = res.best?.caselist || caselist || '';
     const teamData = res.team
-      ? {
-          rounds: (res.team.rounds || []).map(toRoundItem),
-          cites: (res.team.cites || []).map(toCiteItem),
-        }
+      ? toTeamData(res.team, res.best?.school, res.best?.name)
       : null;
+    const baseMatch = res.best ? toTeamItem(res.best) : null;
+    let match = baseMatch;
+    if (baseMatch && teamData) {
+      match = {
+        ...baseMatch,
+        ...(teamData.team?.debaters?.length && !baseMatch.debaters?.length ? { debaters: teamData.team.debaters } : {}),
+        ...(teamData.team?.names?.length && !baseMatch.names?.length ? { names: teamData.team.names } : {}),
+      };
+      if (teamData.notes) match.notes = teamData.notes;
+      else delete match.notes;
+    }
+    const candidates = (res.candidates || []).map((t) => toTeamItem(t));
     return {
       caselist: caselistName ? { name: caselistName, label: caselistName } : null,
       match,
@@ -419,13 +461,14 @@ function formatRateLimit(localIndexed = 0) {
     };
   });
 
-  handle('falcon:debate-team', async ({ caselist, school, team }) => {
+  handle('falcon:debate-team', async ({ caselist, school, team, refresh }) => {
     const token = await requireCaselistToken();
-    const res = await getTeam(token, caselist, school, team, { store, ...fetchOpt });
-    return {
-      rounds: (res.rounds || []).map(toRoundItem),
-      cites: (res.cites || []).map(toCiteItem),
-    };
+    const res = await getTeam(token, caselist, school, team, {
+      store,
+      refresh: refresh === true,
+      ...fetchOpt,
+    });
+    return toTeamData(res, school, team);
   });
 
   handle('falcon:debate-search-teams', async ({ caselist, query }) => {
@@ -509,6 +552,7 @@ function formatRateLimit(localIndexed = 0) {
 
   handle('falcon:debate-upload', async ({
     caselist,
+    event,
     school,
     team,
     tournament,
@@ -523,7 +567,7 @@ function formatRateLimit(localIndexed = 0) {
     const token = await requireCaselistToken();
     return uploadRound(
       token,
-      { caselist, school, team, tournament, round, side, opponent, judge, report, filename, data },
+      { caselist, event, school, team, tournament, round, side, opponent, judge, report, filename, data },
       fetchOpt
     );
   });
