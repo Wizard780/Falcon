@@ -22,8 +22,11 @@ const {
   schoolScore,
   pickTeam,
   parseReport,
+  compareCaselistRounds,
+  sortCaselistRounds,
   searchTeamsZeroQuota,
   scoutOpponent,
+  getTeam,
   searchWiki,
   uploadRound,
 } = caselistMod;
@@ -509,6 +512,312 @@ describe('openCaselist matching and report parsing (caselist.cjs)', () => {
       final: [],
       result: 'W',
     });
+  });
+});
+
+describe('openCaselist round & tournament ordering (caselist.cjs)', () => {
+  it('orders tournaments canonically: special prefixes and 00--- before 01---, then 02---, 10---, and alphabetical names', () => {
+    const input = [
+      { round_id: 100, tournament: 'TOC', round: '1', updated_at: '2026-12-18T12:00:00Z' },
+      { round_id: 99, tournament: '02---Mid America', round: '1', updated_at: '2026-12-18T11:00:00Z' },
+      { round_id: 98, tournament: 'Berkeley', round: '1', updated_at: '2026-12-18T10:00:00Z' },
+      { round_id: 1, tournament: '01---Season Opener', round: '1', updated_at: '2026-09-01T10:00:00Z' },
+      { round_id: 2, tournament: '00---Overview', round: 'All', updated_at: '2026-08-20T10:00:00Z' },
+      { round_id: 3, tournament: '---Read First', round: 'All', updated_at: '2026-08-15T10:00:00Z' },
+      { round_id: 4, tournament: '!Important', round: 'All', updated_at: '2026-08-10T10:00:00Z' },
+      { round_id: 5, tournament: '_Pre-Season', round: 'All', updated_at: '2026-08-05T10:00:00Z' },
+      { round_id: 6, tournament: '000---Info', round: 'All', updated_at: '2026-08-01T10:00:00Z' },
+      { round_id: 7, tournament: '10---Harvard', round: '1', updated_at: '2026-11-01T10:00:00Z' },
+      { round_id: 8, tournament: '09---Stanford', round: '1', updated_at: '2026-10-15T10:00:00Z' },
+      { round_id: 9, tournament: '', round: 'All', updated_at: '2026-08-01T00:00:00Z' },
+    ];
+
+    const snapshot = input.map((r) => r.tournament);
+    const sorted = sortCaselistRounds(input);
+
+    // Does not mutate caller array
+    expect(input.map((r) => r.tournament)).toEqual(snapshot);
+
+    const names = sorted.map((r: { tournament: string }) => r.tournament);
+    expect(names).toEqual([
+      '',
+      '_Pre-Season',
+      '---Read First',
+      '!Important',
+      '00---Overview',
+      '000---Info',
+      '01---Season Opener',
+      '02---Mid America',
+      '09---Stanford',
+      '10---Harvard',
+      'Berkeley',
+      'TOC',
+    ]);
+
+    // Explicitly verify key invariants: anything before 01--- is earlier, 02--- is after 01---
+    expect(names.indexOf('---Read First')).toBeLessThan(names.indexOf('01---Season Opener'));
+    expect(names.indexOf('!Important')).toBeLessThan(names.indexOf('01---Season Opener'));
+    expect(names.indexOf('_Pre-Season')).toBeLessThan(names.indexOf('01---Season Opener'));
+    expect(names.indexOf('00---Overview')).toBeLessThan(names.indexOf('01---Season Opener'));
+    expect(names.indexOf('01---Season Opener')).toBeLessThan(names.indexOf('02---Mid America'));
+    expect(names.indexOf('02---Mid America')).toBeLessThan(names.indexOf('Berkeley'));
+  });
+
+  it('groups tournaments case-insensitively like MySQL collation so mixed-case entries stay sorted by round', () => {
+    const sorted = sortCaselistRounds([
+      { tournament: '02---mid america', round: 'Doubles' },
+      { tournament: '02---Mid America', round: '6' },
+      { tournament: '02---MID AMERICA', round: '4' },
+      { tournament: '02---Mid America', round: 'Triples' },
+      { tournament: '02---mid america', round: '5' },
+    ]);
+
+    expect(sorted.map((r: { round: string }) => r.round)).toEqual([
+      '4',
+      '5',
+      '6',
+      'Triples',
+      'Doubles',
+    ]);
+  });
+
+  it('orders prelims numerically, elim rounds in full progression, and byes/special labels matching openCaselist SQL', () => {
+    const rounds = [
+      { tournament: '02---Mid America', round: 'Runoff 10' },
+      { tournament: '02---Mid America', round: 'Finals' },
+      { tournament: '02---Mid America', round: 'Runoff 2' },
+      { tournament: '02---Mid America', round: 'All' },
+      { tournament: '02---Mid America', round: 'Semis' },
+      { tournament: '02---Mid America', round: 'Quarters' },
+      { tournament: '02---Mid America', round: '10' },
+      { tournament: '02---Mid America', round: 'Octas' },
+      { tournament: '02---Mid America', round: 'Bye' },
+      { tournament: '02---Mid America', round: 'Doubles' },
+      { tournament: '02---Mid America', round: 'Runoff 1' },
+      { tournament: '02---Mid America', round: 'Triples', opponent: 'Bye', judge: 'Bye', report: 'Bye' },
+      { tournament: '02---Mid America', round: 'Quads' },
+      { tournament: '02---Mid America', round: '6' },
+      { tournament: '02---Mid America', round: '2' },
+      { tournament: '02---Mid America', round: 'Play-in' },
+      { tournament: '02---Mid America', round: '1' },
+      { tournament: '02---Mid America', round: '9' },
+    ];
+
+    const sorted = sortCaselistRounds(rounds);
+    expect(sorted.map((r: { round: string }) => r.round)).toEqual([
+      '1',
+      '2',
+      '6',
+      '9',
+      '10',
+      'Quads',
+      'Triples',
+      'Doubles',
+      'Octas',
+      'Quarters',
+      'Semis',
+      'Finals',
+      'All',
+      'Bye',
+      'Play-in',
+      'Runoff 1',
+      'Runoff 2',
+      'Runoff 10',
+    ]);
+  });
+
+  it('handles prefixed prelim labels and elim abbreviations/compound names accurately', () => {
+    const prelimVariants = sortCaselistRounds([
+      { tournament: 'T', round: 'Round #10' },
+      { tournament: 'T', round: 'Rd. 2' },
+      { tournament: 'T', round: 'R-5' },
+      { tournament: 'T', round: 'Rd 1' },
+      { tournament: 'T', round: '1' },
+      { tournament: 'T', round: 'Round 3' },
+      { tournament: 'T', round: 'R4' },
+    ]);
+    expect(prelimVariants.map((r: { round: string }) => r.round)).toEqual([
+      '1',
+      'Rd 1',
+      'Rd. 2',
+      'Round 3',
+      'R4',
+      'R-5',
+      'Round #10',
+    ]);
+
+    // Compound elim names like "Double Octas" and "Octafinals" must match their true stage, not a later substring
+    const elimVariants = sortCaselistRounds([
+      { tournament: 'T', round: 'F' },
+      { tournament: 'T', round: 'SF' },
+      { tournament: 'T', round: 'Quarterfinals' },
+      { tournament: 'T', round: 'QF' },
+      { tournament: 'T', round: 'Octafinals' },
+      { tournament: 'T', round: 'OF' },
+      { tournament: 'T', round: 'Double Octas' },
+      { tournament: 'T', round: 'DO' },
+      { tournament: 'T', round: 'Dbl' },
+      { tournament: 'T', round: 'Triple Octas' },
+      { tournament: 'T', round: 'Quadoctas' },
+      { tournament: 'T', round: 'Qtr' },
+      { tournament: 'T', round: 'Semifinals' },
+    ]);
+
+    const idx = (label: string) =>
+      elimVariants.findIndex((r: { round: string }) => r.round === label);
+    expect(idx('Quadoctas')).toBeLessThan(idx('Triple Octas'));
+    expect(idx('Triple Octas')).toBeLessThan(idx('Double Octas'));
+    expect(idx('Double Octas')).toBeLessThan(idx('Octafinals'));
+    expect(idx('DO')).toBeLessThan(idx('OF'));
+    expect(idx('Dbl')).toBeLessThan(idx('OF'));
+    expect(idx('Octafinals')).toBeLessThan(idx('Quarterfinals'));
+    expect(idx('OF')).toBeLessThan(idx('QF'));
+    expect(idx('Quarterfinals')).toBeLessThan(idx('Semifinals'));
+    expect(idx('Qtr')).toBeLessThan(idx('SF'));
+    expect(idx('QF')).toBeLessThan(idx('SF'));
+    expect(idx('Semifinals')).toBeLessThan(idx('F'));
+    expect(idx('SF')).toBeLessThan(idx('F'));
+  });
+
+  it('preserves stable order on identical tournament + round ties and handles empty/invalid inputs', () => {
+    const ties = [
+      { id: 'first', tournament: '01---Opener', round: 'All', side: 'A' },
+      { id: 'second', tournament: '01---Opener', round: 'All', side: 'N' },
+      { id: 'third', tournament: '01---Opener', round: 'All', side: 'A' },
+    ];
+    expect(compareCaselistRounds(ties[0], ties[1])).toBe(0);
+    expect(sortCaselistRounds(ties).map((r: { id: string }) => r.id)).toEqual([
+      'first',
+      'second',
+      'third',
+    ]);
+    expect(sortCaselistRounds(null)).toEqual([]);
+  });
+
+  it('returns team rounds from getTeam and falcon:debate-team IPC in openCaselist order regardless of updated_at or round_id', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+    await store.setAuth({ email: 'a@b.com', caselistToken: 'tok' });
+
+    const apiRounds = [
+      // Deliberately scrambled + newest updated_at on 02---Mid America Doubles
+      {
+        round_id: 205,
+        tournament: '02---Mid America',
+        round: 'Doubles',
+        side: 'N',
+        opponent: 'Marist MS',
+        updated_at: '2026-12-18T17:50:00Z',
+        report: '1NC -- DA Econ\n2NR -- DA Econ\n[L]',
+      },
+      {
+        round_id: 204,
+        tournament: '02---Mid America',
+        round: 'Triples',
+        side: 'N',
+        opponent: 'Bye',
+        judge: 'Bye',
+        updated_at: '2026-12-18T17:40:00Z',
+        report: 'Bye',
+      },
+      {
+        round_id: 203,
+        tournament: '02---Mid America',
+        round: '6',
+        side: 'A',
+        opponent: 'Hunter CD',
+        updated_at: '2026-12-18T17:30:00Z',
+        report: '1AC -- NEW Efficiency\n[W]',
+      },
+      {
+        round_id: 202,
+        tournament: '02---Mid America',
+        round: '5',
+        side: 'N',
+        opponent: 'Eden Prairie VD',
+        updated_at: '2026-12-18T17:20:00Z',
+        report: '1NC -- DA Econ\n[L]',
+      },
+      {
+        round_id: 201,
+        tournament: '02---Mid America',
+        round: '4',
+        side: 'N',
+        opponent: 'Marist MS',
+        updated_at: '2026-12-18T17:10:00Z',
+        report: '1NC -- DA Econ\n[W]',
+      },
+      {
+        round_id: 102,
+        tournament: '01---Season Opener',
+        round: 'Octas',
+        side: 'A',
+        updated_at: '2026-09-12T15:00:00Z',
+        report: '',
+      },
+      {
+        round_id: 101,
+        tournament: '01---Season Opener',
+        round: '1',
+        side: 'A',
+        updated_at: '2026-09-12T10:00:00Z',
+        report: '',
+      },
+      {
+        round_id: 50,
+        tournament: '00---Pre-Season',
+        round: 'All',
+        side: 'A',
+        updated_at: '2026-09-01T08:00:00Z',
+        report: '',
+      },
+    ];
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/teams/ErCh/rounds')) return mockResponse(apiRounds);
+      if (url.endsWith('/teams/ErCh/cites')) return mockResponse([]);
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const teamRes = await getTeam('tok', 'hspf26', 'HoraceMann', 'ErCh', { store, fetchImpl });
+    expect(
+      teamRes.rounds.map((r: { tournament: string; round: string }) => `${r.tournament} · ${r.round}`),
+    ).toEqual([
+      '00---Pre-Season · All',
+      '01---Season Opener · 1',
+      '01---Season Opener · Octas',
+      '02---Mid America · 4',
+      '02---Mid America · 5',
+      '02---Mid America · 6',
+      '02---Mid America · Triples',
+      '02---Mid America · Doubles',
+    ]);
+
+    // Verify IPC handler preserves the exact order too
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      {
+        handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => {
+          handlers.set(ch, fn);
+        },
+      },
+      { userDataDir: dir, fetchImpl, safeStorage: makeMockSafeStorage() },
+    );
+    const ipcRes = (await handlers.get('falcon:debate-team')!(
+      {},
+      { caselist: 'hspf26', school: 'HoraceMann', team: 'ErCh' },
+    )) as { ok: boolean; rounds: Array<{ tournament: string; round: string }> };
+    expect(ipcRes.ok).toBe(true);
+    expect(ipcRes.rounds.map((r) => `${r.tournament} · ${r.round}`)).toEqual([
+      '00---Pre-Season · All',
+      '01---Season Opener · 1',
+      '01---Season Opener · Octas',
+      '02---Mid America · 4',
+      '02---Mid America · 5',
+      '02---Mid America · 6',
+      '02---Mid America · Triples',
+      '02---Mid America · Doubles',
+    ]);
   });
 });
 

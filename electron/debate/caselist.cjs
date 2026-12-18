@@ -934,6 +934,12 @@ async function scoutOpponent(
 
 // ---- Team Details (Rounds + Cites) & Local Index Population ----
 
+// Matches openCaselist's GET .../rounds SQL ordering (server/v1/controllers/rounds/getRounds.js):
+// tournament ascending (case-insensitive UCA), then round stage (prelims -> quads -> triples ->
+// doubles -> octas -> quarters -> semis -> finals -> other), then extracted unsigned round number
+// (with non-numeric rounds first, matching MySQL NULLS FIRST), then round label ascending.
+const CASELIST_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
+
 function roundRecencyValue(r) {
   const ts = Date.parse(r.updated_at || r.created_at || r.date || '');
   if (Number.isFinite(ts)) return ts;
@@ -941,16 +947,49 @@ function roundRecencyValue(r) {
   return Number.isFinite(idNum) ? idNum : 0;
 }
 
-function roundOrderWeight(roundStr) {
-  const s = String(roundStr || '').trim().toLowerCase();
-  if (/^f(inals?)?$/.test(s)) return 100;
-  if (/^s(emis?|f)?$/.test(s)) return 90;
-  if (/^q(uarters?|f)?$/.test(s)) return 80;
-  if (/^o(ctas?|f)?$/.test(s)) return 70;
-  if (/^d(oubles?|of)?$/.test(s)) return 60;
-  if (/^t(riples?)?$/.test(s)) return 50;
-  const num = s.match(/(\d+)/);
-  return num ? Number(num[1]) : 0;
+function caselistRoundStageRank(roundStr) {
+  const s = String(roundStr ?? '').trim().toLowerCase();
+  if (/^(r|rd|round)?[ .#-]*[0-9]+$/.test(s)) return 1;
+  if (/quad/.test(s)) return 2;
+  if (/trip/.test(s)) return 3;
+  if (/doub|dbl|^do$/.test(s)) return 4;
+  if (/oct|^of$/.test(s)) return 5;
+  if (/quar|qtr|^qf$/.test(s)) return 6;
+  if (/semi|^sf$/.test(s)) return 7;
+  if (/final|^f$/.test(s)) return 8;
+  return 9;
+}
+
+function caselistRoundNumber(roundStr) {
+  const m = String(roundStr ?? '').match(/[0-9]+/);
+  return m ? Number(m[0]) : null;
+}
+
+function compareCaselistRounds(a, b) {
+  const tournA = String(a?.tournament ?? '');
+  const tournB = String(b?.tournament ?? '');
+  const tCmp = CASELIST_COLLATOR.compare(tournA, tournB);
+  if (tCmp !== 0) return tCmp;
+
+  const roundA = String(a?.round ?? '');
+  const roundB = String(b?.round ?? '');
+  const stageDiff = caselistRoundStageRank(roundA) - caselistRoundStageRank(roundB);
+  if (stageDiff !== 0) return stageDiff;
+
+  const numA = caselistRoundNumber(roundA);
+  const numB = caselistRoundNumber(roundB);
+  if (numA !== numB) {
+    if (numA === null) return -1;
+    if (numB === null) return 1;
+    return numA - numB;
+  }
+
+  return CASELIST_COLLATOR.compare(roundA, roundB);
+}
+
+function sortCaselistRounds(rounds) {
+  if (!Array.isArray(rounds)) return [];
+  return rounds.slice().sort(compareCaselistRounds);
 }
 
 async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch } = {}) {
@@ -973,13 +1012,7 @@ async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch
       ...r,
       parsedReport: parseReport(r.report, r.side),
     }))
-    .sort((a, b) => {
-      const diff = roundRecencyValue(b) - roundRecencyValue(a);
-      if (diff !== 0) return diff;
-      const tCmp = String(b.tournament || '').localeCompare(String(a.tournament || ''));
-      if (tCmp !== 0) return tCmp;
-      return roundOrderWeight(b.round) - roundOrderWeight(a.round);
-    });
+    .sort(compareCaselistRounds);
 
   // Index rounds and cites into local searchable wiki index
   if (store && typeof store.upsertLocalEntries === 'function') {
@@ -1578,6 +1611,9 @@ module.exports = {
   schoolScore,
   pickTeam,
   parseReport,
+  caselistRoundStageRank,
+  compareCaselistRounds,
+  sortCaselistRounds,
   formatSearchQuery,
   getRounds,
   listCaselists,
