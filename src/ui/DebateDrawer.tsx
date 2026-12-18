@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Node as PMNode } from 'prosemirror-model';
 import { bridge } from '../editor/host';
 import type { SaveMode } from '../editor/save-modes';
@@ -64,6 +64,24 @@ import {
 } from '../debate/rounds';
 import { Accordion, AccordionItem } from './Accordion';
 import { SvgIcon } from './icons';
+import {
+  DB_PANEL_DEFAULT_W,
+  DB_PANEL_DRAG_THRESHOLD,
+  DB_PANEL_MAX_W,
+  DB_PANEL_MIN_W,
+  clampPanelWidth,
+  detachRectForDrag,
+  dragPanelRect,
+  loadDebatePanelState,
+  readPanelBounds,
+  resizePanelRect,
+  resolvePanelRect,
+  saveDebatePanelState,
+  type DebatePanelState,
+  type PanelBounds,
+  type PanelRect,
+  type ResizeEdge,
+} from './debate-panel';
 import './debate.css';
 
 export type DebateTab = 'round' | 'scout' | 'wiki' | 'disclose';
@@ -164,6 +182,366 @@ function sideLabelsForReport(side: string): [string, string] {
   return ['Args', 'Final'];
 }
 
+const DOCKED_EXTRA_EDGES: ResizeEdge[] = ['n', 's', 'nw', 'sw'];
+const FLOAT_EXTRA_EDGES: ResizeEdge[] = ['e', 'ne', 'se'];
+const INTERACTIVE_SEL = 'button, a, input, select, textarea, [data-no-drag]';
+
+interface ActiveGesture {
+  mode: 'docked' | 'floating';
+  rect: PanelRect;
+  tx: number;
+  ty: number;
+  interacting: boolean;
+  cancel: () => void;
+}
+
+function applyDrawerRect(el: HTMLElement, mode: 'docked' | 'floating', rect: PanelRect, tx = 0, ty = 0) {
+  if (mode === 'floating') {
+    el.dataset.floating = '';
+    el.style.left = `${rect.x}px`;
+    el.style.top = `${rect.y}px`;
+    el.style.width = `${rect.width}px`;
+    el.style.height = `${rect.height}px`;
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+    el.style.transform = tx !== 0 || ty !== 0 ? `translate3d(${tx}px, ${ty}px, 0)` : '';
+  } else {
+    delete el.dataset.floating;
+    el.style.left = '';
+    el.style.top = '';
+    el.style.height = '';
+    el.style.right = '';
+    el.style.bottom = '';
+    el.style.transform = '';
+    el.style.width = `${rect.width}px`;
+  }
+}
+
+function boundsEqual(a: PanelBounds, b: PanelBounds) {
+  return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+}
+
+function useDebatePanel(open: boolean) {
+  const drawerRef = useRef<HTMLElement>(null);
+  const [panelState, setPanelState] = useState<DebatePanelState>(loadDebatePanelState);
+  const [panelBounds, setPanelBounds] = useState<PanelBounds>(() => readPanelBounds());
+  const panelStateRef = useRef(panelState);
+  panelStateRef.current = panelState;
+  const panelBoundsRef = useRef(panelBounds);
+  panelBoundsRef.current = panelBounds;
+  const activeRef = useRef<ActiveGesture | null>(null);
+
+  const syncBounds = useCallback(() => {
+    const next = readPanelBounds();
+    setPanelBounds((prev) => (boundsEqual(prev, next) ? prev : next));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) syncBounds();
+  }, [open, syncBounds]);
+
+  useEffect(() => {
+    window.addEventListener('resize', syncBounds);
+    const strip = document.querySelector('.fstrip');
+    const ro = strip && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncBounds) : null;
+    if (ro && strip) ro.observe(strip);
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(syncBounds) : null;
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    return () => {
+      window.removeEventListener('resize', syncBounds);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [syncBounds]);
+
+  useEffect(() => {
+    if (!open) activeRef.current?.cancel();
+  }, [open]);
+
+  useEffect(() => () => activeRef.current?.cancel(), []);
+
+  const commitState = useCallback((next: DebatePanelState, bounds: PanelBounds) => {
+    setPanelBounds((prev) => (boundsEqual(prev, bounds) ? prev : bounds));
+    setPanelState(next);
+    saveDebatePanelState(next);
+  }, []);
+
+  const dockPanel = useCallback(() => {
+    activeRef.current?.cancel();
+    const bounds = readPanelBounds();
+    const cur = panelStateRef.current;
+    const next: DebatePanelState = {
+      ...cur,
+      mode: 'docked',
+      width: clampPanelWidth(cur.width, bounds),
+    };
+    if (drawerRef.current) applyDrawerRect(drawerRef.current, 'docked', resolvePanelRect(next, bounds));
+    commitState(next, bounds);
+  }, [commitState]);
+
+  const resetWidth = useCallback(() => {
+    activeRef.current?.cancel();
+    const bounds = readPanelBounds();
+    const cur = panelStateRef.current;
+    const width = clampPanelWidth(DB_PANEL_DEFAULT_W, bounds);
+    let next: DebatePanelState;
+    if (cur.mode === 'docked') {
+      next = { ...cur, width };
+    } else {
+      const curRect = resolvePanelRect(cur, bounds);
+      const rightEdge = curRect.x + curRect.width;
+      const maxX = Math.max(bounds.left, bounds.right - width);
+      const x = Math.round(Math.min(Math.max(rightEdge - width, bounds.left), maxX));
+      next = { ...cur, width, x };
+    }
+    if (drawerRef.current) applyDrawerRect(drawerRef.current, next.mode, resolvePanelRect(next, bounds));
+    commitState(next, bounds);
+  }, [commitState]);
+
+  const onHeaderDoubleClick = useCallback((e: React.MouseEvent) => {
+    if ((e.target as HTMLElement | null)?.closest(INTERACTIVE_SEL)) return;
+    if (panelStateRef.current.mode === 'floating') dockPanel();
+    else if (panelStateRef.current.width !== DB_PANEL_DEFAULT_W) resetWidth();
+  }, [dockPanel, resetWidth]);
+
+  const onHeaderPointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.pointerType === 'touch' && e.isPrimary === false)) return;
+    if ((e.target as HTMLElement | null)?.closest(INTERACTIVE_SEL)) return;
+    const el = drawerRef.current;
+    if (!el) return;
+
+    e.preventDefault();
+    activeRef.current?.cancel();
+
+    const bounds = readPanelBounds();
+    const prevState = panelStateRef.current;
+    const baseRect = prevState.mode === 'docked'
+      ? detachRectForDrag(prevState, bounds)
+      : resolvePanelRect(prevState, bounds);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const handle = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    let moved = false;
+    let currentRect = baseRect;
+
+    try { handle.setPointerCapture?.(pointerId); } catch { /* synthetic events */ }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onFinish);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onFinish);
+      window.removeEventListener('keydown', onKeyDown, true);
+      try { handle.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+      delete el.dataset.interacting;
+      delete document.documentElement.dataset.dbDrag;
+      el.style.transform = '';
+      activeRef.current = null;
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (moved) applyDrawerRect(el, prevState.mode, resolvePanelRect(prevState, panelBoundsRef.current));
+    };
+
+    const onKeyDown = (k: KeyboardEvent) => {
+      if (k.key === 'Escape') {
+        k.preventDefault();
+        k.stopPropagation();
+        onCancel();
+      }
+    };
+
+    const onMove = (m: PointerEvent) => {
+      const rawDx = m.clientX - startX;
+      const rawDy = m.clientY - startY;
+      if (!moved) {
+        if (Math.hypot(rawDx, rawDy) < DB_PANEL_DRAG_THRESHOLD) return;
+        moved = true;
+        el.dataset.interacting = '';
+        document.documentElement.dataset.dbDrag = '';
+        applyDrawerRect(el, 'floating', baseRect, 0, 0);
+      }
+      currentRect = dragPanelRect(baseRect, rawDx, rawDy, bounds);
+      const tx = currentRect.x - baseRect.x;
+      const ty = currentRect.y - baseRect.y;
+      el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      activeRef.current = { mode: 'floating', rect: baseRect, tx, ty, interacting: true, cancel: onCancel };
+    };
+
+    const onFinish = () => {
+      cleanup();
+      if (!moved) return;
+      applyDrawerRect(el, 'floating', currentRect, 0, 0);
+      commitState({
+        mode: 'floating',
+        width: currentRect.width,
+        height: currentRect.height,
+        x: currentRect.x,
+        y: currentRect.y,
+      }, bounds);
+    };
+
+    activeRef.current = {
+      mode: prevState.mode,
+      rect: resolvePanelRect(prevState, bounds),
+      tx: 0,
+      ty: 0,
+      interacting: false,
+      cancel: onCancel,
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onFinish);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onFinish);
+    window.addEventListener('keydown', onKeyDown, true);
+  }, [commitState]);
+
+  const onResizePointerDown = useCallback((edge: ResizeEdge) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.pointerType === 'touch' && e.isPrimary === false)) return;
+    const el = drawerRef.current;
+    if (!el) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    activeRef.current?.cancel();
+
+    const bounds = readPanelBounds();
+    const prevState = panelStateRef.current;
+    const staysDocked = prevState.mode === 'docked' && edge === 'w';
+    const targetMode: 'docked' | 'floating' = staysDocked ? 'docked' : 'floating';
+    const startRect = resolvePanelRect(prevState, bounds);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const handle = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    let moved = false;
+    let currentRect = startRect;
+
+    try { handle.setPointerCapture?.(pointerId); } catch { /* synthetic events */ }
+
+    el.dataset.interacting = '';
+    handle.dataset.active = '';
+    document.documentElement.dataset.dbResize = edge;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onFinish);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onFinish);
+      window.removeEventListener('keydown', onKeyDown, true);
+      try { handle.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+      delete el.dataset.interacting;
+      delete handle.dataset.active;
+      delete document.documentElement.dataset.dbResize;
+      activeRef.current = null;
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (moved) applyDrawerRect(el, prevState.mode, resolvePanelRect(prevState, panelBoundsRef.current));
+    };
+
+    const onKeyDown = (k: KeyboardEvent) => {
+      if (k.key === 'Escape') {
+        k.preventDefault();
+        k.stopPropagation();
+        onCancel();
+      }
+    };
+
+    const onMove = (m: PointerEvent) => {
+      const dx = m.clientX - startX;
+      const dy = m.clientY - startY;
+      if (!moved && dx === 0 && dy === 0) return;
+      moved = true;
+      currentRect = resizePanelRect(startRect, edge, dx, dy, bounds);
+      applyDrawerRect(el, targetMode, currentRect, 0, 0);
+      activeRef.current = { mode: targetMode, rect: currentRect, tx: 0, ty: 0, interacting: true, cancel: onCancel };
+    };
+
+    const onFinish = () => {
+      cleanup();
+      if (!moved) return;
+      const nextState: DebatePanelState = targetMode === 'docked'
+        ? { ...prevState, mode: 'docked', width: currentRect.width }
+        : {
+          mode: 'floating',
+          width: currentRect.width,
+          height: currentRect.height,
+          x: currentRect.x,
+          y: currentRect.y,
+        };
+      commitState(nextState, bounds);
+    };
+
+    activeRef.current = { mode: prevState.mode, rect: startRect, tx: 0, ty: 0, interacting: true, cancel: onCancel };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onFinish);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onFinish);
+    window.addEventListener('keydown', onKeyDown, true);
+  }, [commitState]);
+
+  const onWestKeyDown = useCallback((e: React.KeyboardEvent) => {
+    const bounds = readPanelBounds();
+    const cur = panelStateRef.current;
+    const curRect = resolvePanelRect(cur, bounds);
+    let nextRect: PanelRect | null = null;
+    if (e.key === 'ArrowLeft') nextRect = resizePanelRect(curRect, 'w', -16, 0, bounds);
+    else if (e.key === 'ArrowRight') nextRect = resizePanelRect(curRect, 'w', 16, 0, bounds);
+    else if (e.key === 'Home') nextRect = resizePanelRect(curRect, 'w', curRect.width - DB_PANEL_MIN_W, 0, bounds);
+    else if (e.key === 'End') nextRect = resizePanelRect(curRect, 'w', curRect.width - DB_PANEL_MAX_W, 0, bounds);
+    if (!nextRect) return;
+    e.preventDefault();
+    const nextState: DebatePanelState = cur.mode === 'docked'
+      ? { ...cur, width: nextRect.width }
+      : { ...cur, width: nextRect.width, x: nextRect.x };
+    if (drawerRef.current) applyDrawerRect(drawerRef.current, nextState.mode, resolvePanelRect(nextState, bounds));
+    commitState(nextState, bounds);
+  }, [commitState]);
+
+  const effectiveRect = useMemo(
+    () => resolvePanelRect(panelState, panelBounds),
+    [panelState, panelBounds],
+  );
+  const live = activeRef.current;
+  const renderMode = live ? live.mode : panelState.mode;
+  const renderRect = live ? live.rect : effectiveRect;
+  const isFloating = renderMode === 'floating';
+
+  const drawerStyle: React.CSSProperties = isFloating
+    ? {
+      left: `${renderRect.x}px`,
+      top: `${renderRect.y}px`,
+      width: `${renderRect.width}px`,
+      height: `${renderRect.height}px`,
+      right: 'auto',
+      bottom: 'auto',
+      ...(live && (live.tx !== 0 || live.ty !== 0)
+        ? { transform: `translate3d(${live.tx}px, ${live.ty}px, 0)` }
+        : undefined),
+    }
+    : {
+      width: `${renderRect.width}px`,
+    };
+
+  return {
+    drawerRef,
+    isFloating,
+    isInteracting: !!live?.interacting,
+    width: renderRect.width,
+    drawerStyle,
+    dockPanel,
+    resetWidth,
+    onHeaderPointerDown,
+    onHeaderDoubleClick,
+    onResizePointerDown,
+    onWestKeyDown,
+  };
+}
+
 function RichText({
   text,
   markdown = false,
@@ -262,6 +640,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   const debate = bridge.debate;
   const hasBridge = !!debate;
+  const panel = useDebatePanel(open);
 
   // ---------- Auth & Local Library ----------
   const [auth, setAuth] = useState<DebateAuthStatus>({ loggedIn: props.loggedIn });
@@ -1350,8 +1729,12 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   return (
     <aside
+      ref={panel.drawerRef}
       className="db-drawer"
+      style={panel.drawerStyle}
       data-open={open || undefined}
+      data-floating={panel.isFloating || undefined}
+      data-interacting={panel.isInteracting || undefined}
       inert={!open}
       role="complementary"
       aria-label="Tabroom and openCaselist"
@@ -1363,9 +1746,56 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         }
       }}
     >
+      {/* Primary left resize handle (keyboard-accessible, double-click resets width) */}
+      <div
+        className="db-resize db-resize-w"
+        data-edge="w"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize Tabroom panel width"
+        aria-valuemin={DB_PANEL_MIN_W}
+        aria-valuemax={DB_PANEL_MAX_W}
+        aria-valuenow={panel.width}
+        tabIndex={0}
+        title="Drag to resize width, double-click to reset"
+        onPointerDown={panel.onResizePointerDown('w')}
+        onMouseDown={(e) => e.preventDefault()}
+        onDoubleClick={panel.resetWidth}
+        onKeyDown={panel.onWestKeyDown}
+      />
+      {DOCKED_EXTRA_EDGES.map((edge) => (
+        <div
+          key={edge}
+          className={`db-resize db-resize-${edge}`}
+          data-edge={edge}
+          aria-hidden="true"
+          onPointerDown={panel.onResizePointerDown(edge)}
+          onMouseDown={(e) => e.preventDefault()}
+        />
+      ))}
+      {panel.isFloating && FLOAT_EXTRA_EDGES.map((edge) => (
+        <div
+          key={edge}
+          className={`db-resize db-resize-${edge}`}
+          data-edge={edge}
+          aria-hidden="true"
+          onPointerDown={panel.onResizePointerDown(edge)}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {edge === 'se' && <span className="db-corner-cue" aria-hidden="true" />}
+        </div>
+      ))}
+
+      <div className="db-surface">
       {/* Header */}
       <div className="db-head">
-        <div className="db-head-top">
+        <div
+          className="db-head-top"
+          title={panel.isFloating ? 'Drag to move, double-click to dock to right' : 'Drag to detach and move'}
+          onPointerDown={panel.onHeaderPointerDown}
+          onDoubleClick={panel.onHeaderDoubleClick}
+        >
+          <span className="db-drag-grip" aria-hidden="true"><SvgIcon name="grip" /></span>
           <span className="db-title">Tabroom &amp; Caselist</span>
           <div className="db-head-meta">
             {hasBridge && (
@@ -1386,6 +1816,16 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                   <span>{showSignIn ? 'Cancel' : 'Sign in'}</span>
                 </button>
               )
+            )}
+            {panel.isFloating && (
+              <button
+                className="sb-ico"
+                aria-label="Dock Tabroom panel to right"
+                title="Dock to right (or double-click header)"
+                onClick={panel.dockPanel}
+              >
+                <SvgIcon name="dockRight" />
+              </button>
             )}
             <button className="sb-ico" aria-label="Close Tabroom drawer" title="Close (Esc)" onClick={onClose}>
               <SvgIcon name="x" />
@@ -3011,6 +3451,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
             </>
           )
         )}
+      </div>
       </div>
     </aside>
   );
