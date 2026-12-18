@@ -3,9 +3,17 @@
 const path = require('node:path');
 const {
   TABROOM_STUDENT_URL,
+  buildRoundDecision,
+  decisionFromCounts,
+  fetchStudentHistory,
   fetchTabroomPage,
+  isTabroomLoginWall,
+  matchTabroomRoundDecision,
+  normalizeRoundName,
+  parseDecisionText,
   parseStudentRoundsHtml,
   stripHtml,
+  tournamentsLikelyMatch,
 } = require('./tabroom.cjs');
 
 const CASELIST_BASE = 'https://api.opencaselist.com/v1';
@@ -492,6 +500,29 @@ function parseReportResultLine(line) {
   return w * 2 > letters.length ? 'W' : 'L';
 }
 
+function decisionFromReport(report, side) {
+  const text = stripHtml(report || '', { preserveNewlines: true }).replace(/\r\n?/g, '\n').trim();
+  if (!text) return null;
+  const lines = text.split('\n');
+  for (const line of lines) {
+    if (REPORT_SPEECH_RE.test(line)) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Match bracketed/standalone report decision lines: [W], [L], [WWL], [WLL], [WL], [BYE], W 2-1, L 1-2
+    const bracketed = /^\[([^\]]+)\]\s*$/.exec(trimmed);
+    const candidate = bracketed ? bracketed[1].trim() : trimmed;
+    // Restrict unbracketed lines strictly so argument names aren't mistaken for decisions
+    if (
+      bracketed ||
+      /^(?:[WL]{1,7}|W\s*\d+[-–]\d+|L\s*\d+[-–]\d+|\d+[-–]\d+\s*[WL]|BYE|W\s*\(?BYE\)?|W\s*\(?FFT\)?|L\s*\(?FFT\)?)$/i.test(candidate)
+    ) {
+      const dec = parseDecisionText(candidate, { side, source: 'report' });
+      if (dec) return dec;
+    }
+  }
+  return null;
+}
+
 function parseReport(report, side) {
   const out = { own: [], final: [], result: null };
   const text = stripHtml(report || '', { preserveNewlines: true }).replace(/\r\n?/g, '\n').trim();
@@ -617,6 +648,34 @@ async function caselistJson(token, endpoint, opts = {}) {
 
 // ---- Rounds (API + Tabroom HTML Enrichment) ----
 
+function normalizeApiRoundDecision(r, side) {
+  if (!r || typeof r !== 'object') return null;
+  if (r.decision && typeof r.decision === 'object' && r.decision.outcome) {
+    return buildRoundDecision({ ...r.decision, source: r.decision.source || 'tabroom' });
+  }
+  const rawStr = r.decision ?? r.result ?? r.decision_str ?? r.outcome ?? r.ballot ?? '';
+  if (typeof rawStr === 'string' && rawStr.trim()) {
+    const parsed = parseDecisionText(rawStr, { side, source: 'tabroom' });
+    if (parsed) return parsed;
+  }
+  if (typeof r.win === 'boolean') {
+    return buildRoundDecision({
+      outcome: r.win ? 'W' : 'L',
+      ballotsWon: r.win ? 1 : 0,
+      ballotsLost: r.win ? 0 : 1,
+      ballots: [r.win ? 'W' : 'L'],
+      source: 'tabroom',
+    });
+  }
+  if (r.ballots_won != null && r.ballots_lost != null) {
+    return decisionFromCounts(r.ballots_won, r.ballots_lost, { source: 'tabroom' });
+  }
+  if (/^bye$/i.test(String(r.side || '').trim()) || /^bye$/i.test(String(r.opponent || '').trim())) {
+    return buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+  }
+  return null;
+}
+
 function normalizeApiRound(r, idx = 0) {
   const tournament = String(r.tournament || r.tourn_name || r.tourn || '').trim();
   const round = String(r.round || r.round_name || r.label || '').trim();
@@ -630,6 +689,7 @@ function normalizeApiRound(r, idx = 0) {
   const room = String(r.room || r.room_name || '').trim();
   const startTime = String(r.start_time || r.startTime || r.time || r.date || '').trim();
   const id = String(r.id || r.round_id || `cl:${tournament}|${round}|${opponent}|${idx}`);
+  const decision = normalizeApiRoundDecision(r, side);
   return {
     id,
     tournament,
@@ -641,30 +701,42 @@ function normalizeApiRound(r, idx = 0) {
     room,
     startTime,
     current: Boolean(r.current),
+    decision,
+    decisionChecked: Boolean(decision),
   };
 }
 
 function roundMatchKey(r) {
   const t = String(r.tournament || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const rd = String(r.round || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const rd = normalizeRoundName(r.round);
   const opp = String(r.opponent || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return { t, rd, opp };
 }
 
 function roundsLikelyMatch(a, b) {
+  if (!a || !b) return false;
+  if (a.tournament && b.tournament && !tournamentsLikelyMatch(a.tournament, b.tournament)) {
+    return false;
+  }
   const ka = roundMatchKey(a);
   const kb = roundMatchKey(b);
   if (ka.rd && kb.rd && ka.rd !== kb.rd) return false;
   if (ka.opp && kb.opp && (ka.opp === kb.opp || ka.opp.includes(kb.opp) || kb.opp.includes(ka.opp))) {
     return true;
   }
-  if (ka.t && kb.t && ka.rd && kb.rd && (ka.t === kb.t || ka.t.includes(kb.t) || kb.t.includes(ka.t))) {
+  if (a.tournament && b.tournament && tournamentsLikelyMatch(a.tournament, b.tournament) && ka.rd && kb.rd && ka.rd === kb.rd) {
+    return true;
+  }
+  if (matchTabroomRoundDecision(a, [b])) {
     return true;
   }
   return false;
 }
 
-async function getRounds(auth, { fetchImpl = fetch, minGapMs = 350 } = {}) {
+async function getRounds(
+  auth,
+  { store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, maxHistoryFetches = 6, refresh = false } = {}
+) {
   if (!auth || (!auth.caselistToken && !auth.tabroomCookies)) {
     throw new Error('not_logged_in');
   }
@@ -691,31 +763,96 @@ async function getRounds(auth, { fetchImpl = fetch, minGapMs = 350 } = {}) {
     }
   }
 
-  // Enrich with Tabroom student HTML (room, judgeId, HTML-only current rounds)
+  // Enrich with Tabroom student HTML (room, judgeId, decisions, and past tournament history.mhtml records)
+  let tabroomChecked = false;
   if (auth.tabroomCookies) {
     try {
       const res = await fetchTabroomPage(TABROOM_STUDENT_URL, {
         cookies: auth.tabroomCookies,
         fetchImpl,
         minGapMs,
+        retryBackoffMs,
       });
       if (res.ok) {
         const html = await res.text();
-        const parsed = parseStudentRoundsHtml(html);
-        for (const hr of parsed.rounds) {
-          const match = apiRounds.find((ar) => roundsLikelyMatch(ar, hr));
-          if (match) {
-            if (!match.room && hr.room) match.room = hr.room;
-            if (!match.judgeId && hr.judgeId) match.judgeId = hr.judgeId;
-            if (!match.judge && hr.judge) match.judge = hr.judge;
-            if (!match.startTime && hr.startTime) match.startTime = hr.startTime;
-            if (hr.current) match.current = true;
-          } else if (hr.current || !apiRounds.length) {
-            apiRounds.push(hr);
+        if (!isTabroomLoginWall(html, res.url || TABROOM_STUDENT_URL)) {
+          tabroomChecked = true;
+          const parsed = parseStudentRoundsHtml(html);
+
+          for (const hr of parsed.rounds) {
+            const match = apiRounds.find((ar) => roundsLikelyMatch(ar, hr));
+            if (match) {
+              if (!match.room && hr.room) match.room = hr.room;
+              if (!match.judgeId && hr.judgeId) match.judgeId = hr.judgeId;
+              if (!match.judge && hr.judge) match.judge = hr.judge;
+              if (!match.startTime && hr.startTime) match.startTime = hr.startTime;
+              if (!match.side && hr.side) match.side = hr.side;
+              if (!match.decision && hr.decision) match.decision = hr.decision;
+              if (hr.current) match.current = true;
+              match.decisionChecked = true;
+            } else if (hr.current || !apiRounds.length) {
+              apiRounds.push({ ...hr, decision: hr.decision ?? null, decisionChecked: true });
+            }
+          }
+
+          // For any rounds still without a decision, politely check matching past tournament history pages
+          const undecidedRounds = apiRounds.filter((r) => !r.decision && r.tournament);
+          if (undecidedRounds.length > 0 && Array.isArray(parsed.historyLinks) && parsed.historyLinks.length > 0) {
+            const matchedLinks = [];
+            const seenUrls = new Set();
+            for (const ur of undecidedRounds) {
+              const link = parsed.historyLinks.find(
+                (hl) => hl.tournament && tournamentsLikelyMatch(ur.tournament, hl.tournament),
+              );
+              if (link && !seenUrls.has(link.url)) {
+                seenUrls.add(link.url);
+                matchedLinks.push(link);
+              }
+              if (matchedLinks.length >= maxHistoryFetches) break;
+            }
+
+            for (const link of matchedLinks) {
+              try {
+                const hist = await fetchStudentHistory(link, {
+                  auth,
+                  store,
+                  fetchImpl,
+                  minGapMs,
+                  retryBackoffMs,
+                  refresh,
+                });
+                if (!hist?.rounds?.length) continue;
+                for (const ar of apiRounds) {
+                  if (ar.decision) continue;
+                  if (ar.tournament && link.tournament && !tournamentsLikelyMatch(ar.tournament, link.tournament)) {
+                    continue;
+                  }
+                  const hit = matchTabroomRoundDecision(ar, hist.rounds, { sameTournamentContext: true });
+                  if (hit) {
+                    if (hit.decision) ar.decision = hit.decision;
+                    if (!ar.room && hit.room) ar.room = hit.room;
+                    if (!ar.judgeId && hit.judgeId) ar.judgeId = hit.judgeId;
+                    if (!ar.judge && hit.judge) ar.judge = hit.judge;
+                    if (!ar.side && hit.side) ar.side = hit.side;
+                    ar.decisionChecked = true;
+                  }
+                }
+              } catch (err) {
+                if (err && (err.message === 'login_expired' || err.message === 'rate_limited')) {
+                  break;
+                }
+              }
+            }
           }
         }
       }
     } catch { /* Tabroom HTML enrichment is best-effort */ }
+  }
+
+  for (const r of apiRounds) {
+    if (r.decision === undefined) r.decision = null;
+    if (tabroomChecked) r.decisionChecked = true;
+    else if (r.decisionChecked === undefined) r.decisionChecked = Boolean(r.decision);
   }
 
   const current = apiRounds.some((r) => r.current);
@@ -972,6 +1109,7 @@ async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch
     .map((r) => ({
       ...r,
       parsedReport: parseReport(r.report, r.side),
+      decision: decisionFromReport(r.report, r.side),
     }))
     .sort((a, b) => {
       const diff = roundRecencyValue(b) - roundRecencyValue(a);
@@ -1578,6 +1716,8 @@ module.exports = {
   schoolScore,
   pickTeam,
   parseReport,
+  decisionFromReport,
+  roundsLikelyMatch,
   formatSearchQuery,
   getRounds,
   listCaselists,

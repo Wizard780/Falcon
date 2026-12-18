@@ -67,7 +67,8 @@
   transition: background 140ms ease-out;
 }
 .jp-round:hover { background: var(--u-raised); }
-.jp-round span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-round > span:not(.db-badge) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-round .db-badge { height: 16px; padding: 0 5px; font-size: 10px; }
 .jp-live {
   flex: none;
   width: 6px;
@@ -809,6 +810,27 @@ button.jp-pill:hover { filter: brightness(1.08); }
   background: color-mix(in srgb, #e5484d 18%, var(--u-card));
   color: #f08080;
 }
+.db-badge.bye {
+  background: color-mix(in srgb, #2e9e68 12%, var(--u-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #2e9e68 24%, transparent);
+  color: #6fd3a2;
+}
+.db-badge.split {
+  background: color-mix(in srgb, #d9822b 16%, var(--u-card));
+  color: #f0b26a;
+}
+.db-badge.na {
+  background: var(--u-well);
+  box-shadow: inset 0 0 0 1px var(--u-line);
+  color: var(--u-mut);
+  font-weight: 500;
+}
+.db-badge.checking {
+  background: var(--u-well);
+  box-shadow: inset 0 0 0 1px var(--u-line);
+  color: var(--u-mut);
+  font-weight: 500;
+}
 .db-badge.live {
   background: color-mix(in srgb, var(--ink-ui) 16%, var(--u-card));
   color: var(--ink-ui);
@@ -819,6 +841,8 @@ button.jp-pill:hover { filter: brightness(1.08); }
 }
 :root[data-chrome="light"] .db-badge.w { color: #166534; }
 :root[data-chrome="light"] .db-badge.l { color: #991b1b; }
+:root[data-chrome="light"] .db-badge.bye { color: #166534; }
+:root[data-chrome="light"] .db-badge.split { color: #92400e; }
 :root[data-chrome="light"] .db-badge.local { color: #0369a1; }
 
 /* Scout arguments */

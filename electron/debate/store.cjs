@@ -19,6 +19,8 @@ const BUCKET_DEFAULTS = {
   teams: { ttlMs: 30 * 60 * 1000, maxEntries: 400 },
   search: { ttlMs: 30 * 60 * 1000, maxEntries: 120 },
   paradigm: { ttlMs: 7 * 24 * 60 * 60 * 1000, maxEntries: 200 },
+  decisions: { ttlMs: 15 * 60 * 1000, maxEntries: 300 },
+  tabroom: { ttlMs: 12 * 60 * 60 * 1000, maxEntries: 250 },
   meta: { ttlMs: 10 * 60 * 1000, maxEntries: 50 },
 };
 
