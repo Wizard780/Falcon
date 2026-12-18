@@ -137,6 +137,24 @@ export function applyTheme() {
   bridge.setTheme?.(t.bg, chromeDark, pref(P.theme) === SYSTEM);
 }
 
+/** Matching @font-face rules for a bundled font with absolute URLs, for popup windows that can't read this page's sheets. */
+export function fontFaceCss(family: string): string {
+  if (typeof document === 'undefined' || typeof CSSFontFaceRule === 'undefined') return '';
+  const want = family.replace(/['"]/g, '').trim();
+  if (!want) return '';
+  const out: string[] = [];
+  for (const sheet of document.styleSheets) {
+    let rules: CSSRuleList;
+    try { rules = sheet.cssRules; } catch { continue; }
+    const base = sheet.href ?? location.href;
+    for (const r of rules) {
+      if (!(r instanceof CSSFontFaceRule) || r.style.getPropertyValue('font-family').replace(/['"]/g, '').trim() !== want) continue;
+      out.push(r.cssText.replace(/url\((["']?)([^"')]+)\1\)/g, (_m, _q, u) => `url("${new URL(u, base).href}")`));
+    }
+  }
+  return out.join('\n');
+}
+
 /** The file behind a bundled font's Latin letters, as a full URL. '' for a font the system has. */
 function fontFile(family: string) {
   const plain = (s: string) => s.replace(/['"]/g, '').trim();
