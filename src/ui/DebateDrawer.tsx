@@ -1584,8 +1584,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                             {rd.report && hasParsed && (
                               <div>
                                 <button
-                                  className="db-btn sm ghost"
-                                  style={{ height: 22, padding: '0 4px', fontSize: 11.5 }}
+                                  className="db-btn xs ghost"
                                   onClick={() => setExpandedReports((m) => ({ ...m, [String(rd.id)]: !reportOpen }))}
                                 >
                                   {reportOpen ? 'Hide raw report' : 'Raw report'}
