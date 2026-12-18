@@ -157,7 +157,7 @@ export function commandEntries(ctx: Ctx): Entry[] {
     ...(ctx.openDebate ? [
       { key: 'x:debate', label: 'Tabroom & Caselist', group: 'Speech', keywords: 'tabroom caselist round judge paradigm debate', run: () => { ctx.openDebate?.(); return true; } },
       { key: 'x:scout', label: 'Scout Opponent on Caselist', group: 'Speech', keywords: 'scout opponent team opencaselist caselist', run: () => { ctx.openDebate?.('scout'); return true; } },
-      { key: 'x:wiki', label: 'Search Caselist Wiki', group: 'Speech', keywords: 'wiki search solr caselist openev cards', run: () => { ctx.openDebate?.('wiki'); return true; } },
+      { key: 'x:wiki', label: 'Search Caselist Wiki', group: 'Speech', keywords: 'wiki search caselist openev cards evidence', run: () => { ctx.openDebate?.('wiki'); return true; } },
       { key: 'x:disclose', label: 'Upload to Caselist', group: 'Speech', keywords: 'disclose upload caselist round report', run: () => { ctx.openDebate?.('disclose'); return true; } },
     ] : []),
     ...(ctx.newRoundSpeechDoc ? [
