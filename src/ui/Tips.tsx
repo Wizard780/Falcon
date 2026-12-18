@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 // on hover the title moves to data-tip (so the slow native tooltip never shows) and this draws it.
 const DELAY = 350, WARM = 400;
 
-type Tip = { label: string; key?: string; desc?: string; r: DOMRect };
+type Tip = { label: string; key?: string; desc?: string; r: DOMRect; warm?: boolean };
 
 export function parseTip(t: string): Omit<Tip, 'r'> {
   const m = /^(.*?)(?: \(([^)]+)\))?(?:: (.*))?$/s.exec(t)!;
@@ -15,23 +15,28 @@ export const Tips = memo(function Tips() {
   const [tip, setTip] = useState<Tip | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let el: HTMLElement | null = null, watched: HTMLElement | null = null, timer = 0, hiddenAt = 0;
+    let el: HTMLElement | null = null, watched: HTMLElement | null = null, timer = 0, alive = 0, hiddenAt = 0;
     let mo: MutationObserver | null = null;
     const ensureMo = () => (mo ??= new MutationObserver((ms) => {
       for (const m of ms) if (m.type === 'attributes' && (m.target as HTMLElement).title) {
         const target = m.target as HTMLElement;
         harvest(target);
-        if (target === el) setTip((cur) => (cur ? { ...parseTip(target.dataset.tip!), r: target.getBoundingClientRect() } : cur));
+        if (target === el) setTip((cur) => (cur ? { ...cur, ...parseTip(target.dataset.tip!), r: target.getBoundingClientRect() } : cur));
       }
       if (el && !el.isConnected) hide();
     }));
     const disconnectMo = () => { mo?.disconnect(); watched = null; };
     const hide = () => {
       clearTimeout(timer);
+      clearInterval(alive);
+      alive = 0;
       disconnectMo();
       if (el) hiddenAt = performance.now();
       el = null;
       setTip(null);
+    };
+    const watchAlive = () => {
+      if (!alive) alive = window.setInterval(() => { if (el && !el.isConnected) hide(); }, 250);
     };
     // the title moves to data-tip, so the slow native tooltip never shows; the label and
     // description stay readable to screen readers
@@ -42,13 +47,14 @@ export const Tips = memo(function Tips() {
       t.dataset.tip = t.title;
       t.removeAttribute('title');
     };
-    const show = (t: HTMLElement) => {
+    const show = (t: HTMLElement, warm = false) => {
       if (el !== t || !t.isConnected) return;
       if (t.title) harvest(t);
-      // Only observe DOM mutations while a tooltip is actively visible (zero overhead during typing)
+      // Only observe DOM title mutations while a tooltip is actively visible (zero overhead during typing);
+      // avoid childList so ProseMirror DOM edits never generate MutationRecords (watchAlive checks removal).
       disconnectMo();
-      ensureMo().observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['title'] });
-      setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect() });
+      ensureMo().observe(document.body, { subtree: true, attributes: true, attributeFilter: ['title'] });
+      setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect(), warm });
     };
     const over = (e: PointerEvent) => {
       const t = (e.target as Element).closest?.<HTMLElement>('[title], [data-tip]');
@@ -57,8 +63,9 @@ export const Tips = memo(function Tips() {
       if (!t || t.closest('.ProseMirror')) return;
       if (t.title) harvest(t);
       el = t;
-      // moving straight from one button to the next shows the next one at once
-      if (performance.now() - hiddenAt < WARM) show(t); else timer = window.setTimeout(() => show(t), DELAY);
+      watchAlive();
+      // moving straight from one button to the next shows the next one at once, with no entrance
+      if (performance.now() - hiddenAt < WARM) show(t, true); else timer = window.setTimeout(() => show(t), DELAY);
     };
     const leave = (e: PointerEvent) => {
       if (!e.relatedTarget) { hide(); return; }
@@ -70,6 +77,8 @@ export const Tips = memo(function Tips() {
         : null;
       const clicked = raw && !raw.closest('.ProseMirror') ? raw : null;
       clearTimeout(timer);
+      clearInterval(alive);
+      alive = 0;
       disconnectMo();
       el = null;
       hiddenAt = 0;
@@ -89,6 +98,7 @@ export const Tips = memo(function Tips() {
     addEventListener('scroll', hide, true);
     return () => {
       clearTimeout(timer);
+      clearInterval(alive);
       disconnectMo();
       mo = null;
       document.removeEventListener('pointerover', over);
@@ -113,7 +123,7 @@ export const Tips = memo(function Tips() {
   }, [tip]);
   if (!tip) return null;
   return (
-    <div ref={ref} className="tip" role="tooltip">
+    <div ref={ref} className="tip" role="tooltip" data-warm={tip.warm || undefined}>
       <div className="tip-h"><b>{tip.label}</b>{tip.key && <kbd>{tip.key}</kbd>}</div>
       {tip.desc && <p>{tip.desc}</p>}
     </div>

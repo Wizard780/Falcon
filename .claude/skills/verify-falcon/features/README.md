@@ -16,6 +16,8 @@ This directory is the maintained source for verifying Falcon's user-facing behav
 - Set selections with `f.select(text)`. A headless page has no OS focus, so Shift-Arrow and drag selection do nothing.
 - Read state with `f.markMap()` and `window.__falconView.state` for evidence only. Never dispatch an edit through them.
 - Prefer `aria-label`, `title^="Label (Key)"`, `role` and `placeholder` handles over CSS position.
+- Home keeps a hidden preview of the page (`.ProseMirror.hm-doc`) in the DOM. Scope editor selectors with `.ProseMirror:not(.hm-doc)`, or a count of tables, pictures or footnotes comes out doubled.
+- Move the caret with clicks or `f.select`, not End/Home: in a headless page they also smooth-scroll the page to its end a moment later. `journeys/typing-new-paragraphs.mjs` checks that a split or joined paragraph stays drawn in a long file (the off-screen skip in `src/editor/window.ts`).
 - Run a journey with `$V run .claude/skills/verify-falcon/journeys/<feature>.mjs`. Exit 0 means every check was `ok`.
 
 ## Proof and skip reporting
@@ -36,7 +38,11 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
+- [Recent documents (Ctrl-Tab)](./recent-docs.md) covers the MRU switcher: tap, hold with previews, walk, pick.
+- [Falcon on launch](./launch-falcon.md) covers the falcon's flight over Home at startup, its perch, skipping, the setting and Reduce motion.
+- [Decode on open](./decode-open.md) covers the Labs effect that decodes a file in as it opens, skipping it, the Labs toggle and Reduce motion.
 - [Open and save .docx](./open-save-docx.md) covers Open…, editing, the unsaved dot, Mod-S, and a reopen round trip.
+- [Open a PDF, Auto-Format to Verbatim](./pdf-open.md) covers PDFs opening in Verbatim styles (web and desktop), and Auto-Format for a Google Docs .docx.
 - [Tables, pictures and footnotes](./tables-images-footnotes.md) covers opening and saving them, column and picture resizing, the table bar, cell keys, footnote editing and pasting tables and screenshots.
 - [Card formatting](./card-formatting.md) covers the F-key paragraph styles, cite, underline, emphasis, highlight and Clear, from keys and the format grid.
 - [Outline pane](./outline.md) covers heading rows, the 1-4 depth buttons, jumping by row, and stored depth.
@@ -44,8 +50,14 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Clipboard](./clipboard.md) covers rich copy out to Gmail/Docs/Word and smart paste in from Word, Docs, Gmail and CardMirror.
 - [Find and replace](./find-replace.md) covers the find bar, the match counter, Replace all and its single undo.
 - [Send to speech](./send-to-speech.md) covers the `` ` `` key (changeable in Settings), the speech doc in the rail, send order, the Undo toast, Mod-Z and the Speech doc button.
-- [Settings](./settings.md) covers the seven panes and the highlighter pen with its stored value and effect.
+- [Send Card](./send-card.md) covers pairing codes (which carry their owner's relay), recipients, Send Card to…, a card arriving without taking focus, Insert with its marks, a stopped relay and no relay set, through two local `wrangler dev` relays, one per person.
+- [Send Card](./send-card.md) also covers the rail's Sharing button and its count (`journeys/sharing-rail.mjs`).
+- [Live editing](./live-editing.md) covers starting a session, inviting a recipient (across relays), joining, converging edits and carets, frames per the free plan, a relay restart, a late joiner, leaving, saving, and an older relay without rooms.
+- [Recipients](./recipients.md) covers the one list of people cards go to, in Settings > Sharing and the Card sharing panel: add (and a bad code), rename, move, hide from Send Card, star for Send Card to starred, remove with its fold, in dark and light.
+- [Relay setup](./relay-setup.md) covers Settings > Sharing's ? guide: on the desktop, Falcon putting the relay on a Cloudflare account itself from a token (against a fake of Cloudflare's API), its progress, failures and waiting for a new address; on the web, the terminal steps and Connect, through a local `wrangler dev` relay.
+- [Settings](./settings.md) covers the ten panes and the highlighter pen with its stored value and effect.
 - [Themes](./themes.md) covers the preset tiles, custom themes and their colors, Document paper, System, and the desktop window following the theme.
 - [Keybindings](./keybindings.md) covers changing a shortcut in Settings and the editor and app following it.
 - [Command center](./command-center.md) covers Mod-Shift-Space: commands, Toggle and Cycle settings, typed values, headings and cites, find, Shift-Enter, and Tab to Settings.
+- [Templates](./templates.md) covers named sets of files: making one in Settings, and opening it from the command center.
 - [Desktop shell](./desktop-shell.md) covers the Electron app with no visible window: launch, keys, the preload bridge, save in place, and the close guard.

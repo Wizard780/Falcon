@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "cards": [
+    {
+      "id": "cm-1", "name": "XXX---AT: AFF", "tags": [], "sourceName": "Toolbox!.docx", "createdAt": 1785165940203, "updatedAt": 1788807192556,
+      "nameLower": "xxx---at: aff", "tagsLower": [], "textLower": "",
+      "contentJson": { "content": [
+        { "type": "pocket", "attrs": { "id": "a1", "indent": 0, "spacing": null }, "content": [{ "type": "text", "text": "XXX---AT: AFF" }] },
+        { "type": "hat", "attrs": { "id": "a2", "indent": 0, "spacing": null }, "content": [{ "type": "text", "text": "Topshelf" }] },
+        { "type": "block", "attrs": { "id": "a3", "indent": 720, "spacing": { "w:after": "0" }, "numRestart": true }, "content": [{ "type": "text", "text": "XXX---T/L---2NC" }] }
+      ] }
+    },
+    {
+      "id": "cm-2", "name": "Nuclear war causes extinction", "tags": ["impact", "neg"], "sourceName": "Impact File.docx", "createdAt": 1, "updatedAt": 2,
+      "contentJson": { "openStart": 0, "openEnd": 0, "content": [
+        { "type": "card", "attrs": { "id": "c1" }, "content": [
+          { "type": "tag", "attrs": { "id": "t1", "indent": 0 }, "content": [{ "type": "text", "text": "Nuclear war causes extinction" }] },
+          { "type": "cite_paragraph", "attrs": { "indent": 0 }, "content": [
+            { "type": "text", "text": "Reyes 24", "marks": [{ "type": "font_size", "attrs": { "halfPoints": 26 } }, { "type": "cite_mark" }] },
+            { "type": "text", "text": ", Professor" }
+          ] },
+          { "type": "card_body", "attrs": { "indent": 0 }, "content": [
+            { "type": "text", "text": "lofts soot", "marks": [{ "type": "underline_mark" }, { "type": "highlight", "attrs": { "color": "cyan" } }] },
+            { "type": "text", "text": " and " },
+            { "type": "text", "text": "worldwide", "marks": [{ "type": "emphasis_mark" }, { "type": "highlight", "attrs": { "color": "none" } }] },
+            { "type": "text", "text": " famine", "marks": [{ "type": "font_color", "attrs": { "color": "1F3864" } }, { "type": "shading", "attrs": { "color": "D2D2D2" } }, { "type": "pilcrow_marker" }] },
+            { "type": "reading_marker", "attrs": {} }
+          ] },
+          { "type": "undertag", "content": [{ "type": "text", "text": "read this last", "marks": [{ "type": "undertag_mark" }] }] }
+        ] }
+      ] }
+    },
+    {
+      "id": "cm-3", "name": "Condo bad", "tags": ["theory"], "sourceName": "", "createdAt": 3, "updatedAt": 4,
+      "contentJson": "{\"content\":[{\"type\":\"analytic_unit\",\"content\":[{\"type\":\"analytic\",\"content\":[{\"type\":\"text\",\"text\":\"Condo is a voting issue\",\"marks\":[{\"type\":\"analytic_mark\"}]}]},{\"type\":\"card_body\",\"content\":[{\"type\":\"text\",\"text\":\"It splits the 2AC.\",\"marks\":[{\"type\":\"bold_off\"},{\"type\":\"italic\"}]}]}]},{\"type\":\"mystery_line\",\"content\":[{\"type\":\"text\",\"text\":\"Unknown kind of line\"}]},{\"type\":\"table\",\"content\":[{\"type\":\"table_row\",\"content\":[{\"type\":\"table_cell\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"cell text\"}]}]}]}]}]}"
+    },
+    {
+      "id": "cm-4", "name": "XXX---1NC---XXX", "tags": [], "sourceName": "Toolbox!.docx",
+      "contentJson": { "content": [] }
+    }
+  ]
+}

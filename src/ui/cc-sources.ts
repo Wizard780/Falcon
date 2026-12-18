@@ -3,6 +3,7 @@
  * every setting with its choices, the headings and cards in the open file, and .docx files (the ones
  * Cmd-K finds). The card library is a separate source, added beside these later.
  */
+import { citePresets, currentPreset } from '../editor/ai-cite';
 import type { EditorView } from 'prosemirror-view';
 import type { Command } from 'prosemirror-state';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -10,22 +11,28 @@ import { version } from '../../package.json';
 import '../editor/keymap'; // registers the editor's bindings
 import { fixedCommands } from '../editor/keymap';
 import { BINDINGS, keyOf, keyText } from '../editor/keybinds';
-import { P, pref, setPref, type Pref } from '../editor/prefs';
+import { P, pref, setPref, setWorkspace, workspace, type Pref, type Workspace } from '../editor/prefs';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { DOC_TOOLS, docToolSettings } from '../editor/doc-tools';
 import { CARD_TOOLS, cardToolSettings } from '../editor/card-tools';
 import { navSettings } from '../editor/nav-keys';
-import { LEVEL, schema, type ParaStyle } from '../editor/schema';
+import { HIGHLIGHTS, HIGHLIGHT_NAMES, LEVEL, schema, type ParaStyle } from '../editor/schema';
 import { brushKey } from '../editor/editor';
 import { toggleColorMark } from '../editor/commands';
 import { fontSizeAt, setFontSize } from '../editor/font-size';
-import { buildOutline } from '../editor/outline';
+import { buildOutline, type OutlineItem } from '../editor/outline';
 import { PRESETS, SYSTEM, customThemes } from './theme';
 import { newFileName } from './files';
 import { FONT_COLORS } from './swatches';
 import type { Arg, Entry, Option } from './command-center';
 import type { FileHit } from './file-search';
 import type { Recent } from './recents';
+import { current as collabState } from '../collab/service';
+import { usageView } from '../collab/relay';
+import { TEMPLATES_KEY, fileCount, loadTemplates, pathName, templateName, type Template } from './templates';
+import { CARDS_KEY, cardText, loadCards } from '../editor/quick-cards/store';
+import { qcPrefix } from '../editor/quick-cards/match';
+import { isSnippet, landCard } from '../editor/quick-cards/land';
 
 /** What the command center needs from the app to act. */
 export type Ctx = {
@@ -50,7 +57,7 @@ export type Ctx = {
   openDebate?: (tab?: 'round' | 'scout' | 'wiki' | 'disclose') => void;
   newRoundSpeechDoc?: () => void;
   toggleParadigmStrip?: () => void;
-  /** Version history overlay (optional mode: 'name' opens directly to name current version) */
+  /** Version history overlay (nameNow opens straight to naming the current version) */
   openVersionHistory?: (opts?: { nameNow?: boolean }) => void;
   /** active document id (guards peek scroll restoration across tab switches) */
   activeDocId?: number;
@@ -58,15 +65,22 @@ export type Ctx = {
   docs?: { id: number; name: string; path?: string }[];
   recents?: Recent[];
   openFile?: (h: FileHit) => void;
+  /** can Search blocks read this file (it's open, or the desktop app can read its path) */
+  readable?: (h: FileHit) => boolean;
+  /** the file's document: the open copy with its unsaved edits, else read from disk */
+  fileDoc?: (h: FileHit) => Promise<PMNode | null>;
+  /** open every file in a template (desktop only) */
+  openTemplate?: (t: Template) => void;
 };
 
 /** The clocks live in the toolbar; the command center asks them through an event. */
 import { TIMER_EVENT, type TimerRequest } from './timer-event';
+import { FORMAT_NAME, FORMAT_PREP, type RoundFormat } from './round-clock';
 export { TIMER_EVENT, type TimerRequest };
 const timer = (r: TimerRequest) => dispatchEvent(new CustomEvent(TIMER_EVENT, { detail: r }));
 
 export const PAGES: Record<string, string> = {
-  general: 'General', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', keys: 'Keybindings', speech: 'Speech and timers',
+  general: 'General', appearance: 'Appearance', editor: 'Editor', formatting: 'Formatting', templates: 'Templates', quickcards: 'Quick cards', keys: 'Keybindings', speech: 'Speech and timers',
 };
 
 // ---------- commands ----------
@@ -76,9 +90,13 @@ const HIDDEN = new Set(['search', 'commands']);
 const NOT_COMMANDS = new Set(['New line', 'Delete back', 'Delete forward']);
 /** Words people search for that the label doesn't say. */
 const SYN: Record<string, string> = {
-  home: 'start recent', settings: 'preferences options config', outline: 'nav pane navigation sidebar', find: 'search text look for',
+  sendCard: 'share partner teammate recipient contact pairing code collaborate', sendStarred: 'share partner teammate recipient contact favorite star quick',
+  collab: 'pairing code recipients contacts received cards waiting share partner collaborate inbox',
+  live: 'collaborate co-edit coedit together realtime real time partner teammate invite session who share', liveStart: 'collaborate co-edit coedit together realtime real time share session invite partner',
+  liveStop: 'end quit exit session collaborate co-edit',
+  tutorial: 'tour help onboarding guide walkthrough learn', home: 'start recent', settings: 'preferences options config', outline: 'nav pane navigation sidebar', find: 'search text look for',
   zoomIn: 'bigger magnify', zoomOut: 'smaller', zoomReset: '100% reset zoom', new: 'blank file create', open: 'docx file',
-  save: 'write disk', saveAs: 'copy rename export', close: 'tab', nextDoc: 'switch tab', prevDoc: 'switch tab',
+  save: 'write disk', saveAs: 'copy rename export', close: 'tab', nextDoc: 'switch tab', prevDoc: 'switch tab', recentDoc: 'switch tab last previous mru ctrl tab', recentDocBack: 'switch tab mru',
   versionHistory: 'history versions timeline recover previous restore snapshot revision autosave journal google docs',
   pastePlain: 'plain text unformatted', condense: 'paragraph integrity spaces', changeCase: 'uppercase lowercase title caps',
   pocket: 'heading style h1', hat: 'heading style h2', block: 'heading style h3', tag: 'heading style card h4', analytic: 'analysis arg',
@@ -87,11 +105,15 @@ const SYN: Record<string, string> = {
   regrow: 'unshrink grow undo shrink', read: 'reading present speech', marker: 'mark place stop', number: 'numbering count',
   sub: 'numbering letter', restart: 'numbering', replace: 'substitute', selectSection: 'card', copySection: 'card', deleteSection: 'card remove',
   cardUp: 'reorder', cardDown: 'reorder', sendToSpeech: 'speech doc copy tilde backtick',
+  searchCards: 'library evidence find card tag cite author backfile index files',
+  compareText: 'diff difference check source match changes side by side',
+  repairPdf: 'pdf hyphen hyphenation ligature fi fl header footer page number journal ssrn fix clean',
 };
 const TOOL_HINTS = new Map([
   ...[...DOC_TOOLS, ...CARD_TOOLS].flatMap((s) => s.items.map((it) => [it.id, it.hint] as const)),
   ['sendToSpeech', 'Copy the selection, or the card or section at the caret, into the speech doc'],
   ['versionHistory', 'Browse, compare and restore previous versions of this file'],
+  ['compareText', 'Two texts side by side with the differences marked. The selection becomes Text 1'],
 ]);
 const keyWords = (k: string) => (k ? `${k} ${keyText(k)}` : '');
 type Extra = Omit<Entry, 'source'>;
@@ -124,8 +146,8 @@ export function commandEntries(ctx: Ctx): Entry[] {
     { key: 'x:bigger', label: 'Bigger text', group: 'Format', keywords: 'font size increase grow', run: () => ctx.run(sized(1)) },
     { key: 'x:smaller', label: 'Smaller text', group: 'Format', keywords: 'font size decrease', run: () => ctx.run(sized(-1)) },
     ...FONT_COLORS.map(([c, n]): Extra => ({ key: `x:font:${n}`, label: `Font color: ${n}`, group: 'Format', keywords: 'text ink', run: () => ctx.run(toggleColorMark(schema.marks.color, c)) })),
-    { key: 'x:brushH', label: 'Highlight paintbrush', group: 'Format', keywords: 'brush paint drag highlighter', hint: 'Every stretch you select next gets highlighted. Esc stops', run: () => ctx.run(brush('highlight')) },
-    { key: 'x:brushS', label: 'Background color paintbrush', group: 'Format', keywords: 'brush paint shading', hint: 'Every stretch you select next gets the background color. Esc stops', run: () => ctx.run(brush('shading')) },
+    { key: 'x:brushH', label: 'Highlight paintbrush', group: 'Format', keywords: 'brush paint drag highlighter', hint: 'Every stretch you select next gets highlighted, or cleared if it already has that color. Esc stops', run: () => ctx.run(brush('highlight')) },
+    { key: 'x:brushS', label: 'Background color paintbrush', group: 'Format', keywords: 'brush paint shading', hint: 'Every stretch you select next gets the background color, or loses it if it already has it. Esc stops', run: () => ctx.run(brush('shading')) },
     { key: 'x:speechDoc', label: ctx.isSpeech ? 'Stop using this file as the speech doc' : 'Make this file the speech doc', group: 'Speech', keywords: 'speech doc mark', run: () => { ctx.toggleSpeech(); return true; } },
     ...(ctx.openVersionHistory ? [
       { key: 'x:nameVersion', label: 'Name current version', group: 'Files', keywords: 'history version snapshot checkpoint bookmark save timeline', hint: 'Save a named checkpoint of this document in Version history', run: () => { ctx.openVersionHistory?.({ nameNow: true }); return true; } },
@@ -144,10 +166,12 @@ export function commandEntries(ctx: Ctx): Entry[] {
     ] : []),
     { key: 'x:timer', label: 'Start or pause the speech timer', group: 'Speech', keywords: 'clock countdown stopwatch', run: () => { timer({ which: 'speech', op: 'toggle' }); return true; } },
     { key: 'x:timerReset', label: 'Reset the speech timer', group: 'Speech', keywords: 'clock countdown', run: () => { timer({ which: 'speech', op: 'reset' }); return true; } },
-    ...(pref(P.showPrep) ? [
-      { key: 'x:prep', label: 'Start or pause the prep timer', group: 'Speech', keywords: 'clock countdown', run: () => { timer({ which: 'prep', op: 'toggle' }); return true; } },
-      { key: 'x:prepReset', label: 'Reset the prep timer', group: 'Speech', keywords: 'clock countdown', run: () => { timer({ which: 'prep', op: 'reset' }); return true; } },
-    ] : [{ key: 'x:prepOn', label: 'Show the prep timer', group: 'Speech', keywords: 'clock prep time', run: () => { setPref(P.showPrep, true); return true; } }]),
+    { key: 'x:timerWindow', label: 'Open the timer window', group: 'Speech', keywords: 'clock countdown stopwatch prep round speeches', run: () => { timer({ which: 'speech', op: 'open' }); return true; } },
+    { key: 'x:prep', label: 'Start or pause our prep', group: 'Speech', keywords: 'clock countdown prep timer', run: () => { timer({ which: 'prep', op: 'toggle' }); return true; } },
+    { key: 'x:prepReset', label: 'Reset our prep', group: 'Speech', keywords: 'clock countdown prep timer', run: () => { timer({ which: 'prep', op: 'reset' }); return true; } },
+    { key: 'x:theirPrep', label: 'Start or pause their prep', group: 'Speech', keywords: 'clock countdown prep timer opponent other team', run: () => { timer({ which: 'their', op: 'toggle' }); return true; } },
+    { key: 'x:theirPrepReset', label: 'Reset their prep', group: 'Speech', keywords: 'clock countdown prep timer opponent other team', run: () => { timer({ which: 'their', op: 'reset' }); return true; } },
+    ...(pref(P.showPrep) ? [] : [{ key: 'x:prepOn', label: 'Show the prep timer in the top bar', group: 'Speech', keywords: 'clock prep time', run: () => { setPref(P.showPrep, true); return true; } }]),
     ...['pockets only', 'down to hats', 'down to blocks', 'down to tags'].map((what, i): Extra => ({
       key: `x:depth${i + 1}`, label: `Outline: ${what}`, group: 'Outline', keywords: `depth level ${i + 1}`, state: ctx.showOutline && ctx.depth === i + 1 ? 'Now' : undefined,
       run: () => { ctx.setDepth(i + 1); ctx.setShowOutline(true); return true; },
@@ -181,13 +205,19 @@ type Value = string | number | boolean;
 /** One setting: its Settings row (page and label) and how to read and change it. No options = on/off. */
 export type SettingDef = { id: string; label: string; page: string; hint?: string; query?: string; get: () => Value; set: (v: Value) => void; options?: [Value, string][]; link?: boolean };
 
-const PENS: [string, string][] = [['yellow', 'Yellow'], ['green', 'Green'], ['cyan', 'Cyan'], ['magenta', 'Magenta'], ['lightGray', 'Gray']];
+const PENS: [string, string][] = Object.keys(HIGHLIGHTS).map((k) => [k, HIGHLIGHT_NAMES[k]]);
 const FONTS: [string, string][] = [['calibri', 'Calibri'], ['arial', 'Arial'], ['verdana', 'Verdana'], ['georgia', 'Georgia'], ['times', 'Times New Roman'], ['comic', 'Comic Sans']];
 const UI_FONTS: [string, string][] = [['system', 'System'], ['geist', 'Geist'], ['inter', 'Inter'], ['switzer', 'Switzer'], ['figtree', 'Figtree'], ['halden', 'Halden']]; // Settings.tsx UI_FONTS
 const STYLES: [string, string][] = [['normal', 'Normal text'], ['pocket', 'Pocket'], ['hat', 'Hat'], ['block', 'Block'], ['tag', 'Tag'], ['analytic', 'Analytic'], ['undertag', 'Undertag']];
 const range = (from: number, to: number, step: number, unit: (n: number) => string): [number, string][] =>
   Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => [from + i * step, unit(from + i * step)]);
 const pt = (n: number) => `${n} pt`, min = (n: number) => `${n}:00`;
+/** Reading speeds in 25 wpm steps, plus the saved one when it was typed in Settings (237), so it shows and cycles from there. */
+const speeds = (p: Pref<number>, same?: string): [number, string][] => {
+  const v = pref(p), out = range(150, 425, 25, (n) => `${n} wpm`);
+  if (v && !out.some(([n]) => n === v)) out.push([v, `${v} wpm`]), out.sort((a, b) => a[0] - b[0]);
+  return same ? [[0, same], ...out] : out;
+};
 
 /** Every setting the Settings panel has, labeled the way its row is, so Tab can find the row there. */
 export function settingDefs(ctx: Ctx): SettingDef[] {
@@ -211,14 +241,32 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     { id: P.openHome.key, label: 'Open on launch', page: 'general', hint: 'What Falcon shows when it starts.', options: [['home', 'Home'], ['doc', 'Last document']],
       get: () => (pref(P.openHome) ? 'home' : 'doc'), set: (v) => setPref(P.openHome, v === 'home') },
     tog(P.reopen, 'Restore open files', 'general', 'Reopen the files you had open when you quit.'),
+    { id: P.fileWindows.key, label: 'Workspace', page: 'general', hint: 'Windows: a window per file. Tabs: one window, files in the rail. Slots: three slots side by side; opening a file asks which.',
+      options: [['windows', 'Windows'], ['tabs', 'Tabs'], ['slots', 'Slots']], get: workspace, set: (v) => setWorkspace(v as Workspace) },
     pick(P.lowTime, 'Low time flash', 'general', [[0, 'Off'], [10, '10 s'], [30, '30 s'], [60, '1 min']], 'The running clock flashes red for its last seconds.'),
     tog(P.beep, 'Timer sound', 'general', 'Two short tones when a timer reaches zero.'),
     tog(P.confirmClose, 'Unsaved changes confirmation', 'general', 'Ask before closing a file or quitting with unsaved changes.'),
     tog(P.crashRecovery, 'Crash recovery', 'general', 'Keep a copy of open files, brought back if Falcon closes unexpectedly.'),
     tog(P.versionHistory, 'Version history', 'general', 'Save a per-file timeline and crash journal on disk so you can compare and restore previous versions.'),
-    pick(P.recentCount, 'Recent files', 'general', [[6, '6'], [12, '12'], [24, '24']], 'How many files Home lists.'),
+    { id: P.recentCount.key, label: 'Recent files', page: 'general', query: 'Recent files count Home list', hint: 'Type it in Settings.', link: true, get: () => String(pref(P.recentCount)), set: () => {} },
     pick(P.newName, 'Name new files', 'general', (['untitled', 'speech', 'date'] as const).map((h) => [h, newFileName(h)]), 'What an Untitled document is called when you first save it.'),
+    tog(P.aiOn, 'AI features', 'ai', 'Format cites with AI, on your own API key. Off by default.'),
+    pick(P.aiProvider, 'AI provider', 'ai', [['anthropic', 'Anthropic'], ['openrouter', 'OpenRouter']]),
+    { id: P.aiModel.key, label: 'AI model', page: 'ai', query: 'AI model claude', hint: 'Type it in Settings.', link: true, get: () => pref(P.aiModel), set: () => {} },
+    { id: P.aiRouterModel.key, label: 'OpenRouter model', page: 'ai', query: 'AI model openrouter gpt gemini deepseek', hint: 'Type it in Settings.', link: true, get: () => pref(P.aiRouterModel), set: () => {} },
+    pick(P.aiCitePreset, 'AI cite-creator prompt', 'ai', [['', 'Built-in prompt'], ...citePresets().map((f): [string, string] => [f.id, f.name])]),
+    { id: P.aiCitePresets.key, label: 'AI cite-creator prompt presets', page: 'ai', query: 'AI cite prompt preset', hint: 'Save them in Settings.', link: true, get: () => currentPreset()?.name ?? 'Built-in prompt', set: () => {} },
+    { id: P.aiMaxTokens.key, label: 'AI max output tokens', page: 'ai', query: 'AI max output tokens', hint: 'Type it in Settings.', link: true, get: () => pref(P.aiMaxTokens), set: () => {} },
+    { id: P.qcPrefix.key, label: 'Opens with', page: 'quickcards', query: 'Opens with', hint: 'Type it in Settings: what starts a quick card\'s shortcut.', link: true, get: () => qcPrefix(), set: () => {} },
+    tog(P.qcSpace, 'Expand on space', 'quickcards', 'A whole shortcut then space drops its card in.'),
+    { id: CARDS_KEY, label: 'Manage quick cards', page: 'quickcards', query: 'Manage quick cards', hint: 'Every quick card, in Settings.', link: true, get: () => String(loadCards().length), set: () => {} },
+    { id: TEMPLATES_KEY, label: 'Templates', page: 'templates', query: 'Templates', hint: 'Set them in Settings.', link: true, get: () => String(loadTemplates().length), set: () => {} },
+    { id: P.relayUrl.key, label: 'Card sharing relay', page: 'general', query: 'Relay', hint: 'Type it in Settings.', link: true, get: () => pref(P.relayUrl) || 'None', set: () => {} },
+    { id: 'relayUsage', label: "Relay's allowance today", page: 'sharing', query: "Today's allowance", hint: "What's left of your relay's free day.", link: true, set: () => {},
+      get: () => { const v = usageView(collabState()); return v.kind === 'left' ? `${v.left}% left` : v.kind === 'paused' ? 'Paused' : v.kind === 'old' ? 'Update the relay' : ''; } },
+    { id: P.speechName.key, label: 'Speech doc name', page: 'general', query: 'Speech doc name filename', hint: 'Type it in Settings.', link: true, get: () => pref(P.speechName), set: () => {} },
     tog(P.savePrefix, 'Prefix Save As copies', 'general', 'Send, Read and Marked Doc copies start with a prefix.'),
+    { id: P.tourSeen.key, label: 'Replay tutorial', page: 'general', query: 'Replay tutorial', hint: 'Start the tour of Falcon again.', link: true, get: () => '', set: () => {} },
     { id: P.prefixSend.key, label: 'Send Doc filename prefix', page: 'general', query: 'Send Doc filename prefix', hint: 'Type it in Settings.', link: true, get: () => pref(P.prefixSend), set: () => {} },
     { id: P.prefixRead.key, label: 'Read Doc filename prefix', page: 'general', query: 'Read Doc filename prefix', hint: 'Type it in Settings.', link: true, get: () => pref(P.prefixRead), set: () => {} },
     { id: P.prefixMarked.key, label: 'Marked Doc filename prefix', page: 'general', query: 'Marked Doc filename prefix', hint: 'Type it in Settings.', link: true, get: () => pref(P.prefixMarked), set: () => {} },
@@ -228,21 +276,27 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     pick(P.uiFont, 'Interface font', 'appearance', UI_FONTS, 'Menus, tooltips, Settings and the top bar.'),
     pick(P.paper, 'Document paper', 'appearance', [['theme', 'Theme'], ['white', 'White'], ['dark', 'Dark']], 'Dark to read at night in any theme.'),
     { id: 'app.highlight', label: 'Highlighter', page: 'appearance', hint: 'Your highlight color.', options: PENS, get: () => ctx.highlight ?? '', set: (v) => ctx.setHighlight(v as string) },
+    tog(P.richToasts, 'Colored toasts', 'appearance', 'Tint toast notifications by status instead of matching the chrome.'),
     { id: 'app.zoom', label: 'Zoom', page: 'appearance', hint: 'How big the page is.', options: [...range(50, 200, 10, (n) => `${n}%`), [250, '250%'], [300, '300%']],
       get: () => Math.round(ctx.zoom * 100), set: (v) => ctx.setZoom((v as number) / 100) },
     tog(P.wheelZoom, 'Zoom with the scroll wheel', 'appearance'),
     pick(P.textWidth, 'Text width', 'appearance', [['full', 'Full'], ['wide', 'Wide'], ['narrow', 'Narrow']]),
     pick(P.margins, 'Margins', 'appearance', [['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']]),
     tog(P.railResize, 'Resizable rail', 'appearance', 'Drag the rail\'s right edge to show the names of open files.'),
+    pick(P.joinMax, 'Files side by side', 'appearance', [[2, '2'], [3, '3'], [4, '4'], [5, '5']], 'The most files that show side by side (Shift-click files in the rail).'),
     pick(P.caret, 'Cursor color', 'appearance', [['auto', 'Text'], ['blue', 'Blue'], ['red', 'Red'], ['ink', 'Highlighter']]),
     pick(P.selection, 'Selection color', 'appearance', [['blue', 'Blue'], ['gray', 'Gray'], ['ink', 'Highlighter']]),
     tog(P.cardBar, 'Mark the current card', 'appearance', 'A thin line beside the card the cursor is in.'),
     tog(P.reduceMotion, 'Reduce motion', 'appearance', 'Turn off animations.'),
+    tog(P.launchFalcon, 'Falcon on launch', 'appearance', 'The falcon sweeps in over Home when Falcon starts.'),
+    tog(P.decodeOpen, 'Decode on open', 'labs', 'Labs: a file you open decodes in from a wall of characters.'),
     // Editor
     tog(P.spellcheck, 'Check spelling', 'editor', 'Misspelled words get a red underline.'),
     { id: 'app.outline', label: 'Show outline pane', page: 'editor', get: () => ctx.showOutline, set: (v) => ctx.setShowOutline(v as boolean) },
     { id: 'app.depth', label: 'Outline depth', page: 'editor', options: [[1, '1'], [2, '2'], [3, '3'], [4, '4']], get: () => ctx.depth, set: (v) => ctx.setDepth(v as number) },
     pick(P.openDepth, 'Depth for opened files', 'editor', [[0, 'Keep'], [1, '1'], [2, '2'], [3, '3'], [4, '4']]),
+    pick(P.cardLinks, 'Card links', 'editor', [['quiet', 'Quiet'], ['page', 'Page slice'], ['off', 'Off']]),
+    tog(P.outlinePreview, 'Card preview in the outline', 'editor', 'Rest on a tag in the outline and its card shows beside the pane.'),
     tog(P.readParas, 'Keep paragraphs apart', 'editor', 'In read mode, each paragraph stays on its own line.'),
     tog(P.readWholeCite, 'Show the whole cite', 'editor', 'In read mode, all of a cite line.'),
     tog(P.readUndertags, 'Show undertags', 'editor', 'Undertags stay visible while you read.'),
@@ -252,13 +306,22 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.markerTime, 'Marker shows the time', 'editor'),
     pick(P.condense, 'F3 condenses to', 'editor', [['integrity', 'Keep paragraphs'], ['merge', 'Merge'], ['pilcrows', 'Merge with ¶']]),
     tog(P.smallPilcrows, 'Small ¶ marks', 'editor'),
+    { id: P.condensePause.key, label: 'Condense With Warning: line before', page: 'editor', query: 'condense warning marker pauses', hint: 'Type it in Settings.', link: true, get: () => pref(P.condensePause), set: () => {} },
+    { id: P.condenseResume.key, label: 'Condense With Warning: line after', page: 'editor', query: 'condense warning marker resumes', hint: 'Type it in Settings.', link: true, get: () => pref(P.condenseResume), set: () => {} },
     tog(P.pasteCondense, 'Condense after Paste Text', 'editor'),
     tog(P.shrinkProtect, 'Keep omission notes full size', 'editor'),
+    tog(P.smartShrink, 'Smart Shrink', 'editor', 'Mod-8 shrinks in one pass instead of cycling sizes.'),
+    tog(P.smartQuotes, 'Smart quotes', 'editor'),
+    tog(P.repeatRedo, 'Redo repeats the last action', 'editor', 'Redo with nothing to redo does your last edit again, like Word.'),
     tog(P.smartPaste, 'Smart paste', 'editor', 'Word and Verbatim formatting pastes as cites, underlining and highlights.'),
+    tog(P.pdfRepair, 'Repair PDF text on paste', 'editor', 'Rejoins hyphenated line breaks, fixes ligatures, drops page headers and numbers.'),
     tog(P.citeNearest, 'Copy previous cite: first line only', 'editor'),
     tog(P.hlUnderlined, 'Highlight underlined text only', 'editor'),
+    tog(P.styleOffClears, 'Clear formatting when underline comes off', 'editor'),
     enterAfter('pocket', P.enterPocket), enterAfter('hat', P.enterHat), enterAfter('block', P.enterBlock),
     enterAfter('tag', P.enterTag), enterAfter('analytic', P.enterAnalytic), enterAfter('undertag', P.enterUndertag),
+    { id: P.referenceTemplate.key, label: 'Custom reference heading', page: 'editor', query: 'Create Reference heading format',
+      hint: 'Choose Custom to edit the template.', link: true, get: () => pref(P.referenceTemplate), set: () => {} },
     ...[...navSettings, ...docToolSettings, ...cardToolSettings].map(spec),
     // Formatting
     size(P.szPocket, 'Pocket', 18, 36, 2), size(P.szHat, 'Hat', 14, 28, 2), size(P.szBlock, 'Block', 12, 22), size(P.szTag, 'Tag', 10, 16),
@@ -267,7 +330,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
       get: () => (pref(P.emphasisBox) ? 'box' : 'bold'), set: (v) => setPref(P.emphasisBox, v === 'box') },
     pick(P.shrinkMin, 'Shrink down to', 'formatting', [[4, '4 pt'], [6, '6 pt'], [8, '8 pt']], 'The smallest size Shrink steps down to.', 'Unread text'),
     pick(P.font, 'Editor font', 'formatting', FONTS),
-    pick(P.lineHeight, 'Line spacing', 'formatting', [['1', '1.0'], ['1.2', '1.2'], ['1.5', '1.5'], ['2', '2.0']]),
+    pick(P.lineHeight, 'Line spacing', 'formatting', [['1', '1.0'], ['1.2', '1.2'], ['1.3', '1.3'], ['1.5', '1.5'], ['2', '2.0']]),
     tog(P.pocketBox, 'Box around pockets', 'formatting'),
     pick(P.hatLine, 'Hat underline', 'formatting', [['double', 'Double'], ['single', 'Single']]),
     tog(P.citeBold, 'Bold cites', 'formatting'),
@@ -275,15 +338,19 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     { id: P.colorUndertag.key, label: 'Undertag color', page: 'formatting', hint: 'Pick it in Settings.', link: true, get: () => pref(P.colorUndertag), set: () => {} },
     tog(P.shadingDots, 'Dots on background color', 'formatting'),
     // Speech and timers
+    { id: P.round.key, label: 'Round', page: 'speech', hint: 'The speeches the timer window steps through.', options: (['policy', 'ld', 'pf'] as const).map((f) => [f, FORMAT_NAME[f]]),
+      get: () => pref(P.round), set: (v) => { const f = v as RoundFormat; setPref(P.round, f); setPref(P.prepMin, f === 'policy' && ctx.speechMin === 9 ? 10 : FORMAT_PREP[f]); } },
     { id: 'app.event', label: 'Event', page: 'speech', hint: 'High school: 8 minute speeches, 8 of prep. College: 9 and 10.', options: [['hs', 'High school'], ['college', 'College']],
       get: () => (ctx.speechMin === 8 && prep === 8 ? 'hs' : ctx.speechMin === 9 && prep === 10 ? 'college' : ''),
       set: (v) => { ctx.setSpeechMin(v === 'hs' ? 8 : 9); setPref(P.prepMin, v === 'hs' ? 8 : 10); } },
     { id: 'app.speech', label: 'Speech length', page: 'speech', options: range(1, 30, 1, min), get: () => ctx.speechMin, set: (v) => ctx.setSpeechMin(v as number) },
     tog(P.showSend, 'Send button', 'speech', 'A Send button beside Read in the top bar.'),
-    tog(P.showPrep, 'Prep timer', 'speech', 'A prep clock beside the speech timer.'),
+    tog(P.showPrep, 'Prep timer', 'speech', 'Our prep clock in the top bar, beside the speech timer.'),
     pick(P.prepMin, 'Prep time', 'speech', range(1, 15, 1, min)),
-    pick(P.wpm1, 'Reader 1', 'speech', range(150, 425, 25, (n) => `${n} wpm`), 'Words per minute for the first read time.'),
-    pick(P.wpm2, 'Reader 2', 'speech', range(150, 425, 25, (n) => `${n} wpm`), 'Words per minute for the second read time.'),
+    pick(P.wpm1, 'Reader 1: cards', 'speech', speeds(P.wpm1), 'How fast Reader 1 reads highlighted card text.'),
+    pick(P.wpm1Tags, 'Reader 1: tags and analytics', 'speech', speeds(P.wpm1Tags, 'Same as cards'), 'How fast Reader 1 reads tags, analytics and cites.'),
+    pick(P.wpm2, 'Reader 2: cards', 'speech', speeds(P.wpm2), 'How fast Reader 2 reads highlighted card text.'),
+    pick(P.wpm2Tags, 'Reader 2: tags and analytics', 'speech', speeds(P.wpm2Tags, 'Same as cards'), 'How fast Reader 2 reads tags, analytics and cites.'),
     tog(P.autoNameSpeech, 'Auto-name speech docs from round', 'speech', 'Automatically name new speech docs using your active Tabroom round.'),
     { id: P.speechNameTemplate.key, label: 'Speech doc name template', page: 'speech', query: 'Speech doc name template', hint: 'Type it in Settings.', link: true, get: () => pref(P.speechNameTemplate), set: () => {} },
   ];
@@ -377,12 +444,73 @@ export function textEntries(ctx: Ctx, text: string): Entry[] {
 
 // ---------- files ----------
 
-const KIND_NAME = { open: 'Open', recent: 'Recent', file: '', cmd: '' };
+const KIND_NAME = { open: 'Open', recent: 'Recent', file: '', cmd: '', folder: 'Folders' };
 /** .docx files as DOCX rows: picking one switches to it when it's open, or opens it. */
+/** One row per template: Enter opens its files, Tab goes to it in Settings. A file's name finds it too, more weakly. */
+export function templateEntries(ctx: Ctx): Entry[] {
+  const open = ctx.openTemplate;
+  if (!open) return [];
+  return loadTemplates().map((t): Entry => ({
+    key: `tpl:${t.id}`, source: 'tpl', label: templateName(t), badge: 'TPL', group: 'Templates', hint: fileCount(t.paths.length),
+    keywords: `template ${t.paths.map(pathName).join(' ')}`, settings: { page: 'templates', query: templateName(t) },
+    can: () => t.paths.length > 0, run: () => { if (!t.paths.length) return false; open(t); },
+  }));
+}
+
+/** One row per quick card: Enter puts it in at the cursor, landing the way a typed shortcut does. Its shortcut, tags and text find it too. */
+export function quickCardEntries(ctx: Ctx): Entry[] {
+  return loadCards().map((c): Entry => ({
+    key: `qc:${c.id}`, source: 'qc', label: c.name, badge: 'QC', group: 'Quick cards', aside: c.key,
+    hint: isSnippet(c) ? 'Its words go in at the cursor' : 'Goes on an empty line, or after the card the cursor is in',
+    keywords: `${c.key} ${c.tags.join(' ')} ${c.source} ${cardText(c).slice(0, 400)}`,
+    run: () => ctx.run((state, dispatch) => {
+      const tr = landCard(state, c, state.selection.from, state.selection.from);
+      if (!tr) return false;
+      dispatch?.(tr);
+      return true;
+    }),
+  }));
+}
+
 export function fileEntries(ctx: Ctx, hits: FileHit[]): Entry[] {
   return hits.map((h): Entry => ({
     key: `file:${h.path ?? h.key}`, source: 'file', label: h.name, badge: 'DOCX',
     group: h.kind === 'file' ? h.folder || 'Files' : KIND_NAME[h.kind], keywords: `${h.folder} docx file`,
-    hint: h.path, run: () => { ctx.openFile?.(h); },
+    hint: h.path, file: h, run: () => { ctx.openFile?.(h); },
   }));
+}
+
+// ---------- blocks in another file (Search blocks) ----------
+
+/** Another file's headings as rows to insert from, with the cite under each card. `items` holds each row's spot in `doc`. */
+export function blockEntries(doc: PMNode): { items: OutlineItem[]; entries: Entry[] } {
+  const items = buildOutline(doc), cites = citesUnder(doc);
+  const entries = items.map((it, i): Entry => ({
+    key: `blk:${i}`, source: 'blk', label: it.text || '(empty heading)', group: STYLE_NAME[it.style] ?? '', badge: STYLE_BADGE[it.style],
+    level: it.level, keywords: cites[i] ?? '', hint: cites[i],
+  }));
+  return { items, entries };
+}
+
+/** A heading that can fold: a pocket, hat or block with something under it. */
+export const canFold = (levels: readonly number[], i: number) => levels[i] <= 3 && (levels[i + 1] ?? 0) > levels[i];
+
+/** Folded when the list opens, as CardMirror does: every block, so a file shows its pockets, hats and blocks. */
+export function startFolded(levels: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  levels.forEach((l, i) => { if (l >= 3 && canFold(levels, i)) out.add(i); });
+  return out;
+}
+
+/** The rows shown with nothing typed: the file's tree, minus what sits under a folded heading. */
+export function visibleTree(levels: readonly number[], folded: ReadonlySet<number>): number[] {
+  const out: number[] = [];
+  let hideBelow = Infinity;
+  levels.forEach((l, i) => {
+    if (l <= hideBelow) hideBelow = Infinity;
+    if (hideBelow !== Infinity) return;
+    out.push(i);
+    if (folded.has(i) && canFold(levels, i)) hideBelow = l;
+  });
+  return out;
 }

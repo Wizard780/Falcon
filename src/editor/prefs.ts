@@ -17,19 +17,32 @@ export const P = {
   // General
   openHome: def('openHome', true),
   reopen: def('reopen', false),
+  fileWindows: def('fileWindows', false), // every file and new doc in a window of its own, instead of tabs
+  slots: def('slots', false), // Slots workspace: three slots side by side, each a stack of files; opening a file asks which slot
   confirmClose: def('confirmClose', true),
   crashRecovery: def('crashRecovery', true),
   versionHistory: def('versionHistory', true),
-  recentCount: def('recentCount', 12),
+  recentCount: def('recentCount', 7), // how many files Home lists (1 to recents.ts MAX)
   usageStats: def('usageStats', true), // anonymous feature counts to PostHog (src/ui/analytics.ts)
   newName: def<'untitled' | 'speech' | 'date'>('newName', 'untitled'),
+  aiOn: def('aiOn', false), // off until you turn it on and add a key (Settings > AI)
+  aiProvider: def<'anthropic' | 'openrouter'>('aiProvider', 'anthropic'),
+  aiModel: def('aiModel', ''), // blank: electron/ai.cjs picks
+  aiRouterModel: def('aiRouterModel', ''), // OpenRouter's has to be pasted in, there's no sensible default
+  aiMaxTokens: def('aiMaxTokens', 8192),
+  aiCitePreset: def('aiCitePreset', ''), // which saved prompt is in use, '' for the built-in one
+  aiCitePresets: def('aiCitePresets', '[]'), // the saved prompts, as JSON (ai-cite.ts)
+  speechName: def('speechName', 'Speech {speech} {date:M-D h-mmA}'), // New speech doc's file name (files.ts speechFileName)
   savePrefix: def('savePrefix', true), // Save As puts the prefixes below on Send, Read and Marked Doc names
   prefixSend: def('prefix.send', 'SEND_'),
   prefixRead: def('prefix.read', 'READ_'),
   prefixMarked: def('prefix.marked', 'MARKED_'),
+  relayUrl: def('relayUrl', ''), // card sharing's relay ('' = src/collab/relay.ts DEFAULT_RELAY)
   openDepth: def('openDepth', 0), // 0: opening a file keeps the current depth
+  tourSeen: def('tourSeen', false), // the first-run tutorial has started once (Tutorial.tsx); Settings > General replays it
   // Appearance
   railResize: def('railResize', false), // the rail's right edge drags it wider to show file names
+  joinMax: def('joinMax', 3), // how many files Join puts side by side
   wheelZoom: def('wheelZoom', false),
   theme: def('theme', 'dark'), // a preset id, 'system', or a custom theme's id (src/ui/theme.ts)
   paper: def<'theme' | 'white' | 'dark'>('paper', 'theme'),
@@ -37,7 +50,7 @@ export const P = {
   margins: def<'narrow' | 'normal' | 'wide'>('margins', 'normal'),
   font: def('font', 'calibri'),
   uiFont: def('uiFont', 'geist'), // the chrome's font (Settings.tsx UI_FONTS); `font` is the document's
-  lineHeight: def('lineHeight', '1.2'),
+  lineHeight: def('lineHeight', '1.3'),
   szNormal: def('sz.normal', 11),
   szPocket: def('sz.pocket', 26),
   szHat: def('sz.hat', 22),
@@ -56,17 +69,33 @@ export const P = {
   caret: def<'auto' | 'blue' | 'red' | 'ink'>('caret', 'auto'),
   selection: def<'blue' | 'gray' | 'ink'>('selection', 'blue'),
   cardBar: def('cardBar', true),
+  richToasts: def('richToasts', false), // tint toast cards by status (Sonner richColors)
   reduceMotion: def('reduceMotion', false),
+  launchFalcon: def('launchFalcon', true), // the falcon sweeps in over Home when Falcon starts
+  decodeOpen: def('decodeOpen', false), // a file you open decodes in from a wall of characters (decode.ts)
   // Editor
+  cardLinks: def<'quiet' | 'page' | 'off'>('cardLinks', 'quiet'), // a card's cite typed in the file links to it (card-links.ts)
+  outlinePreview: def('outlinePreview', true), // resting on a tag in the outline shows its card beside the pane (outline-preview.ts)
+  referenceTemplate: def('reference.template', '<<FOR REFERENCE>>'),
   spellcheck: def('spellcheck', true),
   condense: def<CondenseMode>('condense', 'integrity'),
   smallPilcrows: def('smallPilcrows', false),
+  // the lines Condense With Warning puts around what it merged ('' = the default)
+  condensePause: def('condense.pause', '[PARAGRAPH INTEGRITY PAUSES]'),
+  condenseResume: def('condense.resume', '[PARAGRAPH INTEGRITY RESUMES]'),
   pasteCondense: def('pasteCondense', false),
   shrinkMin: def('shrinkMin', 4),
   shrinkProtect: def('shrinkProtect', true),
+  smartShrink: def('smartShrink', false),
   smartPaste: def('smartPaste', true),
+  pdfRepair: def('pdfRepair', true), // plain text pastes undo a PDF's line hyphens, ligatures, headers and page numbers (pdf-repair.ts)
+  smartQuotes: def('smartQuotes', true), // typed ' and " curl (quotes.ts)
+  qcPrefix: def('qc.prefix', '!'), // what starts a quick card's shortcut and shows its ghost (quick-cards/match.ts qcPrefix)
+  qcSpace: def('qc.space', true), // a whole shortcut then space drops the card in, ghost or not
+  repeatRedo: def('repeatRedo', false), // Redo with nothing to redo repeats the last edit, like Word (repeat.ts)
   citeNearest: def('citeNearest', true),
   hlUnderlined: def('hlUnderlined', false),
+  styleOffClears: def('styleOffClears', true), // taking underline off also clears size, bold, highlight... (CardMirror's default)
   enterPocket: def<Style>('enter.pocket', 'normal'),
   enterHat: def<Style>('enter.hat', 'normal'),
   enterBlock: def<Style>('enter.block', 'normal'),
@@ -85,12 +114,16 @@ export const P = {
   autoNameSpeech: def('autoNameSpeech', true),
   speechNameTemplate: def('speechNameTemplate', '{round} {side} vs {opponent} - {speech}'),
   showPrep: def('showPrep', false),
-  showSend: def('showSend', false), // the Send button beside Read; the send key works either way
+  showSend: def('showSend', false), // the Send button beside the timer; the send key works either way
   prepMin: def('prepMin', 8),
+  round: def<'policy' | 'ld' | 'pf'>('round', 'policy'), // which speeches the timer window steps through (src/ui/round-clock.ts)
   lowTime: def('lowTime', 0), // seconds left when the timer starts flashing; 0 = never
   beep: def('beep', false),
   wpm1: def('wpm1', 200),
   wpm2: def('wpm2', 300),
+  // tags, analytics and cites; 0 reads them at the card speed
+  wpm1Tags: def('wpm1.tags', 0),
+  wpm2Tags: def('wpm2.tags', 0),
 };
 
 /** What Enter at the end of each style makes. */
@@ -102,6 +135,11 @@ const cache = new Map<string, string | number | boolean>();
 const KEYS = new Set<string>(Object.values(P).map((p) => p.key));
 const EVENT = 'falcon-prefs';
 /** Transaction meta set when settings change, so plugins that draw from them redraw. */
+/** Settings > Workspace: Windows, Tabs or Slots, kept as the two toggles behind it. */
+export type Workspace = 'windows' | 'tabs' | 'slots';
+export const workspace = (): Workspace => (pref(P.fileWindows) ? 'windows' : pref(P.slots) ? 'slots' : 'tabs');
+export function setWorkspace(w: Workspace) { setPref(P.slots, w === 'slots'); setPref(P.fileWindows, w === 'windows'); }
+
 export const PREFS_META = 'falconPrefs';
 
 export function pref<T extends string | number | boolean>(p: Pref<T>): T {
@@ -144,6 +182,13 @@ export function resetPrefs() {
   cache.clear();
   changed();
 }
+// another window changed a setting: this page's copy is stale (key null: storage was cleared)
+if (typeof addEventListener === 'function') addEventListener('storage', (e) => {
+  if (e.key === null) cache.clear();
+  else if (KEYS.has(e.key)) cache.delete(e.key);
+  else return;
+  changed();
+});
 /** Many settings were written straight to storage (Import settings): forget the cached values and redraw. */
 export function reloadPrefs() {
   cache.clear();

@@ -2,6 +2,8 @@ import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
+import type { FalconBridge } from './host';
+import { repairPdfText, type IsWord } from './pdf-repair';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -26,12 +28,29 @@ export function wordAt(state: EditorState, pos: number): Range | null {
   return { from: start + a, to: start + b };
 }
 
+/**
+ * With the cursor on punctuation next to a word (right after "growth." at the end of a line), the stretch
+ * of non-space text around it, so F9 or F10 there still takes the word instead of doing nothing.
+ */
+function tokenAt(state: EditorState, pos: number): Range | null {
+  const $pos = state.doc.resolve(pos);
+  if (!$pos.parent.isTextblock) return null;
+  const text = $pos.parent.textBetween(0, $pos.parent.content.size, '￼', '￼');
+  let a = $pos.parentOffset, b = a;
+  // a line break (or a picture or footnote mark, all ￼ here) ends the stretch like a space: it's the next line's text
+  const edge = /[\s￼]/;
+  while (a > 0 && !edge.test(text[a - 1])) a--;
+  while (b < text.length && !edge.test(text[b])) b++;
+  if (a === b || !WORD.test(text.slice(a, b).replace(/[^\p{L}\p{N}]/gu, '') || ' ')) return null;
+  return { from: $pos.start() + a, to: $pos.start() + b };
+}
+
 /** The ranges a formatting command acts on: the selection, else (optionally) the word at the cursor. */
 function targetRanges(state: EditorState, fallback: 'word' | 'none'): Range[] {
   const { selection } = state;
   if (!selection.empty) return selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos }));
   if (fallback === 'word') {
-    const w = wordAt(state, selection.from);
+    const w = wordAt(state, selection.from) ?? tokenAt(state, selection.from);
     return w ? [w] : [];
   }
   return [];
@@ -78,6 +97,12 @@ function trimRanges(doc: PMNode, ranges: Range[]): Range[] {
     .filter((r) => r.from < r.to);
 }
 
+/** What a toggle marks: the trimmed ranges, or a selection of nothing but spaces as it stands, since those spaces are what was picked. */
+const toggleRanges = (doc: PMNode, picked: Range[]) => {
+  const trimmed = trimRanges(doc, picked);
+  return trimmed.length ? trimmed : picked;
+};
+
 /** Underline cut into the middle of emphasis also takes the emphasized spaces next to it, so no box ends on a space. */
 function growOverEmphasizedSpace(doc: PMNode, r: Range): Range {
   let { from, to } = r;
@@ -107,21 +132,36 @@ function finish(state: EditorState, tr: Transaction, dispatch?: (tr: Transaction
   return true;
 }
 
+/** A style's own look wins, like CardMirror: applying cite, underline or emphasis drops hand formatting. Highlight stays. */
+const STYLE_CLEARS = [M.size, M.color, M.bold, M.italic, M.strike, M.shading];
+const clearUnderStyle = (tr: Transaction, from: number, to: number) => { for (const m of STYLE_CLEARS) tr.removeMark(from, to, m); };
+/** Taking underline back off leaves plain text, highlight included (Settings can turn this off). */
+const OFF_CLEARS = [...STYLE_CLEARS, M.unbold, M.highlight];
+
 /**
- * Verbatim-style toggle: if every character in scope already carries the mark, remove it;
- * otherwise apply it to all of it. With nothing selected, acts on the word at the cursor.
+ * Verbatim-style toggle: if every character in scope already carries the mark, remove it from the whole
+ * selection, spaces included; otherwise apply it to all of it. With nothing selected, acts on the word at the cursor.
  */
 export function toggleCharMark(type: MarkType, opts: { fallback?: 'word' | 'none'; skipHeadings?: boolean } = {}): Command {
   return (state, dispatch) => {
-    let ranges = trimRanges(state.doc, targetRanges(state, opts.fallback ?? 'word'));
+    let picked = targetRanges(state, opts.fallback ?? 'word');
+    let ranges = toggleRanges(state.doc, picked);
     if (!ranges.length) return false;
-    if (opts.skipHeadings) ranges = withoutHeadings(state.doc, ranges);
+    if (opts.skipHeadings) picked = ranges = withoutHeadings(state.doc, ranges);
     const has = allHave(state.doc, ranges, (ms) => !!type.isInSet(ms));
+    const named = type === M.underline || type === M.cite;
     const tr = state.tr;
+    if (has) {
+      for (const r of picked) {
+        tr.removeMark(r.from, r.to, type);
+        if (type === M.underline && pref(P.styleOffClears)) for (const m of OFF_CLEARS) tr.removeMark(r.from, r.to, m);
+      }
+      return finish(state, tr, dispatch);
+    }
     for (let r of ranges) {
-      if (has) { tr.removeMark(r.from, r.to, type); continue; }
       if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r);
       tr.addMark(r.from, r.to, type.create());
+      if (named) clearUnderStyle(tr, r.from, r.to);
     }
     return finish(state, tr, dispatch);
   };
@@ -137,14 +177,14 @@ export function toggleTypingMark(type: MarkType): Command {
   };
 }
 
-/** F10: apply-only. Emphasis replaces underline (schema `excludes`) and removes background color. */
+/** F10: apply-only. Emphasis replaces underline (schema `excludes`) and takes the style's own look, so size and background color go. */
 export const applyEmphasis: Command = (state, dispatch) => {
   const ranges = trimRanges(state.doc, targetRanges(state, 'word'));
   if (!ranges.length) return false;
   const tr = state.tr;
   for (const r of ranges) {
-    tr.removeMark(r.from, r.to, M.shading);
     tr.addMark(r.from, r.to, M.emphasis.create());
+    clearUnderStyle(tr, r.from, r.to);
   }
   return finish(state, tr, dispatch);
 };
@@ -162,33 +202,24 @@ function paintable(doc: PMNode, ranges: Range[], type: MarkType): Range[] {
   return out;
 }
 
-/** F11 / Mod-F11: toggle a color mark. `null` color is the "no color" pen, which strips the mark. */
+/** F11 / Mod-F11 and the paintbrush: toggle a color mark. `null` color is the "no color" pen, which strips the mark. */
 export function toggleColorMark(type: MarkType, color: string | null): Command {
   return (state, dispatch) => {
-    const ranges = trimRanges(state.doc, targetRanges(state, 'none'));
+    const picked = targetRanges(state, 'none');
+    const ranges = toggleRanges(state.doc, picked);
     if (!ranges.length) return false;
     const tr = state.tr;
     const paint = color === null ? [] : paintable(state.doc, ranges, type);
     // nothing paintable (or the no-color pen): clear the whole selection, so removal is never blocked
     if (!paint.length) {
-      for (const r of ranges) tr.removeMark(r.from, r.to, type);
+      for (const r of picked) tr.removeMark(r.from, r.to, type);
     } else {
       const has = allHave(state.doc, paint, (ms) => ms.some((m) => m.type === type && m.attrs.color === color));
-      if (has) for (const r of ranges) tr.removeMark(r.from, r.to, type);
+      // taking this color off: the rest of the selection loses this color too, but keeps any other one
+      // (with "Highlight underlined text only", the unread words between can carry a color of their own)
+      if (has) eachText(state.doc, picked, (node, from, to) => { if (node.marks.some((m) => m.type === type && m.attrs.color === color)) tr.removeMark(from, to, type); });
       else for (const r of paint) tr.addMark(r.from, r.to, type.create({ color }));
     }
-    return finish(state, tr, dispatch);
-  };
-}
-
-/** Paint (never toggle) a color: used by the paintbrush. */
-export function paintColorMark(type: MarkType, color: string | null, from: number, to: number): Command {
-  return (state, dispatch) => {
-    const [r] = trimRanges(state.doc, [{ from, to }]);
-    if (!r) return false;
-    const tr = state.tr;
-    if (color === null) tr.removeMark(r.from, r.to, type);
-    else for (const p of paintable(state.doc, [r], type)) tr.addMark(p.from, p.to, type.create({ color }));
     return finish(state, tr, dispatch);
   };
 }
@@ -198,7 +229,11 @@ export const NO_BRIDGE = 'falcon-no-bridge';
 
 const CLEAR_KEEPS = new Set(['highlight', 'shading']);
 
-/** F12: strip direct formatting, keep highlighting. With nothing selected, clears the current paragraph. Never bridges gaps, as in CardMirror. */
+/**
+ * F12, CardMirror's Clear to Normal: strip direct formatting, keep highlighting. A line the cursor is in, or one
+ * the selection covers whole, also goes back to a normal line, so a tag, analytic or heading clears too. Part of
+ * a line only loses its formatting. Never bridges gaps, as in CardMirror.
+ */
 export const clearFormatting: Command = (state, dispatch) => {
   let ranges = targetRanges(state, 'none');
   if (!ranges.length) {
@@ -208,6 +243,12 @@ export const clearFormatting: Command = (state, dispatch) => {
   const tr = state.tr;
   for (const r of ranges) {
     for (const name of Object.keys(schema.marks)) if (!CLEAR_KEEPS.has(name)) tr.removeMark(r.from, r.to, schema.marks[name]);
+    state.doc.nodesBetween(r.from, r.to, (node, pos) => {
+      if (!node.isTextblock) return true;
+      const whole = r.from <= pos + 1 && r.to >= pos + 1 + node.content.size;
+      if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) tr.setNodeMarkup(pos, undefined, { ...node.attrs, style: 'normal', indent: 0 });
+      return false;
+    });
   }
   if (state.selection.empty) tr.setStoredMarks([]);
   return finish(state, tr.setMeta(NO_BRIDGE, true), dispatch);
@@ -293,10 +334,26 @@ function posOfIndex(doc: PMNode, index: number): number {
   return pos;
 }
 
-/** Body range of the card at the cursor (paragraphs after the tag), or the selection when there is one. */
+/** Card text: a body paragraph that isn't the cite line, an undertag or an analytic (CardMirror's shrink skips those). */
+const isCardText = (n: PMNode) => !isHeading(n) && n.attrs.style === 'normal' && !hasCite(n);
+
+/**
+ * Body range of the card at the cursor (paragraphs after the tag), or the selection when there is one.
+ * A selection with no card text in it (a word double-clicked in the tag or cite) counts as the cursor, so
+ * Shrink works from anywhere in the card.
+ */
 function cardBodyRange(state: EditorState): Range | null {
-  if (!state.selection.empty) return { from: state.selection.from, to: state.selection.to };
-  const c = cardAround(state.doc, state.selection.from);
+  const { from, to, empty } = state.selection;
+  if (!empty) {
+    let text = false;
+    // only paragraphs the selection covers some text of (Shift-Down from the tag ends at the body's very start)
+    state.doc.nodesBetween(from, to, (n, pos) => {
+      if (n.isTextblock && isCardText(n) && Math.min(to, pos + 1 + n.content.size) > Math.max(from, pos + 1)) text = true;
+      return !text && !n.isTextblock;
+    });
+    if (text) return { from, to };
+  }
+  const c = cardAround(state.doc, from);
   if (!c || c.start >= c.end) return null;
   return { from: posOfIndex(state.doc, c.start), to: posOfIndex(state.doc, c.end) };
 }
@@ -305,43 +362,75 @@ function cardBodyRange(state: EditorState): Range | null {
 const shrinkSteps = () => [8, 7, 6, 5, 4].filter((pt) => pt >= pref(P.shrinkMin));
 const OMISSION = /[[<][^\]>]*omitted[^\]>]*[\]>]/gi;
 
-/** Mod-8: cycle the unread (not underlined/emphasized/cited) text in the card through smaller sizes. */
-export const shrink: Command = (state, dispatch) => {
-  const r = cardBodyRange(state);
-  if (!r) return false;
-  const pieces: Range[] = [];
+const READ = (m: Mark) => m.type === M.underline || m.type === M.emphasis || m.type === M.cite || m.type === M.highlight;
+
+/**
+ * The unread (not underlined/emphasized/cited/highlighted) text in `r`, minus protected omission notes, tagged with its
+ * size and whether its paragraph has any read text. `body`: card text only, like CardMirror (no cite line, analytic or undertag).
+ */
+function unreadPieces(doc: PMNode, r: Range, body = false) {
+  const pieces: (Range & { marked: boolean; pt: number | null })[] = [];
   const protect = pref(P.shrinkProtect);
-  let current: number | null | undefined;
-  state.doc.nodesBetween(r.from, r.to, (node, pos, parent) => {
-    if (node.isTextblock) return !isHeading(node);
+  let marked = false;
+  doc.nodesBetween(r.from, r.to, (node, pos, parent) => {
+    if (node.isTextblock) {
+      if (isHeading(node)) return false;
+      if (body && !isCardText(node)) return false;
+      marked = false;
+      node.forEach((c) => { if (c.marks.some(READ)) marked = true; });
+      return true;
+    }
     if (!node.isText || !parent) return false;
-    if (node.marks.some((m) => m.type === M.underline || m.type === M.emphasis || m.type === M.cite)) return false;
+    if (node.marks.some(READ)) return false;
     const from = Math.max(r.from, pos), to = Math.min(r.to, pos + node.nodeSize);
-    if (current === undefined) current = M.size.isInSet(node.marks)?.attrs.pt ?? null;
+    const pt: number | null = M.size.isInSet(node.marks)?.attrs.pt ?? null;
     // keep omission notes like [Table Omitted] at full size
     const text = node.text!.slice(from - pos, to - pos);
     let last = 0;
     if (protect) for (const m of text.matchAll(OMISSION)) {
-      if (m.index! > last) pieces.push({ from: from + last, to: from + m.index! });
+      if (m.index! > last) pieces.push({ from: from + last, to: from + m.index!, marked, pt });
       last = m.index! + m[0].length;
     }
-    if (last < text.length) pieces.push({ from: from + last, to });
+    if (last < text.length) pieces.push({ from: from + last, to, marked, pt });
     return false;
   });
+  return pieces;
+}
+
+/**
+ * Mod-8: cycle the unread text in the card through smaller sizes. Mixed sizes all go to 8 pt first, so
+ * nothing steps smaller until everything unread is at 8 pt. With Smart Shrink on in Settings it
+ * shrinks in one pass instead: a paragraph with nothing read in it drops to 5 pt, the unread words
+ * between read ones to 8 pt (never below Shrink down to). Pressing it again changes nothing.
+ */
+export const shrink: Command = (state, dispatch) => {
+  const r = cardBodyRange(state);
+  if (!r) return false;
+  const pieces = unreadPieces(state.doc, r, true);
   if (!pieces.length) return false;
-  const steps = shrinkSteps();
-  const i = current == null ? -1 : steps.indexOf(current);
-  const next = i + 1 < steps.length ? steps[i + 1] : null;
   const tr = state.tr;
+  if (pref(P.smartShrink)) {
+    const min = pref(P.shrinkMin);
+    for (const p of pieces) tr.addMark(p.from, p.to, M.size.create({ pt: Math.max(min, p.marked ? 8 : 5) }));
+    return finish(state, tr, dispatch);
+  }
+  const steps = shrinkSteps();
+  const i = pieces.every((p) => p.pt === pieces[0].pt) ? steps.indexOf(pieces[0].pt!) : -1;
+  const next = i + 1 < steps.length ? steps[i + 1] : null;
   for (const p of pieces) next === null ? tr.removeMark(p.from, p.to, M.size) : tr.addMark(p.from, p.to, M.size.create({ pt: next }));
   return finish(state, tr, dispatch);
 };
 
-/** Mod-Shift-8: regrow the card's shrunk text to normal size. */
+/**
+ * Mod-Shift-8: regrow the card's shrunk text to normal size. Only the text Mod-8 shrinks (unread text outside
+ * headings) changes: a tag's, a cite's or read text's own size stays, as it came from the file.
+ */
 export const regrow: Command = (state, dispatch) => {
   const r = cardBodyRange(state);
   if (!r) return false;
-  return finish(state, state.tr.removeMark(r.from, r.to, M.size), dispatch);
+  const tr = state.tr;
+  for (const p of unreadPieces(state.doc, r)) if (p.pt !== null) tr.removeMark(p.from, p.to, M.size);
+  return finish(state, tr, dispatch);
 };
 
 /** Shift-F3: lowercase → UPPERCASE → Title Case → lowercase. */
@@ -500,8 +589,24 @@ export function condenseText(text: string, mode: CondenseMode): string {
   return lines.filter(Boolean).join(mode === 'pilcrows' ? ' ¶ ' : ' ');
 }
 
-/** Text from F2 (or a plain paste), condensed first when "Condense after Paste Text" is on. */
-export const pastedText = (text: string) => (pref(P.pasteCondense) ? condenseText(text, pref(P.condense)) : text);
+/** The spelling dictionary, or null without one (the web build, or a checker that calls gibberish a word). */
+export function dictionary(): IsWord {
+  const check = (globalThis as { falcon?: FalconBridge }).falcon?.isWordMisspelled; // not host's bridge: host imports this file
+  if (!check) return null;
+  try {
+    if (!check('qzxvjkwq')) return null;
+  } catch { return null; }
+  return (w) => !check(w);
+}
+
+/** A plain paste, repaired when it came out of a PDF ("Repair PDF text on paste"). */
+export const repairedText = (text: string) => (pref(P.pdfRepair) ? repairPdfText(text, dictionary()) : text);
+
+/** Text from F2 (or a plain paste), repaired, then condensed when "Condense after Paste Text" is on (condensing loses the line ends the repair reads). */
+export const pastedText = (raw: string) => {
+  const text = repairedText(raw);
+  return pref(P.pasteCondense) ? condenseText(text, pref(P.condense)) : text;
+};
 
 /** Insert plain text (F2 paste), keeping paragraph breaks and dropping all source styling. */
 export function insertPlainText(text: string): Command {

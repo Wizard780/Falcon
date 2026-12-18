@@ -1,0 +1,505 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { TextSelection } from 'prosemirror-state';
+import type { EditorView } from 'prosemirror-view';
+import type { Node as PMNode } from 'prosemirror-model';
+import { createState, createView, swapState } from '../src/editor/editor';
+import { blockRect, drawNear, startsOf, topChildAt, windowKey } from '../src/editor/window';
+import { findKey, findInfo } from '../src/editor/find';
+import { numberingKey, outlineNumbers, type NumMark } from '../src/editor/nav/numbering';
+import { moveReadCaret, readDecorations, readKey, toggleMarker } from '../src/editor/read';
+import { PREFS_META } from '../src/editor/prefs';
+import { schema } from '../src/editor/schema';
+
+// jsdom lays nothing out, so the window stays at the first 80 paragraphs: everything past them is far
+const p = (t: string, style = 'normal') => schema.nodes.paragraph.create({ style }, t ? schema.text(t) : undefined);
+const cell = (t: string) => schema.nodes.table_cell.create(null, p(t));
+const table = (t: string) => schema.nodes.table.create(null, schema.nodes.table_row.create(null, [cell(t), cell(`${t}b`)]));
+let views: EditorView[] = [];
+afterEach(() => { views.forEach((v) => v.destroy()); views = []; });
+function view(doc: PMNode) {
+  const mount = document.createElement('div');
+  document.body.append(mount);
+  const v = createView(mount, () => {}, doc);
+  views.push(v);
+  return v;
+}
+const paras = (n: number, at: (i: number) => PMNode = (i) => p(`para ${i}`)) => schema.nodes.doc.create(null, Array.from({ length: n }, (_, i) => at(i)));
+const kid = (v: EditorView, i: number) => v.dom.children[i] as HTMLElement;
+const isFar = (v: EditorView, i: number) => kid(v, i).classList.contains('f-far');
+const caretIn = (v: EditorView, i: number) => {
+  let pos = 0;
+  for (let k = 0; k < i; k++) pos += v.state.doc.child(k).nodeSize;
+  v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, pos + 1)));
+};
+
+describe('far paragraphs are empty placeholders', () => {
+  it('draws the right card number in the same update as a distant heading, including in Read mode', () => {
+    const doc = paras(550, i => p('paragraph ' + i, i === 300 ? 'block' : i % 10 ? 'normal' : 'tag'));
+    const v = view(doc), marks = new Map<number, NumMark>();
+    doc.forEach((n, pos) => {
+      if (n.attrs.style === 'tag') marks.set(pos, { role: 'number' });
+      if (n.attrs.style === 'block') marks.set(pos, { flip: true });
+    });
+    v.dispatch(v.state.tr.setMeta(numberingKey, marks));
+    expect(kid(v, 310).hasAttribute('data-num')).toBe(false);
+    const labels = outlineNumbers(v.state);
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 300, to: 311 }));
+    expect(kid(v, 300).hasAttribute('data-num-cont')).toBe(true);
+    expect(kid(v, 310).dataset.num).toBe('31.');
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 490, to: 521 }));
+    expect(kid(v, 310).hasAttribute('data-num')).toBe(false);
+    expect(kid(v, 500).dataset.num).toBe('50.');
+    caretIn(v, 310);
+    expect(kid(v, 310).dataset.num).toBe('31.');
+    expect(outlineNumbers(v.state)).toBe(labels);
+  });
+
+  it('shares layout boxes without losing paragraph coordinates at zoom, across edits or next to a table', () => {
+    const v = view(paras(1100));
+    const check = () => {
+      // Simulate the browser at 150% zoom. One line is 19 CSS pixels.
+      let y = 17;
+      for (const el of Array.from(v.dom.children) as HTMLElement[]) {
+        const height = el.classList.contains('f-folded') ? 0 : (parseFloat(el.style.height) || 19) * 1.5;
+        const top = y;
+        el.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect;
+        y += height;
+      }
+      const doc = v.state.doc;
+      expect(v.dom.querySelectorAll('.f-folded').length).toBeGreaterThan(800);
+      expect(y).toBe(17 + doc.childCount * 19 * 1.5);
+      for (const i of [0, 111, 490, 499, 500, 501, 530, 1001]) {
+        const top = 17 + i * 19 * 1.5;
+        expect(blockRect(kid(v, i))).toMatchObject({ top, bottom: top + 19 * 1.5 });
+        expect(topChildAt(v, top + 1)).toBe(startsOf(doc)[i]);
+      }
+    };
+    check();
+    caretIn(v, 500);
+    expect(kid(v, 500).textContent).toBe('para 500');
+    check();
+    v.dispatch(v.state.tr.split(v.state.selection.from));
+    check();
+    caretIn(v, 0);
+    const pos = startsOf(v.state.doc);
+    v.dispatch(v.state.tr.replaceWith(pos[500], pos[501], table('cell')));
+    expect(kid(v, 500).querySelector('td')?.textContent).toBe('cell');
+    check();
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 490, to: 530 }));
+    expect(kid(v, 501).textContent).toBe('para 500');
+    check();
+  });
+
+  it('keeps hidden Read paragraphs out of groups and releases groups when a document shrinks', () => {
+    const v = view(paras(1100, (i) => p('para ' + i, i === 501 ? 'tag' : 'normal')));
+    expect(kid(v, 501).classList.contains('f-folded')).toBe(true);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(kid(v, 500).classList.contains('f-read-hidden')).toBe(true);
+    expect(kid(v, 501).classList.contains('f-folded')).toBe(false);
+    v.dispatch(v.state.tr.setMeta(readKey, false));
+    expect(kid(v, 501).classList.contains('f-folded')).toBe(true);
+    const doc = v.state.doc;
+    v.dispatch(v.state.tr.delete(startsOf(doc)[700], doc.content.size));
+    expect(v.dom.querySelector('.f-folded')).toBeNull();
+    expect(parseFloat(kid(v, 500).style.height)).toBe(19);
+  });
+
+  it('clips only hidden text endpoints, excluding links and markers', () => {
+    const link = schema.marks.link.create({ href: 'https://example.com' });
+    const linked = schema.nodes.paragraph.create(null, schema.text('link', [link]));
+    const v = view(paras(140, i => i === 99 ? linked : p('para ' + i, i === 95 ? 'tag' : 'normal')));
+    caretIn(v, 100);
+    const original = v.state.selection.from;
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(v.state.selection.from).toBe(original);
+    expect(v.dom.querySelector('.f-read-caret')).toBe(kid(v, 100));
+    expect(kid(v, 100).getAttribute('aria-hidden')).toBe('true');
+    expect(kid(v, 101).hasAttribute('aria-hidden')).toBe(false);
+    caretIn(v, 99);
+    expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+    expect(kid(v, 100).hasAttribute('aria-hidden')).toBe(false);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, original + 1)));
+    expect(v.dom.querySelector('.f-read-caret')).toBe(kid(v, 100));
+    const starts = startsOf(v.state.doc);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, starts[110] + 1)));
+    expect([...v.dom.querySelectorAll('.f-read-caret')]).toEqual([kid(v, 100), kid(v, 110)]);
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, original, starts[95] + 1)));
+    expect([...v.dom.querySelectorAll('.f-read-caret')]).toEqual([kid(v, 100)]);
+    caretIn(v, 100);
+    expect(toggleMarker(v.state, v.dispatch)).toBe(true);
+    expect(v.state.doc.child(100).textContent).toMatch(/^ Marked/);
+    expect(kid(v, 100).classList.contains('f-read-hidden')).toBe(false);
+    expect(kid(v, 100).hasAttribute('aria-hidden')).toBe(false);
+  });
+
+  it('clips the hidden paragraph without hiding a styled caret inside it', () => {
+    const marks = [schema.marks.size.create({ pt: 8 }), schema.marks.underline.create(), schema.marks.bold.create()];
+    const styled = schema.nodes.paragraph.create(null, schema.text('unread text', marks));
+    const v = view(paras(120, i => i === 20 || i === 21 ? styled : p('para ' + i)));
+    caretIn(v, 20);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(kid(v, 20).classList.contains('f-read-caret')).toBe(true);
+    for (const selector of ['.f-size', '.f-underline', 'strong']) {
+      expect(getComputedStyle(kid(v, 20).querySelector(selector)!).display).not.toBe('none');
+      expect(getComputedStyle(kid(v, 21).querySelector(selector)!).display).toBe('none');
+    }
+  });
+
+  it('moves a hidden Read caret straight to the next or previous readable text', () => {
+    const highlight = schema.marks.highlight.create();
+    const part = schema.nodes.paragraph.create(null, [
+      schema.text('omit '), schema.text('shown', [highlight]), schema.text(' omit'),
+    ]);
+    const doc = paras(1600, i => i === 0 ? p('Card', 'tag') : i === 1 || i === 1599 ? part : p('hidden'));
+    const v = view(doc), starts = startsOf(doc);
+    v.setProps({ handleScrollToSelection: () => true });
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    const press = (key: string, shiftKey = false) => moveReadCaret(v, new KeyboardEvent('keydown', { key, shiftKey }));
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) {
+      caretIn(v, 800);
+      const forward = key === 'ArrowRight' || key === 'ArrowDown';
+      expect(press(key)).toBe(true);
+      expect(v.state.selection.head).toBe(forward ? starts[1599] + 6 : starts[1] + 11);
+      expect(v.state.selection.empty).toBe(true);
+      expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+    }
+    // Native motion still handles the inside of a shown word and visual lines.
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1] + 8)));
+    expect(press('ArrowRight')).toBeFalsy();
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1] + 11)));
+    expect(press('ArrowDown')).toBeFalsy();
+    expect(press('ArrowRight', true)).toBe(true);
+    expect(v.state.selection.anchor).toBe(starts[1] + 11);
+    expect(v.state.selection.head).toBe(starts[1599] + 6);
+    expect(press('ArrowLeft', true)).toBe(true);
+    expect(v.state.selection.empty).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1] + 11);
+    // Extend an existing selection over the gap, including one made before
+    // entering Read mode whose moving end is now hidden.
+    const anchor = starts[1] + 8;
+    for (const head of [starts[1] + 11, starts[800] + 3]) {
+      v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, anchor, head)));
+      expect(press('ArrowRight', true)).toBe(true);
+      expect(v.state.selection.anchor).toBe(anchor);
+      expect(v.state.selection.head).toBe(starts[1599] + 6);
+      expect(v.dom.querySelector('.f-read-caret')).toBeNull();
+      expect(press('ArrowLeft', true)).toBe(true);
+      expect(v.state.selection.anchor).toBe(anchor);
+      expect(v.state.selection.head).toBe(starts[1] + 11);
+    }
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, starts[1599] + 6)));
+    expect(press('ArrowLeft')).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1] + 11);
+    // Native Shift movement continues from a visible edge rather than
+    // starting a selection that includes hundreds of hidden paragraphs.
+    caretIn(v, 800);
+    expect(press('ArrowRight', true)).toBe(false);
+    expect(v.state.selection.empty).toBe(true);
+    expect(v.state.selection.head).toBe(starts[1599] + 6);
+  });
+
+  it('stops horizontal arrows at the only visible paragraph between unread stretches', () => {
+    const doc = paras(1300, i => i === 650 ? p('Only', 'tag') : p('hidden'));
+    const v = view(doc), start = startsOf(doc)[650] + 1;
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const head = key === 'ArrowLeft' ? start : start + 4;
+      for (const shiftKey of [false, true]) {
+        v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, shiftKey ? start + 2 : head, head)));
+        const before = v.state;
+        expect(moveReadCaret(v, new KeyboardEvent('keydown', { key, shiftKey }))).toBe(true);
+        expect(v.state).toBe(before);
+      }
+    }
+  });
+
+  it('enters the correct table cell across a hidden stretch and stops at the document ends', () => {
+    const v = view(schema.nodes.doc.create(null, [p('before'), table('a'), p('between'), table('z'), p('after')]));
+    const press = (key: string) => moveReadCaret(v, new KeyboardEvent('keydown', { key }));
+    v.setProps({ handleScrollToSelection: () => true });
+    expect(press('ArrowRight')).toBe(false);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    caretIn(v, 2);
+    expect(press('ArrowRight')).toBe(true);
+    expect(v.state.selection.$head.parent.textContent).toBe('z');
+    expect(v.state.selection.$head.parentOffset).toBe(0);
+    caretIn(v, 2);
+    expect(press('ArrowLeft')).toBe(true);
+    expect(v.state.selection.$head.parent.textContent).toBe('ab');
+    expect(v.state.selection.$head.parentOffset).toBe(2);
+    caretIn(v, 4);
+    const before = v.state;
+    expect(press('ArrowDown')).toBe(true);
+    expect(v.state).toBe(before);
+  });
+
+  it('draws the current card bar only on drawn blocks, including when scrolling without moving the caret', () => {
+    const v = view(paras(1600, i => p('row ' + i, i === 0 || i === 1500 ? 'tag' : 'normal')));
+    const marked = (i: number) => kid(v, i).classList.contains('f-cur-card');
+    expect(marked(0)).toBe(true);
+    expect(marked(500)).toBe(false);
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 500, to: 550 }));
+    expect(marked(500)).toBe(true);
+    expect(marked(50)).toBe(false);
+    expect(marked(0)).toBe(true);
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    expect(marked(500)).toBe(false);
+    expect(marked(1500)).toBe(false);
+    caretIn(v, 1500);
+    expect(marked(0)).toBe(false);
+    expect(marked(1500)).toBe(true);
+  });
+
+  it('searches only visible Read paragraphs when thousands of hidden ones have zero rects', () => {
+    const v = view(paras(2100, i => p('hit ' + i, i % 100 === 0 ? 'tag' : 'normal')));
+    const sc = v.dom.parentElement!;
+    sc.classList.add('f-scroll');
+    sc.getBoundingClientRect = () => ({ top: 20, bottom: 120, height: 100 }) as DOMRect;
+    v.dispatch(v.state.tr.setMeta(readKey, true).setMeta(findKey, { query: 'hit', index: 0 }));
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    let offset = 1000;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.parentElement !== v.dom || this.classList.contains('f-read-hidden')) return rect.call(this);
+      const top = Array.prototype.indexOf.call(v.dom.children, this) - offset + 20;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    };
+    try {
+      drawNear(v);
+      expect(kid(v, 1000).querySelector('.f-find')?.textContent).toBe('hit');
+      expect(isFar(v, 500)).toBe(true);
+      expect(isFar(v, 999)).toBe(true);
+      expect(v.dom.querySelectorAll('.f-near').length).toBeLessThan(10);
+      expect(findInfo(v.state)!.matches).toHaveLength(2100);
+      const starts = startsOf(v.state.doc), state = v.state;
+      expect(topChildAt(v, 21)).toBe(starts[1000]);
+      expect(topChildAt(v, 120)).toBe(starts[1100]);
+      expect(topChildAt(v, 1200)).toBe(state.doc.content.size);
+      // One row down passes 99 hidden blocks, still inside the drawn window.
+      offset += 100;
+      drawNear(v);
+      expect(v.state).toBe(state);
+      expect(topChildAt(v, 21)).toBe(starts[1100]);
+      // Recomputing the visible list must keep the current screen drawn, even
+      // before the animation frame after a preferences or marker change.
+      v.dispatch(v.state.tr.setMeta(PREFS_META, true));
+      expect(kid(v, 1000).querySelector('.f-find')?.textContent).toBe('hit');
+      caretIn(v, 1000);
+      expect(toggleMarker(v.state, v.dispatch)).toBe(true);
+      expect(v.state.doc.child(1000).textContent).toContain('Marked');
+      expect(kid(v, 1100).querySelector('.f-find')?.textContent).toBe('hit');
+      v.dispatch(v.state.tr.setMeta(readKey, false));
+      expect(v.dom.querySelectorAll('.f-near').length).toBeLessThan(100);
+      expect(v.dom.querySelector('.f-read-hidden')).toBeNull();
+    } finally { HTMLElement.prototype.getBoundingClientRect = rect; }
+  });
+
+  it('keeps a valid window when scrolled to footnotes below all visible Read paragraphs', () => {
+    const v = view(paras(1000, i => p('line ' + i, i < 6 ? 'tag' : 'normal')));
+    const sc = v.dom.parentElement!;
+    sc.classList.add('f-scroll');
+    sc.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 }) as DOMRect;
+    v.dispatch(v.state.tr.setMeta(readKey, true));
+    // All six visible blocks are above even the overscan area. The window ends at 80
+    // while the document extends to 1000, with only hidden blocks after the sixth.
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.parentElement !== v.dom || !this.classList.contains('f-tag')) return rect.call(this);
+      const top = -500 + Array.prototype.indexOf.call(v.dom.children, this) * 20;
+      return { top, bottom: top + 20, height: 20 } as DOMRect;
+    };
+    try {
+      drawNear(v);
+      expect(windowKey.getState(v.state)).toMatchObject({ from: 1000, to: 1000, drawn: [] });
+    } finally { HTMLElement.prototype.getBoundingClientRect = rect; }
+    v.dispatch(v.state.tr.setMeta(readKey, false));
+    v.dispatch(v.state.tr.insertText('edit', 1));
+    drawNear(v);
+    const win = windowKey.getState(v.state)!;
+    expect(win.from).toBeLessThan(win.to);
+    expect(win.drawn).toContain(6);
+  });
+
+  it('regroups a same-length move across duplicate node references, then swaps across the group threshold', () => {
+    const empty = p('');
+    const original = paras(1100, i => (i >= 470 && i < 530 ? empty : p(String(i))));
+    const v = view(original), starts = startsOf(original);
+    v.dispatch(v.state.tr.insert(starts[700], p('moved')).delete(starts[100], starts[101]));
+    expect(v.state.doc.childCount).toBe(1100);
+    expect(kid(v, 480).classList.contains('f-folded')).toBe(false);
+    expect(kid(v, 527).classList.contains('f-folded')).toBe(true);
+    for (let i = 470; i < 530; i++) expect(Number.isFinite(blockRect(kid(v, i)).top)).toBe(true);
+    const state = v.state;
+    swapState(v, createState(schema.nodes.doc.create(null, state.doc.content.content.slice(0, 900))));
+    expect(v.dom.querySelector('.f-folded')).toBeNull();
+    expect(kid(v, 490).style.height).toBe('19px');
+    swapState(v, state);
+    expect(v.dom.querySelectorAll('.f-folded').length).toBeGreaterThan(800);
+    expect(kid(v, 490).classList.contains('f-folded')).toBe(true);
+  });
+
+  it('counts the bottom margin once when a group starts drawing at a heading', () => {
+    const v = view(paras(1100, i => p('x', i === 481 ? 'pocket' : 'normal')));
+    const sc = v.dom.parentElement!;
+    sc.classList.add('f-scroll');
+    sc.getBoundingClientRect = () => ({ top: 0, bottom: 300, height: 300 }) as DOMRect;
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 481, to: 483 }));
+    Array.from(v.dom.children).forEach((el, i) => {
+      const top = i * 19 + (i === 481 ? 16 : i > 481 ? 46.6 : 0);
+      const height = i === 481 ? 40 : parseFloat((el as HTMLElement).style.height) || 19;
+      el.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect;
+    });
+    drawNear(v);
+    expect(isFar(v, 481)).toBe(true);
+    expect(parseFloat(kid(v, 480).style.height)).toBeCloseTo(47 * 19 + 16 + 40 + 9.6);
+  });
+
+  it('draws Read spans and gaps as the window and selection move, without retaining every offscreen run', () => {
+    const marks = [schema.marks.highlight.create({ color: 'yellow' })];
+    const v = view(paras(300, i => i === 0 ? p('Tag', 'tag') : schema.nodes.paragraph.create(null, [
+      schema.text('left', marks), schema.text('hidden'), schema.text('right', marks),
+    ])));
+    v.dispatch(v.state.tr.setMeta(readKey, true).setMeta(findKey, { query: 'left', index: 149 }));
+    const spans = (i: number) => {
+      const pos = startsOf(v.state.doc)[i];
+      // Exclude the paragraph's own f-read-flow decoration.
+      return readDecorations(v.state).find(pos + 1, pos + v.state.doc.child(i).nodeSize - 1).filter(d => d.from > pos);
+    };
+    expect(spans(150)).toHaveLength(0);
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 140, to: 160 }));
+    expect(spans(150)).toHaveLength(3);
+    expect(kid(v, 150).querySelector('.f-find-cur')?.textContent).toBe('left');
+    expect(kid(v, 150).querySelector('.f-read-gap')?.textContent).toBe('hidden');
+    expect(kid(v, 150).querySelectorAll('.f-read-shown')).toHaveLength(2);
+    caretIn(v, 240);
+    expect(kid(v, 240).querySelector('.f-read-gap')?.textContent).toBe('hidden');
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 230, to: 260 }));
+    expect(spans(150)).toHaveLength(0);
+    expect(spans(299)).toHaveLength(3);
+  });
+
+  it('keeps every Find result and draws matches in newly visible blocks, table cells and both selection ends', () => {
+    const v = view(paras(300, (i) => i === 150 ? table('hit') : p('hit ' + i)));
+    v.dispatch(v.state.tr.setMeta(findKey, { query: 'hit', index: 150 }));
+    expect(findInfo(v.state)?.matches).toHaveLength(301);
+    expect(kid(v, 1).querySelector('.f-find')?.textContent).toBe('hit');
+    expect(kid(v, 150).querySelector('.f-find')).toBeNull();
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 148, to: 153 }));
+    expect(kid(v, 150).querySelectorAll('td .f-find')).toHaveLength(2);
+    expect(kid(v, 150).querySelector('.f-find-cur')?.textContent).toBe('hit');
+    const { doc } = v.state;
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, doc.resolve(0).posAtIndex(30) + 1, doc.resolve(0).posAtIndex(270) + 1)));
+    for (const i of [30, 148, 151, 270, 299]) expect(kid(v, i).querySelector('.f-find')?.textContent).toBe('hit');
+    expect(kid(v, 120).querySelector('.f-find')).toBeNull();
+  });
+
+  it('builds the paragraphs near the screen, the caret\'s and the ends; the rest are empty, sized, and keep their tag and style', () => {
+    const v = view(paras(200, (i) => p(`para ${i}`, i === 150 ? 'tag' : 'normal')));
+    expect(kid(v, 10).textContent).toBe('para 10');
+    expect(isFar(v, 10)).toBe(false);
+    for (const i of [100, 150, 198]) {
+      expect(isFar(v, i)).toBe(true);
+      expect(kid(v, i).childNodes.length).toBe(0);
+      expect(parseFloat(kid(v, i).style.height)).toBeGreaterThan(0);
+    }
+    expect(kid(v, 150).tagName).toBe('H4');
+    expect(kid(v, 150).className).toContain('f-tag');
+    // the browser's own moves to the doc's end need a built last paragraph
+    expect(isFar(v, 199)).toBe(false);
+    expect(kid(v, 199).textContent).toBe('para 199');
+    expect(v.dom.children.length).toBe(200);
+  });
+
+  it('the caret\'s paragraph and the ones either side are built, and go back to placeholders when it leaves', () => {
+    const v = view(paras(200));
+    caretIn(v, 120);
+    expect([119, 120, 121].map((i) => kid(v, i).textContent)).toEqual(['para 119', 'para 120', 'para 121']);
+    expect(isFar(v, 118) || isFar(v, 122)).toBe(true);
+    caretIn(v, 5);
+    expect(isFar(v, 120)).toBe(true);
+    expect(kid(v, 120).childNodes.length).toBe(0);
+  });
+
+  it('typing and Enter in a far paragraph the caret moved to show up', () => {
+    const v = view(paras(200));
+    caretIn(v, 140);
+    v.dispatch(v.state.tr.insertText('X'));
+    v.dispatch(v.state.tr.split(v.state.selection.from));
+    expect([140, 141].map((i) => kid(v, i).textContent)).toEqual(['X', 'para 140']);
+    expect(isFar(v, 141)).toBe(false);
+    expect(v.dom.children.length).toBe(201);
+  });
+
+  it('a longer paragraph gets a taller placeholder', () => {
+    const v = view(paras(200, (i) => p(i === 120 ? 'word '.repeat(400) : 'short')));
+    expect(parseFloat(kid(v, 120).style.height)).toBeGreaterThan(5 * parseFloat(kid(v, 121).style.height));
+  });
+
+  it('table cells, and far paragraphs holding something other than text, are built as before', () => {
+    const doc = paras(200, (i) => (i === 130 ? table('cell') : i === 140 ? schema.nodes.paragraph.create(null, [schema.text('a'), schema.nodes.hard_break.create(), schema.text('b')]) : p(`para ${i}`)));
+    const v = view(doc);
+    expect(kid(v, 130).textContent).toContain('cell');
+    expect(v.dom.querySelectorAll('td .f-far, th .f-far').length).toBe(0);
+    expect(isFar(v, 140)).toBe(false);
+    expect(kid(v, 140).querySelector('br')).not.toBeNull();
+    // sized like a placeholder: a new element has no remembered size, and content-visibility alone would make it 1.3em
+    expect(parseFloat(kid(v, 140).style.height)).toBeGreaterThan(0);
+    expect(kid(v, 140).style.boxSizing).toBe('border-box');
+  });
+
+  it('the document model and its clipboard text are the same whatever is drawn', () => {
+    const doc = paras(200);
+    const v = view(doc);
+    expect(v.state.doc.eq(doc)).toBe(true);
+    expect(v.state.doc.textBetween(0, v.state.doc.content.size, '\n\n')).toContain('para 150');
+  });
+
+  it('topChildAt: the paragraph at a height, the next one in the gap below a paragraph, the doc end past the last', () => {
+    const v = view(paras(4));
+    // laid out by hand: 20 px paragraphs with 10 px gaps
+    [...v.dom.children].forEach((el, i) => { (el as HTMLElement).getBoundingClientRect = () => ({ top: i * 30, bottom: i * 30 + 20 }) as DOMRect; });
+    const start = (i: number) => { let pos = 0; for (let k = 0; k < i; k++) pos += v.state.doc.child(k).nodeSize; return pos; };
+    expect(topChildAt(v, 5)).toBe(start(0));
+    expect(topChildAt(v, 25)).toBe(start(1));
+    expect(topChildAt(v, 31)).toBe(start(1));
+    expect(topChildAt(v, 110)).toBe(v.state.doc.content.size);
+  });
+
+  it('drawNear draws where a scroll just moved the page, in the same frame (no blank frames on a long jump)', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    // laid out by hand: 30 px a paragraph in a 300 px scroller, `off` px scrolled
+    let off = 0;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: 300, height: 300, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * 30 - off, bottom: i * 30 + 20 - off, height: 20 } as DOMRect;
+    };
+    try {
+      expect(isFar(v, 300)).toBe(true);
+      off = 300 * 30; // a smooth scroll's frame lands on paragraph 300
+      drawNear(v);
+      expect(isFar(v, 300)).toBe(false);
+      expect(kid(v, 300).textContent).toBe('para 300');
+      expect(isFar(v, 10)).toBe(true); // and the top it left is skipped again
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('swapState puts another doc in, with the DOM selection let go of first', () => {
+    const v = view(paras(300));
+    getSelection()!.collapse(v.dom.firstChild!.firstChild!, 1);
+    const next = createState(paras(5, (i) => p(`new ${i}`)));
+    swapState(v, next);
+    expect(v.state).toBe(next);
+    expect(v.dom.children.length).toBe(5);
+    expect(kid(v, 0).textContent).toBe('new 0');
+  });
+});

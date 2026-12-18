@@ -5,8 +5,8 @@ const path = require('node:path');
 
 const MAX_DEPTH = 12;
 const MAX_FILES = 20000; // per folder: a whole home folder stays bounded
-const STALE_MS = 60000; // a list older than this is scanned again (in the background) when asked for
-const WALK_CONCURRENCY = 8;
+const STALE_MS = 15000; // a list older than this is scanned again (in the background) when asked for
+const WALK_CONCURRENCY = 16;
 const STAT_CONCURRENCY = 32;
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -27,75 +27,60 @@ const SKIP_DIRS = new Set([
 ]);
 
 function isDocxName(name) {
-  return name.length > 5 && !name.startsWith('~$') && name.slice(-5).toLowerCase() === '.docx';
-}
-
-async function mapWithConcurrency(items, limit, fn) {
-  const results = new Array(items.length);
-  let next = 0;
-  const workerCount = Math.min(limit, items.length);
-  const workers = new Array(workerCount);
-  for (let w = 0; w < workerCount; w++) {
-    workers[w] = (async () => {
-      while (next < items.length) {
-        const idx = next++;
-        results[idx] = await fn(items[idx], idx);
-      }
-    })();
-  }
-  await Promise.all(workers);
-  return results;
+  return (
+    name.length > 5 &&
+    !(name.charCodeAt(0) === 126 && name.charCodeAt(1) === 36) &&
+    name.slice(-5).toLowerCase() === '.docx'
+  );
 }
 
 /** Every .docx under `root`, skipping hidden folders, Word's ~$ lock files and app folders. */
 async function scan(root) {
   const files = [];
-  const queue = [{ dir: root, depth: 0 }];
-  let cursor = 0;
+  const queue = [[root, 0]];
+  let head = 0;
+  let active = 0;
 
-  async function processDir(dir, depth) {
-    if (depth > MAX_DEPTH || files.length >= MAX_FILES) return;
-    let entries;
-    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; } // no access: skip it
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      const name = e.name;
-      if (name.charCodeAt(0) === 46) continue; // skip hidden files & dirs fast
-      if (e.isDirectory()) {
-        if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) {
-          queue.push({ dir: path.join(dir, name), depth: depth + 1 });
-        }
-      } else if (e.isFile() && isDocxName(name)) {
-        if (files.length >= MAX_FILES) return;
-        files.push(path.join(dir, name));
+  await new Promise((resolve) => {
+    const pump = () => {
+      while (active < WALK_CONCURRENCY && head < queue.length && files.length < MAX_FILES) {
+        const [dir, depth] = queue[head++];
+        active++;
+        fs.readdir(dir, { withFileTypes: true }).then((entries) => {
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            const name = e.name;
+            if (name.charCodeAt(0) === 46) continue; // '.'
+            if (e.isDirectory()) {
+              if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
+            } else if (e.isFile() && isDocxName(name)) {
+              if (files.length < MAX_FILES) files.push(path.join(dir, name));
+            }
+          }
+        }, () => { /* no access: skip it */ }).finally(() => {
+          active--;
+          if (active === 0 && (head >= queue.length || files.length >= MAX_FILES)) resolve();
+          else pump();
+        });
       }
-    }
-  }
-
-  // Process root first to seed subdirectories, then walk remaining dirs with bounded concurrency
-  const first = queue[cursor++];
-  await processDir(first.dir, first.depth);
-
-  if (cursor < queue.length && files.length < MAX_FILES) {
-    const workerCount = Math.min(WALK_CONCURRENCY, queue.length - cursor);
-    const runners = [];
-    for (let i = 0; i < workerCount; i++) {
-      runners.push((async () => {
-        while (cursor < queue.length && files.length < MAX_FILES) {
-          const item = queue[cursor++];
-          await processDir(item.dir, item.depth);
-        }
-      })());
-    }
-    await Promise.all(runners);
-  }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
 
   if (!files.length) return [];
-  // modified times, for ranking newer files first among equal matches (bounded concurrency)
-  return mapWithConcurrency(files, STAT_CONCURRENCY, async (p) => ({
-    path: p,
-    mtime: await fs.stat(p).then((s) => s.mtimeMs, () => 0),
-  }));
+  // Bounded parallel stat for modified times and sizes (avoids opening 20k concurrent stat requests)
+  const out = new Array(files.length);
+  let idx = 0;
+  const statWorker = async () => {
+    while (idx < files.length) {
+      const i = idx++;
+      const p = files[i];
+      out[i] = await fs.stat(p).then((s) => ({ path: p, mtime: s.mtimeMs, size: s.size }), () => ({ path: p, mtime: 0 }));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, files.length) }, statWorker));
+  return out;
 }
 
 /** True when `p` is `root` itself or inside it (path.relative, so /a/Docs2 is not inside /a/Docs). */
@@ -107,7 +92,7 @@ function inside(root, p) {
 function createIndex(storeFile) {
   let folders = null; // string[] once loaded
   let loadPromise = null;
-  let cachedAllFiles = null; // memoized flat list of { path, root, mtime }
+  let cachedAllFiles = null; // memoized flat list of { path, root, mtime, size? }
   const cache = new Map(); // folder -> { files, at, scanning: Promise | null, error }
 
   async function load() {
@@ -185,7 +170,9 @@ function createIndex(storeFile) {
         return null;
       }));
       if (waited || !cachedAllFiles) {
-        cachedAllFiles = list.flatMap((root) => (cache.get(root)?.files ?? []).map((f) => ({ path: f.path, root, mtime: f.mtime })));
+        cachedAllFiles = list.flatMap((root) =>
+          (cache.get(root)?.files ?? []).map((f) => (f.size == null ? { path: f.path, root, mtime: f.mtime } : { path: f.path, root, mtime: f.mtime, size: f.size }))
+        );
       }
       return cachedAllFiles;
     },

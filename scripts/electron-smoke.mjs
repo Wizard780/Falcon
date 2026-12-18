@@ -16,7 +16,7 @@ const app = await electron.launch(exe ? { executablePath: exe, env: { ...env, FA
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(e.message));
-await win.waitForSelector('.ProseMirror');
+await win.waitForSelector('.ProseMirror', { state: 'attached' });
 const homeAtLaunch = await win.evaluate(() => !!document.querySelector('.home.open'));
 await win.keyboard.press('Escape'); await win.waitForTimeout(400); // close Home
 const homeAfterEsc = await win.evaluate(() => !!document.querySelector('.home.open'));
@@ -79,12 +79,50 @@ const indexed = await win.evaluate(() => window.falcon.indexedFiles().then((f) =
 const outsideOpen = await win.evaluate((p) => window.falcon.openPath(p).then(() => 'opened', (e) => 'refused: ' + e.message), path.join(searchRoot, 'Other', 'Outside.docx'));
 await win.keyboard.press(`${mod}+k`);
 await win.waitForSelector('.pk input', { timeout: 5000 });
+// with the box empty, the allowed folder is a row: open it and its folder, see the file, then Backspace back to the top
+const browseRow = (name) => win.waitForSelector(`.pk-row:has(.pk-nm:text-is("${name}"))`, { timeout: 5000 }).then((r) => r.click().then(() => true), () => false);
+const browsed = await browseRow('Allowed') && await browseRow('Neg')
+  && await win.waitForSelector('.pk-row .pk-nm:text-is("Zebra Counterplan")', { timeout: 5000 }).then(() => true, () => false)
+  && (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join(' › ') === 'Files › Allowed › Neg';
+await win.waitForTimeout(600);
+await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
+await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
+const browsedBack = (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join() === 'Files';
 await win.keyboard.type('zebra cp');
 await win.waitForSelector('.pk-row[data-on]:has-text("Zebra Counterplan")', { timeout: 5000 }).catch(() => {});
 await win.screenshot({ path: `shots/electron-file-search-${process.platform}.png`, timeout: 15000 }).catch(() => {});
-await win.keyboard.press('Enter');
+await win.keyboard.press(`${mod}+Enter`); // plain Enter asks: search its blocks, or open it. Mod-Enter opens straight away
 const openedByPalette = await win.waitForSelector('.doc-nm[aria-label="Zebra Counterplan"]', { timeout: 8000 }).then(() => true, () => false);
 const paletteGone = !(await win.$('.pk'));
+// Search cards: the same folder's cards. Enter opens the file at the card (from a blank doc), Mod-Enter puts a copy of it in the open doc
+const caretPara = () => win.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
+await win.keyboard.press(`${mod}+n`); await win.waitForTimeout(300);
+await win.keyboard.press(`${mod}+Shift+k`);
+await win.waitForSelector('.pk input[aria-label="Search cards"]', { timeout: 5000 });
+await win.keyboard.type('warming real');
+const cardRow = await win.waitForSelector('.pk-card[data-on]:has-text("Warming is real")', { timeout: 15000 }).then(() => true, () => false);
+await win.screenshot({ path: `shots/electron-card-search-${process.platform}.png`, timeout: 15000 }).catch(() => {});
+await win.keyboard.press('Enter');
+const cardOpened = await win.waitForSelector('.doc-nm[aria-label="Zebra Counterplan"]', { timeout: 8000 }).then(() => true, () => false);
+await win.waitForTimeout(300);
+const cardCaret = await caretPara();
+await win.keyboard.press(`${mod}+n`); await win.waitForTimeout(300);
+await win.keyboard.press(`${mod}+Shift+k`);
+await win.waitForSelector('.pk input[aria-label="Search cards"]', { timeout: 5000 });
+await win.keyboard.type('smith growth');
+await win.waitForSelector('.pk-card[data-on]:has-text("Growth is slowing")', { timeout: 5000 }).catch(() => {});
+await win.keyboard.press(`${mod}+Enter`);
+await win.waitForTimeout(800);
+const cardInserted = await win.evaluate(() => window.__falconView.state.doc.textContent);
+// Repair PDF text on paste: the real clipboard and paste, so the preload's dictionary decides the hyphen join.
+// economic is a word, self-defense isn't one word; a Mac always has its dictionary, elsewhere one may not have
+// loaded (then the hyphen stays, never a wrong join)
+const dict = await win.evaluate(() => [window.falcon.isWordMisspelled('economic'), window.falcon.isWordMisspelled('qzxvjkwq')]);
+await win.evaluate(() => { const v = window.__falconView; v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.atEnd(v.state.doc))); v.focus(); });
+await win.keyboard.press('Enter');
+await app.evaluate(({ clipboard, BrowserWindow }) => { clipboard.writeText('slower eco-\n214\nnomic growth and a self-\ndefense ﬁx'); BrowserWindow.getAllWindows()[0].webContents.paste(); });
+await win.waitForTimeout(400);
+const pdfPasted = await win.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
 // Spelling: the page is checked, a misspelled word's right-click menu has the guesses and Add to Dictionary
 // (a hidden window never runs the checker, so the menu is built from the params a misspelled word sends),
 // an added word lists in Settings and can be removed there, and the setting turns the checking off
@@ -165,7 +203,9 @@ console.log(map, '\nplatform:', platform, '| bridge:', bridge, '| visible:', vis
 const want = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exitCode = 1; } };
 // emphasis replaced the underline on "app"; highlight stays on "app"
 want(map === 'tag: Electron tag\nnormal: Body text in the [desktop ]{emphasis}[app]{emphasis+highlight:yellow}', `marks: ${JSON.stringify(map)}`);
-want(bridge === 'addIndexFolder,debate,dictionaryWords,forceClose,history,indexFolders,indexedFiles,installUpdate,onConfirmClose,onMenu,onOpenPaths,onUpdate,openFile,openPath,platform,readClipboardText,removeDictionaryWord,removeIndexFolder,saveFile,setMenuKeys,setTheme,track', `preload bridge: ${bridge}`);
+want(bridge === 'addIndexFolder,aiAsk,allowLinkedApp,attention,checkUpdate,cycleWindow,debate,dictionaryWords,fileStat,forceClose,history,importIndexFolders,indexFolders,indexedFiles,installUpdate,isWordMisspelled,leaveWindow,linkedApps,onBridge,onBridgeExpired,onConfirmClose,onMenu,onOpenPaths,onUpdate,onWindows,openDropped,openFile,openPath,openWindow,pickTemplateFiles,platform,readClipboardText,recovery,relaySetup,removeDictionaryWord,removeIndexFolder,reportWindow,revealFile,saveCopyBeside,saveFile,searchCards,secretList,secretPrompt,secretRemove,setMenuKeys,setTheme,speechAsk,speechdrop,track,trimMemory,unsavedElsewhere,windowStart', `preload bridge: ${bridge}`);
+want(process.platform !== 'darwin' || (dict[0] === false && dict[1] === true), `the preload's dictionary knows a word from gibberish: ${dict}`);
+want(pdfPasted === (process.platform === 'darwin' || dict[1] ? 'slower economic growth and a self-defense fix' : 'slower eco-nomic growth and a self-defense fix'), `a PDF paste is repaired with the dictionary: ${JSON.stringify(pdfPasted)}`);
 want(spellOn === 'true' && spellOff === 'false', `the page is spellchecked, and Check spelling turns it off: ${spellOn} ${spellOff}`);
 want(cutWorks && readSpell === 'false' && readCutKept, `read mode: no spellcheck, and the menu's Cut leaves the doc alone (control cut worked: ${cutWorks}): ${readSpell} ${readCutKept}`);
 want(spellMenu === 'Nystrom,Nyström,-,Add to Dictionary,-,cut,copy,paste', `a misspelled word's right-click menu: ${spellMenu}`);
@@ -173,7 +213,10 @@ want(wordListed && wordGone && wordsAfter.length === 0, `Add to Dictionary lists
 want(folderRow, 'Settings > File search > Add folder lists the folder with its file count');
 want(indexed.join() === 'Zebra Counterplan.docx', `indexed files are the allowed folder's .docx files: ${indexed}`);
 want(outsideOpen.startsWith('refused'), `openPath refuses a .docx outside the allowed folders: ${outsideOpen}`);
-want(openedByPalette && paletteGone, 'Cmd-K, typing and Enter opens the indexed file and closes the palette');
+want(browsed && browsedBack, 'Cmd-K browses the allowed folder down to its file, and Backspace walks back to the top');
+want(openedByPalette && paletteGone, 'Cmd-K, typing and Mod-Enter opens the indexed file and closes the palette');
+want(cardRow && cardOpened && cardCaret === 'Warming is real', `Search cards finds a card by its tag and Enter opens its file at it: ${cardRow} ${cardOpened} ${JSON.stringify(cardCaret)}`);
+want(cardInserted.startsWith('Growth is slowingSmith 24'), `Mod-Enter in Search cards puts the card into the open doc: ${JSON.stringify(cardInserted.slice(0, 80))}`);
 want(winBg[0].toLowerCase() === '#f4f4f5' && winBg[1] === 'light', `the Light theme sets the window background and native theme: ${winBg}`);
 want(systemSource === 'system', `System leaves the native theme on the OS setting, so the page can follow it: ${systemSource}`);
 want(themeFile?.bg === '#f4f4f5' && themeFile?.dark === false, `and is kept for the next launch: ${JSON.stringify(themeFile)}`);

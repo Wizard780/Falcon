@@ -14,7 +14,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto(URL);
 await page.evaluate(() => { localStorage.clear(); localStorage.setItem('falcon.depth', '4'); });
 await page.reload();
-await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape'); await page.waitForTimeout(300);
 const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.tools [aria-label="Open…"]')]);
 await fc.setFiles(file); await page.waitForTimeout(900);
 

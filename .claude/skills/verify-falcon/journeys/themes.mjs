@@ -21,7 +21,7 @@ const before = await f.markMap();
 want(await bg() === 'rgb(15, 15, 16)' && await chrome() === 'dark', 'Dark is the default: graphite chrome');
 await appearance();
 const names = await page.$$eval('[aria-label="Theme"] [role=radio]', (b) => b.map((x) => x.getAttribute('aria-label')));
-want(names.join() === 'System,Dark,Light,Night,Midnight,Sepia,High contrast', `presets: ${names.join(', ')}`);
+want(names.join() === 'System,Dark,Grey,Light,Night,Midnight,Sepia,High contrast', `presets: ${names.join(', ')}`);
 want(await checked('Dark'), 'Dark is checked');
 
 // a preset
@@ -43,7 +43,7 @@ await page.fill('input[aria-label="Theme name"]', 'Harbor');
 want(await checked('Harbor'), 'renamed to Harbor');
 await f.shot('custom');
 
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 want(await bg() === 'rgb(32, 48, 64)', 'Harbor is still on after a reload');
 await appearance();
 want(await checked('Harbor'), 'and still checked');

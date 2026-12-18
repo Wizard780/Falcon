@@ -182,7 +182,11 @@ function createDebateStore(userDataDir, opts = {}) {
   function queueWrite(filePath, fn) {
     const prev = writeChains.get(filePath) || Promise.resolve();
     const next = prev.then(fn, fn);
-    writeChains.set(filePath, next.catch(() => {}));
+    const settled = next.catch(() => {});
+    writeChains.set(filePath, settled);
+    settled.finally(() => {
+      if (writeChains.get(filePath) === settled) writeChains.delete(filePath);
+    });
     return next;
   }
 
@@ -262,7 +266,11 @@ function createDebateStore(userDataDir, opts = {}) {
       return Promise.resolve();
     }
 
-    return { schedule, flushNow, cancel };
+    function isPending() {
+      return dirty || timer !== null || inFlight !== null;
+    }
+
+    return { schedule, flushNow, cancel, isPending };
   }
 
   async function readJsonSafe(filePath, fallback) {
@@ -561,6 +569,14 @@ function createDebateStore(userDataDir, opts = {}) {
     await queueWrite(localIndexPath, () => fs.rm(localIndexPath, { force: true }).catch(() => {}));
   }
 
+  function hasPending() {
+    if (localWriter.isPending() || writeChains.size > 0) return true;
+    for (const writer of bucketWriters.values()) {
+      if (writer.isPending()) return true;
+    }
+    return false;
+  }
+
   async function flush() {
     const tasks = [];
     for (const writer of bucketWriters.values()) {
@@ -584,6 +600,7 @@ function createDebateStore(userDataDir, opts = {}) {
     searchLocalIndex,
     localIndexStats,
     clearLocalIndex,
+    hasPending,
     flush,
     BUCKET_DEFAULTS,
   };

@@ -16,7 +16,7 @@ export const autoBridgeSetting: SettingSpec = {
   hint: 'Formatting a word next to a formatted word also formats the space between them. Fix Formatting Gaps in the Doc menu works either way.',
 };
 export const gapClassSetting: SettingSpec = {
-  section: 'Formatting gaps', key: 'falcon.bridgeGaps', kind: 'choice', default: 'both',
+  section: 'Formatting gaps', key: 'falcon.bridgeGaps', kind: 'choice', default: 'space', // a comma between two underlined words stays plain
   options: [['both', 'Spaces and punctuation'], ['space', 'Spaces only']],
   label: 'Bridge formatting across',
   hint: 'Which gaps between two formatted words get filled, by the automatic bridging and by Fix Formatting Gaps.',
@@ -25,7 +25,10 @@ export const gapClassSetting: SettingSpec = {
 // Bookends are word characters (quotes count, so a quoted word still bridges). Dashes are never gap
 // characters: they join words, so a seam at a dash is one the user chose.
 const WORD = "\\p{L}\\p{N}'\"‘’“”";
-const isWordChar = (c: string) => new RegExp(`[${WORD}]`, 'u').test(c);
+const WORD_CHAR_RE = new RegExp(`[${WORD}]`, 'u');
+const GAP_RE_SPACE = new RegExp(`([${WORD}])([ ]+)(?=[${WORD}])`, 'gu');
+const GAP_RE_BOTH = new RegExp(`([${WORD}])([.,;:?()! ]+)(?=[${WORD}])`, 'gu');
+const isWordChar = (c: string) => WORD_CHAR_RE.test(c);
 const gapChars = () => (readSetting(gapClassSetting) === 'space' ? ' ' : '.,;:?()! ');
 const charAt = (doc: PMNode, pos: number) => doc.textBetween(pos, pos + 1, '\n', '\n');
 const isPunct = (doc: PMNode, pos: number) => { const c = charAt(doc, pos); return !!c && !isWordChar(c) && !/\s/.test(c); };
@@ -34,13 +37,14 @@ type Gap = { from: number; to: number; left: PMNode; right: PMNode };
 
 /** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). */
 function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void) {
-  const re = new RegExp(`([${WORD}])([${gapChars()}]+)(?=[${WORD}])`, 'gu');
+  const re = readSetting(gapClassSetting) === 'space' ? GAP_RE_SPACE : GAP_RE_BOTH;
   doc.nodesBetween(from, to, (para, pos) => {
     if (!para.isTextblock) return true;
     if (para.attrs.style !== 'normal') return false;
     const start = pos + 1, a = Math.max(from, start), b = Math.min(to, start + para.content.size);
     // a line break is one position and one '\n', so string offsets stay document offsets
     const text = para.textBetween(a - start, b - start, undefined, '\n');
+    re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
       const gf = a + m.index! + m[1].length, gt = gf + m[2].length;
       fn({ from: gf, to: gt, left: para.childAfter(gf - 1 - start).node!, right: para.childAfter(gt - start).node! });
@@ -68,19 +72,26 @@ function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod
   const L = g.left.marks, R = g.right.marks;
   const add: Mark[] = [], off: MarkType[] = [];
   const both = (t: MarkType) => (t.isInSet(L) && t.isInSet(R) ? t.isInSet(L)! : null);
+  let bridgedNamed = false;
   if (o.named) {
     const lu = !!(M.underline.isInSet(L) || M.emphasis.isInSet(L)), ru = !!(M.underline.isInSet(R) || M.emphasis.isInSet(R));
     const ee = !!both(M.emphasis);
     // Emphasis on both sides keeps a continuous emphasized phrase whole. Otherwise two read words are joined
-    // with underline: always when typing a format (the read-aloud join), and for mixed underline/emphasis by hand.
-    if (ee && (!o.auto || fullyHas(tr.doc, mod.from, mod.to, M.emphasis))) add.push(M.emphasis.create());
-    else if (lu && ru) add.push(M.underline.create());
+    // with underline: always when applying a format (the read-aloud join), and for mixed underline/emphasis by hand.
+    if (ee && (!o.auto || fullyHas(tr.doc, mod.from, mod.to, M.emphasis))) { add.push(M.emphasis.create()); bridgedNamed = true; }
+    else if (lu && ru) { add.push(M.underline.create()); bridgedNamed = true; }
     else off.push(M.underline, M.emphasis);
     const cite = both(M.cite);
-    cite ? add.push(cite) : off.push(M.cite);
+    if (cite) { add.push(cite); bridgedNamed = true; }
+    else off.push(M.cite);
+    if (bridgedNamed) {
+      // Strip leftover hand formatting (e.g. italic or color from an unread run) that isn't shared by both
+      // bookends so the bridged gap merges cleanly with the formatted words on either side.
+      for (const t of [M.color, M.bold, M.italic, M.strike]) if (!both(t)) off.push(t);
+    }
   }
   for (const t of [M.highlight, M.shading]) { const m = both(t); m ? add.push(m) : off.push(t); }
-  if (!o.auto) {
+  if (!o.auto || bridgedNamed) {
     // size: the smaller bookend's explicit size, so the gap never looks bigger than either word
     const lp = ptOf(g.left), rp = ptOf(g.right), ls = M.size.isInSet(L), rs = M.size.isInSet(R);
     const size = lp < rp ? ls : rp < lp ? rs : ls && rs ? ls : undefined;
@@ -155,6 +166,8 @@ function strippable(doc: PMNode, g: Gap, mod: Span, r: Span): Span {
 }
 
 const BRIDGED = new Set<MarkType>([M.underline, M.emphasis, M.cite, M.highlight, M.shading]);
+// Marks stripped as a side effect of applying or removing a named style (STYLE_CLEARS / OFF_CLEARS in commands.ts).
+const STYLE_CLEARED = new Set<MarkType>([M.size, M.color, M.bold, M.italic, M.strike, M.unbold]);
 
 /**
  * Automatic gap bridging: after underline, emphasis, cite, highlight or background color lands on a word,
@@ -166,15 +179,22 @@ export const autoBridgePlugin = new Plugin({
   appendTransaction(trs, old, state) {
     const tr = trs[0];
     if (trs.length !== 1 || !tr.docChanged || tr.getMeta(NO_BRIDGE) || isHistoryTransaction(tr) || !readSetting(autoBridgeSetting)) return null;
-    let named = false;
+    let bridged = false, named = false;
     for (const s of tr.steps) {
-      if (!(s instanceof AddMarkStep || s instanceof RemoveMarkStep) || !BRIDGED.has(s.mark.type)) return null;
-      if (s.mark.type !== M.highlight && s.mark.type !== M.shading) named = true;
+      if (s instanceof AddMarkStep) {
+        if (!BRIDGED.has(s.mark.type)) return null;
+        bridged = true;
+      } else if (s instanceof RemoveMarkStep) {
+        if (BRIDGED.has(s.mark.type)) bridged = true;
+        else if (!STYLE_CLEARED.has(s.mark.type)) return null;
+      } else return null;
+      if (BRIDGED.has(s.mark.type) && s.mark.type !== M.highlight && s.mark.type !== M.shading) named = true;
     }
+    if (!bridged) return null;
     const out = state.tr, doc = state.doc;
     for (const r of operatingRanges(old, tr)) {
       // only spaces or punctuation were picked: that was deliberate, leave it
-      if (!new RegExp(`[${WORD}]`, 'u').test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
+      if (!WORD_CHAR_RE.test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
       const near = withNeighbors(doc, r);
       eachGap(doc, near.from, near.to, (g) => {
         if (g.from - 1 >= r.from && g.to < r.to) return;

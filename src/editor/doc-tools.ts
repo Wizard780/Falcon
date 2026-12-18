@@ -4,25 +4,30 @@ import { NO_BRIDGE, cardAround, selectedParas } from './commands';
 import { activeColors } from './host';
 import { MultiSelection, spansOf, type Span } from './multi';
 import { isReading } from './read';
-import { schema } from './schema';
+import { HIGHLIGHTS, HIGHLIGHT_NAMES, SHADES, levelOf, schema } from './schema';
 import { readSetting, type SettingSpec, type ToolSection } from './tools';
 import { autoBridgePlugin, autoBridgeSetting, fixFormattingGaps, gapClassSetting, scopeOf } from './doc-tools/gaps';
 import { linkClickPlugin, linkUrls, removeHyperlinks } from './doc-tools/links';
+import { autoFormatVerbatim } from './doc-tools/verbatim';
 import { insertTable } from './tables';
 import { insertPicture } from './images';
 import { insertFootnote } from './footnotes';
+import { editing } from './card-tools/scope';
 
 const M = schema.marks;
 
+const SHADE_EXCEPTIONS: [string, string][] = [['#FFFF00', 'Yellow'], ['#00FF00', 'Bright Green'], ['#00FFFF', 'Turquoise'], ...SHADES];
 const highlightException: SettingSpec = {
   section: 'Standardize', key: 'falcon.standardizeHighlightException', kind: 'choice', default: 'yellow',
-  options: [['yellow', 'Yellow'], ['green', 'Green'], ['cyan', 'Cyan'], ['magenta', 'Magenta'], ['lightGray', 'Gray']],
+  // every color the highlighter has
+  options: Object.keys(HIGHLIGHTS).map((k): [string, string] => [k, HIGHLIGHT_NAMES[k]]), colors: HIGHLIGHTS,
   label: 'Highlighting exception',
   hint: 'The highlight color Standardize Highlighting (except) leaves alone.',
 };
 const shadingException: SettingSpec = {
   section: 'Standardize', key: 'falcon.standardizeShadingException', kind: 'choice', default: '#FFFF00',
-  options: [['#FFFF00', 'Yellow'], ['#D9D9D9', 'Light gray'], ['#BFBFBF', 'Gray'], ['#00FF00', 'Green'], ['#00FFFF', 'Cyan']],
+  // the background pen's colors, plus the bright ones pasted or CardMirror files tend to have
+  options: SHADE_EXCEPTIONS, colors: Object.fromEntries(SHADE_EXCEPTIONS.map(([c]) => [c, c])),
   label: 'Background color exception',
   hint: 'The background color Standardize Background Color (except) leaves alone.',
 };
@@ -88,6 +93,28 @@ export function analyticsToTags(onlyCited: boolean): Command {
 }
 
 /**
+ * Remove Empty Headings: pockets, hats, blocks, tags and analytics with no text (the outline's "Untitled"
+ * rows, and the tall blank gaps they leave on the page), in the selection or the whole document. A heading
+ * holding a picture or footnote stays, and one is kept if nothing else would be left.
+ */
+export const removeEmptyHeadings: Command = (state, dispatch) => {
+  if (isReading(state)) return false;
+  const doc = state.doc, spans = scopeOf(state), drop: [number, number][] = [];
+  doc.forEach((n, pos) => {
+    if (!levelOf(n) || n.textContent.trim()) return;
+    let bare = true;
+    n.forEach((c) => { if (!c.isText && c.type !== schema.nodes.hard_break) bare = false; });
+    if (bare && spans.some((r) => r.from < pos + n.nodeSize && r.to > pos)) drop.push([pos, pos + n.nodeSize]);
+  });
+  if (drop.length === doc.childCount) drop.shift();
+  if (!drop.length) return false;
+  const tr = state.tr;
+  for (const [a, b] of drop.reverse()) tr.delete(a, b);
+  dispatch?.(tr);
+  return true;
+};
+
+/**
  * Select Similar Formatting: every run with the same paragraph style and the same marks as the one at the
  * cursor (the run before it, as typing would continue), in the whole document. With a selection, the first
  * selected run is the sample and only the selection is searched. The matches become one multi-selection.
@@ -117,13 +144,15 @@ const shading = () => activeColors.shading?.toUpperCase() ?? null;
 /** The toolbar's Doc menu: whole-document cleanup. Each tool acts on the selection when there is one. */
 export const DOC_TOOLS: ToolSection[] = [
   { title: 'Insert', items: [
-    { id: 'insertTable', label: 'Insert Table', run: insertTable(3, 3), hint: 'A 3 × 3 table below the cursor. Drag column edges to resize; the bar above it adds rows and columns' },
-    { id: 'insertPicture', label: 'Insert Picture…', run: insertPicture, hint: 'Pick picture files. You can also paste or drop pictures straight into the page' },
-    { id: 'insertFootnote', label: 'Insert Footnote', run: insertFootnote, key: 'Mod-Alt-f', hint: 'A numbered footnote at the cursor; click any footnote number to edit it' },
+    { id: 'insertTable', label: 'Insert Table', run: editing(insertTable(3, 3)), hint: 'A 3 × 3 table below the cursor. Drag column edges to resize; the bar above it adds rows and columns' },
+    { id: 'insertPicture', label: 'Insert Picture…', run: editing(insertPicture), hint: 'Pick picture files. You can also paste or drop pictures straight into the page' },
+    { id: 'insertFootnote', label: 'Insert Footnote', run: editing(insertFootnote), key: 'Mod-Alt-f', hint: 'A numbered footnote at the cursor; click any footnote number to edit it' },
   ] },
   { title: 'Cleanup', items: [
+    { id: 'autoFormatVerbatim', label: 'Auto-Format to Verbatim', run: autoFormatVerbatim, hint: 'Find the tags, cites and headings in a file without Verbatim styles (a Google Docs download, a PDF) and style them: the selection, or the whole document' },
     { id: 'analyticsToTags', label: 'Convert Analytics to Tags', run: analyticsToTags(false), hint: 'Turn analytics into tags: the selected ones, or every one in the document' },
     { id: 'citedAnalyticsToTags', label: 'Convert Cited Analytics to Tags', run: analyticsToTags(true), hint: 'Turn analytics into tags, only those with a cite under them' },
+    { id: 'removeEmptyHeadings', label: 'Remove Empty Headings', run: removeEmptyHeadings, hint: 'Delete the headings with no text, the "Untitled" rows in the outline and the blank gaps they leave' },
     { id: 'fixFormattingGaps', label: 'Fix Formatting Gaps', run: fixFormattingGaps, hint: 'Give the space between two formatted words the formatting both share, and take off what they don\'t' },
     { id: 'removeHyperlinks', label: 'Remove Hyperlinks', run: removeHyperlinks, hint: 'Drop the links, keeping the text' },
     { id: 'linkUrls', label: 'Link URLs', run: linkUrls, hint: 'Turn written web addresses into links' },

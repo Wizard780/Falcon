@@ -20,7 +20,7 @@ const copied = await f.page.evaluate(() => {
   document.removeEventListener('copy', grab);
   return html;
 });
-f.want(/class="f-cite" style="font-size:13pt;font-weight:bold"/.test(copied), 'copied cite carries inline bold 13pt');
+f.want(/class="f-cite[^"]*" style="font-size:13pt;font-weight:bold"/.test(copied), 'copied cite carries inline bold 13pt');
 f.want(/mso-highlight:yellow/.test(copied), 'copied highlight carries mso-highlight for Word');
 f.want(/border:1pt solid/.test(copied), 'copied emphasis carries its box');
 
@@ -35,7 +35,8 @@ const look = await other.evaluate(() => {
     cite: cs('Smith 24')?.fontWeight, citeSize: cs('Smith 24')?.fontSize,
     emph: cs('next year') && [cs('next year').fontWeight, cs('next year').textDecorationLine, cs('next year').borderTopStyle].join(' '),
     under: cs('growth will fall to ')?.textDecorationLine,
-    hl: cs('two percent')?.backgroundColor,
+    // the highlight can wrap the underline, so take the nearest element around the text that paints a background
+    hl: (() => { let el = [...document.querySelectorAll('#ed *')].filter((e) => e.textContent.includes('two percent')).pop(); while (el && el.id !== 'ed' && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement; return el && el.id !== 'ed' ? getComputedStyle(el).backgroundColor : 'none'; })(),
   };
 });
 console.log('in a page without Falcon CSS:', look);

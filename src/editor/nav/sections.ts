@@ -3,6 +3,7 @@ import { TextSelection, type Command, type EditorState, type Transaction } from 
 import type { EditorView } from 'prosemirror-view';
 import { levelOf, schema, type ParaStyle } from '../schema';
 import { cardAround } from '../commands';
+import { blockRect, startsOf, topIndex } from '../window';
 import { MultiSelection } from '../multi';
 
 /**
@@ -16,14 +17,12 @@ export { levelOf };
 
 /** The section headed by the paragraph at `head` (a top-level position), or null if it isn't a heading. */
 export function sectionAt(doc: PMNode, head: number): Section | null {
-  if (head < 0 || head >= doc.content.size) return null;
-  const $h = doc.resolve(head);
-  if ($h.depth !== 0) return null;
-  const node = doc.nodeAt(head);
-  const level = node ? levelOf(node) : 0;
-  if (!node || !level) return null;
+  const index = topIndex(doc, head);
+  if (index < 0) return null;
+  const node = doc.child(index), level = levelOf(node);
+  if (!level) return null;
   let to = head + node.nodeSize;
-  for (let i = $h.index(0) + 1; i < doc.childCount; i++) {
+  for (let i = index + 1; i < doc.childCount; i++) {
     const n = doc.child(i), l = levelOf(n);
     if (l > 0 && l <= level) break;
     to += n.nodeSize;
@@ -35,8 +34,9 @@ export function sectionAt(doc: PMNode, head: number): Section | null {
 export function topSections(doc: PMNode, heads: number[]): Section[] {
   const out: Section[] = [];
   for (const h of [...new Set(heads)].sort((a, b) => a - b)) {
+    if (out.length && h < out[out.length - 1].to) continue;
     const s = sectionAt(doc, h);
-    if (s && !(out.length && s.from < out[out.length - 1].to)) out.push(s);
+    if (s) out.push(s);
   }
   return out;
 }
@@ -49,18 +49,35 @@ export function topSections(doc: PMNode, heads: number[]): Section[] {
 export function canDrop(doc: PMNode, secs: Section[], gap: number): boolean {
   if (!secs.length || secs.some((s) => gap > s.from && gap < s.to)) return false;
   if (gap === doc.content.size) return true;
-  if (gap < 0 || gap > doc.content.size || doc.resolve(gap).depth !== 0) return false;
-  const l = levelOf(doc.nodeAt(gap)!);
+  const index = topIndex(doc, gap);
+  if (index < 0) return false;
+  const l = levelOf(doc.child(index));
   return l > 0 && l <= Math.min(...secs.map((s) => s.level));
+}
+
+/** Sections contain whole top-level children. Slicing by position would rescan the
+ *  document from the beginning twice per selected heading. */
+function sectionNodes(doc: PMNode, s: Section) {
+  const start = topIndex(doc, s.from), end = s.to === doc.content.size ? doc.childCount : topIndex(doc, s.to);
+  if (start < 0 || end < 0) return doc.slice(s.from, s.to).content.content;
+  return doc.content.content.slice(start, end);
 }
 
 /** The headings' paragraphs stitched together in document order. */
 export function sectionsContent(doc: PMNode, secs: Section[]): Fragment {
-  const nodes: PMNode[] = [];
-  for (const s of secs) doc.slice(s.from, s.to).content.forEach((n) => nodes.push(n));
-  return Fragment.from(nodes);
+  return Fragment.from(secs.flatMap(s => sectionNodes(doc, s)));
 }
 export const sectionsSlice = (doc: PMNode, heads: number[]) => new Slice(sectionsContent(doc, topSections(doc, heads)), 0, 0);
+
+/** Cut adjacent sections in a single native delete, working backwards. Never cut
+ *  across the gap where a move has just inserted the selected sections. */
+function* cuts(secs: Section[], gap?: number) {
+  for (let i = secs.length - 1; i >= 0; i--) {
+    const to = secs[i].to;
+    while (i > 0 && secs[i].from !== gap && secs[i - 1].to === secs[i].from) i--;
+    yield { from: secs[i].from, to };
+  }
+}
 
 /** Move (or copy) the sections to `gap`. Null when the drop isn't allowed or changes nothing. */
 export function moveSections(state: EditorState, heads: number[], gap: number, copy = false): Transaction | null {
@@ -69,9 +86,12 @@ export function moveSections(state: EditorState, heads: number[], gap: number, c
   // dropped at its own edge (several adjacent sections included): nothing moves
   const together = secs.every((s, i) => i === 0 || secs[i - 1].to === s.from);
   if (!copy && together && (gap === secs[0].from || gap === secs[secs.length - 1].to)) return null;
-  const tr = state.tr.insert(gap, sectionsContent(doc, secs));
+  const content = sectionsContent(doc, secs);
+  // Numbering uses heading identity to follow moves and undo. A copied heading
+  // needs its own identity even though its text and body can stay shared.
+  const tr = state.tr.insert(gap, copy ? content.content.map(n => levelOf(n) ? n.type.create(n.attrs, n.content, n.marks) : n) : content);
   if (!copy) {
-    for (const s of [...secs].reverse()) tr.delete(tr.mapping.map(s.from, 1), tr.mapping.map(s.to, -1));
+    for (const s of cuts(secs, gap)) tr.delete(tr.mapping.map(s.from, 1), tr.mapping.map(s.to, -1));
   }
   const start = tr.mapping.slice(1).map(gap, -1);
   return tr.setSelection(TextSelection.create(tr.doc, start + 1)).scrollIntoView();
@@ -82,7 +102,7 @@ export function deleteSections(state: EditorState, heads: number[]): Transaction
   const secs = topSections(state.doc, heads);
   if (!secs.length) return null;
   const tr = state.tr;
-  for (const s of [...secs].reverse()) {
+  for (const s of cuts(secs)) {
     if (s.from === 0 && s.to === tr.doc.content.size) tr.replaceWith(0, s.to, schema.nodes.paragraph.create());
     else tr.delete(s.from, s.to);
   }
@@ -107,20 +127,20 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 export function alphabetize(state: EditorState, heads: number[]): Transaction | null {
   const doc = state.doc, secs = topSections(doc, heads);
   if (secs.length < 2) return null;
-  const text = (s: Section) => doc.nodeAt(s.from)!.textContent.trim();
-  const sorted = [...secs].sort((a, b) => collator.compare(text(a), text(b)));
-  if (sorted.every((s, i) => s === secs[i])) return null;
+  const sorted = secs.map(s => {
+    const nodes = sectionNodes(doc, s);
+    return { s, nodes, text: nodes[0].textContent.trim() };
+  }).sort((a, b) => collator.compare(a.text, b.text));
+  if (sorted.every(({ s }, i) => s === secs[i])) return null;
   const tr = state.tr;
-  for (let k = secs.length - 1; k >= 0; k--) tr.replaceWith(secs[k].from, secs[k].to, doc.slice(sorted[k].from, sorted[k].to).content);
+  for (let k = secs.length - 1; k >= 0; k--) tr.replaceWith(secs[k].from, secs[k].to, sorted[k].nodes);
   return tr.scrollIntoView();
 }
-
-const posOfIndex = (doc: PMNode, index: number) => { let p = 0; for (let i = 0; i < index; i++) p += doc.child(i).nodeSize; return p; };
 
 /** The heading of the card or section at the cursor. */
 export function headAtCursor(state: EditorState): number | null {
   const c = cardAround(state.doc, state.selection.from);
-  return c ? posOfIndex(state.doc, c.head) : null;
+  return c ? startsOf(state.doc)[c.head] : null;
 }
 
 /** Scroll so the paragraph at `pos` sits just under the top, where an outline click puts it. */
@@ -129,7 +149,7 @@ export function scrollToTop(view: EditorView, pos: number) {
   const sc = view.dom.closest('.f-scroll') as HTMLElement | null;
   if (!el || !sc || !el.getBoundingClientRect) return;
   // off-screen paragraphs have estimated heights: re-aim until the target holds still
-  for (let i = 0; i < 4; i++) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
+  for (let i = 0; i < 4; i++) sc.scrollTop += blockRect(el).top - sc.getBoundingClientRect().top - 16;
 }
 
 /** Go to the next/previous heading of one style (Next Tag skips blocks and analytics). */
@@ -142,7 +162,7 @@ export function gotoStyle(style: ParaStyle, dir: -1 | 1): Command {
     if (dir > 0) { for (let i = idx + 1; i < doc.childCount; i++) if (doc.child(i).attrs.style === style) { target = i; break; } }
     else { for (let i = $h.parentOffset === 0 ? idx - 1 : idx; i >= 0; i--) if (doc.child(i).attrs.style === style) { target = i; break; } }
     if (target < 0) return true;
-    const pos = posOfIndex(doc, target);
+    const pos = startsOf(doc)[target];
     if (dispatch) {
       dispatch(state.tr.setSelection(TextSelection.create(doc, pos + 1)).scrollIntoView());
       if (view) scrollToTop(view, pos);

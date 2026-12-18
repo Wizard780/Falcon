@@ -13,7 +13,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('http://localhost:5190/');
 await page.evaluate(() => localStorage.clear());
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
@@ -132,6 +132,7 @@ want(hidden && !(await page.$eval('.app', (x) => x.classList.contains('no-outlin
 
 // new, then close
 await page.click('.tools [aria-label="New document"]');
+await page.click('.crt-item button:has-text("Blank Doc")');
 await page.waitForTimeout(150);
 want((await rows()).length === 3, 'New adds a third document');
 await page.keyboard.press(`${mod}+w`);
@@ -155,6 +156,7 @@ await page.screenshot({ path: `${shots}/6-after-close.png` });
 
 // behind Settings and in read mode, nothing swaps the document out
 await page.click('.tools [aria-label="New document"]');
+await page.click('.crt-item button:has-text("Blank Doc")');
 await page.waitForTimeout(150);
 await page.click('.fstrip [aria-label="Settings"]');
 await page.keyboard.press(`${mod}+w`);
@@ -177,7 +179,7 @@ await open(a);
 await page.waitForTimeout(1500); // the backup runs when idle
 page.on('dialog', (d) => d.accept()); // the unsaved-changes prompt on reload
 await page.reload();
-await page.waitForSelector('.ProseMirror');
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
 await page.waitForTimeout(300);
 r = await rows();
 await page.keyboard.press('Escape');

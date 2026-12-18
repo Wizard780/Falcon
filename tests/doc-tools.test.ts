@@ -4,8 +4,8 @@ import { TextSelection } from 'prosemirror-state';
 import { docToDocx } from '../src/docx/export';
 import { docxToDoc } from '../src/docx/import';
 import { commandOf, falconKeys as K } from '../src/editor/keymap';
-import { createView } from '../src/editor/editor';
-import { DOC_TOOLS, analyticsToTags, selectSimilar, standardize } from '../src/editor/doc-tools';
+import { createState, createView } from '../src/editor/editor';
+import { DOC_TOOLS, analyticsToTags, docToolSettings, removeEmptyHeadings, selectSimilar, standardize } from '../src/editor/doc-tools';
 import { fixFormattingGaps } from '../src/editor/doc-tools/gaps';
 import { findUrls, linkUrls, removeHyperlinks } from '../src/editor/doc-tools/links';
 import { MultiSelection } from '../src/editor/multi';
@@ -30,10 +30,67 @@ beforeEach(() => {
 
 describe('automatic gap bridging', () => {
   const body = () => make([['tag', 'Tag one'], ['normal', 'alpha beta gamma. delta']]);
-  it('bridges the space when underlining a word next to an underlined word', () => {
+  it('bridges the space when underlining a word next to an underlined word, either side, space selected or not', () => {
     let s = run(select(body(), 'alpha'), K.F9);
     s = run(select(s, 'beta'), K.F9);
     expect(line(s, 1)).toBe('normal: [alpha beta]{underline} gamma. delta');
+    const doc = () => run(select(make([['normal', 'relevance in future conflicts.']]), 'in'), K.F9);
+    for (const pick of ['future conflicts', ' future conflicts']) {
+      expect(map(run(select(doc(), pick), K.F9))).toBe('normal: relevance [in future conflicts]{underline}.');
+    }
+    let s2 = run(select(make([['normal', 'relevance in future']]), 'in'), K.F9);
+    s2 = run(select(s2, 'relevance '), K.F9);
+    expect(map(s2)).toBe('normal: [relevance in]{underline} future');
+  });
+  it('bridges the space when underlining a shrunk word next to an underlined or emphasized word', () => {
+    let s = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'of course you are white and you are powerful.']]);
+    s = run(select(s, 'you are'), K.F9);
+    s = run(select(s, 'white'), K.F10);
+    s = run(select(s, 'white'), K.F11);
+    s = run(select(s, 'powerful'), K.F10);
+    s = run(caret(s, 'of'), K['Mod-8']);
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and you are ]{size:8pt}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    const before = map(s);
+    s = run(select(s, 'and'), commandOf('underline'));
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and]{underline}[ you are ]{size:8pt}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    expect(map(run(s, undo))).toBe(before);
+    // underlining the rest of the shrunk phrase bridges both sides cleanly
+    const secondYouAre = s.apply(s.tr.setSelection(TextSelection.create(s.doc, at(s, 'you are powerful'), at(s, 'you are powerful', 7))));
+    s = run(secondYouAre, K.F9);
+    expect(line(s, 2)).toBe(
+      'normal: [of course ]{size:8pt}[you are ]{underline}[white]{emphasis+highlight:yellow}[ and you are ]{underline}[powerful]{emphasis}[.]{size:8pt}',
+    );
+    // verify underlining a shrunk word next to a plain underlined word merges into one run
+    let s2 = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'alpha beta gamma']]);
+    s2 = run(select(s2, 'alpha'), K.F9);
+    s2 = run(caret(s2, 'beta'), K['Mod-8']);
+    s2 = run(select(s2, 'beta'), K.F9);
+    expect(line(s2, 2)).toBe('normal: [alpha beta]{underline}[ gamma]{size:8pt}');
+  });
+  it('bridges the space when underlining an italic word next to an underlined word', () => {
+    let s = make([['normal', 'alpha beta gamma']]);
+    s = run(select(s, 'alpha'), K.F9);
+    s = run(select(s, ' beta'), K['Mod-i']);
+    s = run(select(s, 'beta'), K.F9);
+    expect(map(s)).toBe('normal: [alpha beta]{underline} gamma');
+  });
+  it('bridges the space when highlighting a word next to a highlighted word', () => {
+    let s = run(select(body(), 'alpha'), K.F11);
+    s = run(select(s, 'beta'), K.F11);
+    expect(line(s, 1)).toBe('normal: [alpha beta]{highlight:yellow} gamma. delta');
+  });
+  it('un-underlining one of two underlined words leaves no underlined space behind, even when extra marks clear', () => {
+    let s = run(select(body(), 'alpha beta'), K.F9);
+    s = run(select(s, 'beta'), K.F9);
+    expect(line(s, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
+    let s2 = run(select(body(), 'alpha beta'), K.F9);
+    s2 = s2.apply(s2.tr.addMark(at(s2, 'beta'), at(s2, 'beta', 4), M.unbold.create()));
+    s2 = run(select(s2, 'beta'), K.F9);
+    expect(line(s2, 1)).toBe('normal: [alpha]{underline} beta gamma. delta');
   });
   it('is one undo step with the command', () => {
     let s = run(select(body(), 'alpha'), K.F9);
@@ -41,14 +98,22 @@ describe('automatic gap bridging', () => {
     s = run(select(s, 'beta'), K.F9);
     expect(map(run(s, undo))).toBe(before);
   });
-  it('bridges punctuation too, unless set to spaces only', () => {
+  it('bridges spaces only by default, so punctuation between two words stays plain; punctuation too when set', () => {
     let s = run(select(body(), 'gamma'), K.F11);
     s = run(select(s, 'delta'), K.F11);
-    expect(line(s, 1)).toBe('normal: alpha beta [gamma. delta]{highlight:yellow}');
-    localStorage.setItem('falcon.bridgeGaps', 'space');
+    expect(line(s, 1)).toBe('normal: alpha beta [gamma]{highlight:yellow}. [delta]{highlight:yellow}');
+    localStorage.setItem('falcon.bridgeGaps', 'both');
     s = run(select(body(), 'gamma'), K.F11);
     s = run(select(s, 'delta'), K.F11);
-    expect(line(s, 1)).toBe('normal: alpha beta [gamma]{highlight:yellow}. [delta]{highlight:yellow}');
+    expect(line(s, 1)).toBe('normal: alpha beta [gamma. delta]{highlight:yellow}');
+  });
+  it('underlining "introduce" then "something" leaves the comma and space between them plain, while "we" bridges', () => {
+    let s = make([['normal', 'we introduce, something new']]);
+    s = run(select(s, 'introduce'), K.F9);
+    s = run(select(s, 'something'), K.F9);
+    expect(map(s)).toBe('normal: we [introduce]{underline}, [something]{underline} new');
+    s = run(select(s, 'we'), K.F9);
+    expect(map(s)).toBe('normal: [we introduce]{underline}, [something]{underline} new');
   });
   it('can be turned off', () => {
     localStorage.setItem('falcon.autoBridge', 'off');
@@ -57,6 +122,7 @@ describe('automatic gap bridging', () => {
     expect(line(s, 1)).toBe('normal: [alpha]{underline} [beta]{underline} gamma. delta');
   });
   it('a period highlighted on its own survives highlighting the next word', () => {
+    localStorage.setItem('falcon.bridgeGaps', 'both'); // punctuation bridging, which is what this is about
     let s = run(select(body(), 'gamma.'), K.F11);
     s = run(select(s, 'delta'), K.F11);
     expect(line(s, 1)).toBe('normal: alpha beta [gamma. delta]{highlight:yellow}');
@@ -144,7 +210,18 @@ describe('Standardize', () => {
     expect(map(s)).toBe('normal: [red]{highlight:cyan} [green]{highlight:cyan} [yellow]{highlight:yellow}');
     expect(DOC_TOOLS[2].items[2].label).toBe('Standardize Highlighting (except Yellow)');
     localStorage.setItem('falcon.standardizeHighlightException', 'green');
-    expect(DOC_TOOLS[2].items[2].label).toBe('Standardize Highlighting (except Green)');
+    expect(DOC_TOOLS[2].items[2].label).toBe('Standardize Highlighting (except Bright Green)');
+  });
+  it('every highlighter and background pen color can be the exception', async () => {
+    const { HIGHLIGHTS, SHADES } = await import('../src/editor/schema');
+    const spec = (k: string) => docToolSettings.find((x) => x.key === `falcon.${k}`)!;
+    const opts = (k: string) => { const s = spec(k); return s.kind === 'choice' ? s.options.map(([v]) => v) : []; };
+    expect(opts('standardizeHighlightException')).toEqual(Object.keys(HIGHLIGHTS));
+    expect(opts('standardizeShadingException')).toEqual(expect.arrayContaining(SHADES.map(([c]) => c)));
+    localStorage.setItem('falcon.standardizeHighlightException', 'darkBlue');
+    expect(DOC_TOOLS[2].items[2].label).toBe('Standardize Highlighting (except Dark Blue)');
+    localStorage.setItem('falcon.standardizeShadingException', '#DDEBF7');
+    expect(DOC_TOOLS[2].items[3].label).toBe('Standardize Background Color (except Light blue)');
   });
   it('does the same for background color, comparing colors case-blind', () => {
     localStorage.setItem('falcon.autoBridge', 'off');
@@ -178,6 +255,37 @@ describe('Convert Analytics to Tags', () => {
   it('with a selection, only the analytics it touches (or whose card it is in)', () => {
     const s = run(select(doc(), 'text'), analyticsToTags(false));
     expect(map(s).split('\n').map((l) => l.split(':')[0])).toEqual(['tag', 'normal', 'analytic', 'normal', 'normal']);
+  });
+});
+
+describe('Remove Empty Headings', () => {
+  const styles = (s: ReturnType<typeof make>) => map(s).split('\n').map((l) => l.split(':')[0]);
+  const doc = () => make([['pocket', 'Pocket'], ['block', ''], ['block', '   '], ['hat', ''], ['tag', 'Tag'], ['normal', ''], ['tag', ''], ['analytic', ''], ['normal', 'body']]);
+  it('drops every heading with no text (the outline\'s "Untitled" rows), keeping body blank lines', () => {
+    const s = run(caret(doc(), 'body'), removeEmptyHeadings);
+    expect(styles(s)).toEqual(['pocket', 'tag', 'normal', 'normal']);
+    expect(map(run(s, undo))).toBe(map(doc()));
+  });
+  it('with a selection, only the empty headings inside it', () => {
+    const s = run(select(doc(), 'Pocket', 'Tag'), removeEmptyHeadings);
+    expect(styles(s)).toEqual(['pocket', 'tag', 'normal', 'tag', 'analytic', 'normal']);
+  });
+  it('keeps a heading that holds a picture or footnote, and never empties the document', () => {
+    const note = schema.node('doc', null, [schema.node('paragraph', { style: 'block' }, [schema.nodes.footnote.create()])]);
+    const s = run(createState(note), removeEmptyHeadings);
+    expect(s.doc.childCount).toBe(1);
+    const only = run(make([['block', ''], ['tag', '']]), removeEmptyHeadings);
+    expect(only.doc.childCount).toBe(1);
+  });
+  it('is in the Doc menu and does nothing when there is nothing to remove', () => {
+    expect(DOC_TOOLS.flatMap((s) => s.items).some((i) => i.id === 'removeEmptyHeadings')).toBe(true);
+    expect(removeEmptyHeadings(make([['tag', 'Tag'], ['normal', 'x']]))).toBe(false);
+  });
+  it('removes the blank headings in an imported file', async () => {
+    const blob = await docToDocx(make([['block', 'Block'], ['block', ''], ['block', ''], ['tag', 'Tag'], ['normal', 'body']]).doc);
+    const back = await docxToDoc(blob);
+    const s = run(createState(back), removeEmptyHeadings);
+    expect(styles(s)).toEqual(['block', 'tag', 'normal']);
   });
 });
 

@@ -2,7 +2,6 @@
 // Off in dev, in tests (headless) and in unpackaged runs; the page also skips it when the user turns
 // it off in Settings. Events go straight to PostHog's capture endpoint, so there's no SDK to bundle.
 const { app } = require('electron');
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -21,7 +20,7 @@ function installId() {
   const file = path.join(app.getPath('userData'), 'telemetry-id');
   try { id = fs.readFileSync(file, 'utf8').trim(); } catch {}
   if (!/^[0-9a-f-]{36}$/.test(id ?? '')) {
-    id = crypto.randomUUID();
+    id = globalThis.crypto.randomUUID();
     try { fs.writeFileSync(file, id); } catch { id = null; }
   }
   return id;

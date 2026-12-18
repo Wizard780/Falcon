@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
-import { undo } from 'prosemirror-history';
+import { redo, undo } from 'prosemirror-history';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import { createState } from '../src/editor/editor';
 import { findInfo, findKey, replaceAll, replaceOne, setGrouped, setQuery, step } from '../src/editor/find';
 import { toggleRead } from '../src/editor/read';
+import { hasNoFootnotes } from '../src/editor/footnotes';
 import { falconKeys as K } from '../src/editor/keymap';
 
 function viewOf(paras: [ParaStyle, string, boolean?][]) {
@@ -73,6 +74,61 @@ describe('find', () => {
     expect(v.state.doc.textContent).not.toMatch(/nuclear/i);
     undo(v.state, v.dispatch);
     expect(v.state.doc.textContent).toBe(PARAS.map((p) => p[1]).join(''));
+  });
+
+  it('undoing twice cannot revive an earlier edit erased outside history', () => {
+    const tail = ' xy'.repeat(38);
+    const v = viewOf([['normal', 'a AB!xy b' + tail]]);
+    try {
+      v.dispatch(v.state.tr.insertText('xy', 3, 5));
+      setQuery(v, 'xy');
+      expect(replaceAll(v, 'Z')).toBe(40);
+      v.dispatch(v.state.tr.delete(2, 5).setMeta('addToHistory', false));
+      expect(undo(v.state, v.dispatch)).toBe(true);
+      expect(undo(v.state, v.dispatch)).toBe(true);
+      expect(v.state.doc.textContent).toBe('axy b' + tail);
+    } finally { v.destroy(); }
+  });
+
+  it('keeps the caret on redo when outside edits join two earlier hits', () => {
+    const v = viewOf([['normal', 'xy!xy.....xy' + ' xy'.repeat(37)]]);
+    try {
+      setQuery(v, 'xy');
+      expect(replaceAll(v, 'Z')).toBe(40);
+      const tr = v.state.tr.delete(2, 4);
+      v.dispatch(tr.setSelection(TextSelection.create(tr.doc, 7)).setMeta('addToHistory', false));
+      expect(undo(v.state, v.dispatch)).toBe(true);
+      v.dispatch(v.state.tr.insertText('?', 1).setMeta('addToHistory', false));
+      expect(redo(v.state, v.dispatch)).toBe(true);
+      expect(v.state.selection.from).toBe(8);
+    } finally { v.destroy(); }
+  });
+
+  it('recognizes a footnote restored on redo after an outside edit', () => {
+    const v = viewOf([['normal', 'xy '.repeat(40)]]);
+    try {
+      setQuery(v, 'xy');
+      expect(replaceAll(v, 'longer')).toBe(40);
+      v.dispatch(v.state.tr.insert(4, schema.nodes.footnote.create()).setMeta('addToHistory', false));
+      expect(undo(v.state, v.dispatch)).toBe(true);
+      expect(redo(v.state, v.dispatch)).toBe(true);
+      expect(v.state.doc.nodeAt(4)?.type).toBe(schema.nodes.footnote);
+      expect(hasNoFootnotes(v.state.doc)).toBe(false);
+    } finally { v.destroy(); }
+  });
+
+  it('undo maps a lock after adjacent deletions past the entire restored text', () => {
+    const v = viewOf([['normal', 'ababSmith 24 ' + 'ab '.repeat(38)]]);
+    try {
+      setQuery(v, 'ab');
+      expect(replaceAll(v, '')).toBe(40);
+      expect(undo(v.state, tr => {
+        const from = tr.mapping.map(1, 1), to = tr.mapping.map(9, -1);
+        expect([from, to]).toEqual([5, 13]);
+        expect(tr.doc.textBetween(from, to)).toBe('Smith 24');
+        v.dispatch(tr);
+      })).toBe(true);
+    } finally { v.destroy(); }
   });
 
   it('a match covers its own text after letters that lowercase to two characters', () => {

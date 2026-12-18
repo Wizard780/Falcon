@@ -1,22 +1,80 @@
-/* Cmd-K file search: the Settings surface, one search field over one list, sitting high like a launcher */
-.pk-back { position: fixed; inset: 0; z-index: 3050; display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh;
-  background: rgba(0, 0, 0, calc(.4 * var(--u-sh))); backdrop-filter: blur(4px); animation: st-fade 100ms ease-out; -webkit-app-region: no-drag; }
+/* Cmd-K file search, in the command center's look (command-center.css): one search row over one list, high like a launcher */
+.pk-back { position: fixed; inset: 0; z-index: 3050; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh;
+  background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: pk-fade 150ms ease-out; }
 .pk-back[hidden], .pk-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.pk { width: min(640px, calc(100vw - 48px)); display: flex; flex-direction: column; max-height: min(520px, 72vh); border-radius: 16px; overflow: hidden;
-  background: var(--u-panel); color: var(--u-tx); box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 120ms var(--u-ease); user-select: none; }
-@media (prefers-reduced-motion: reduce) { .pk-back, .pk { animation: none !important; } }
+.pk { width: min(600px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: min(540px, 76vh); border-radius: 16px; overflow: hidden;
+  background: var(--u-pop); color: var(--u-tx); user-select: none; animation: pk-lift 200ms cubic-bezier(.22, 1, .36, 1);
+  box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 24px 60px -12px rgba(0, 0, 0, calc(.6 * var(--u-sh))); }
+.reduce-motion .pk-back, .reduce-motion .pk { animation: none; }
+@media (prefers-reduced-motion: reduce) { .pk-back, .pk { animation: none !important; } .pk-chev { transition: none !important; } }
+@keyframes pk-fade { from { opacity: 0; } }
+@keyframes pk-lift { from { opacity: 0; translate: 0 10px; scale: .98; filter: blur(4px); } }
 .pk svg { width: 16px; height: 16px; flex: none; }
-.pk-search { flex: none; display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 20px; color: var(--u-mut); cursor: text; }
-.pk-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 16px var(--ui-font); }
+.pk-search { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; border-bottom: 1px solid var(--u-line); color: var(--u-mut); cursor: text; }
+.pk-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 15px var(--ui-font); }
 .pk-search input::placeholder { color: var(--u-mut); }
-.pk-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
-.pk-head { padding: 12px 12px 6px; font: 12px/16px var(--mono); color: var(--u-mut); }
-.pk-row { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 8px; color: var(--u-tx2); font-size: 14px; cursor: pointer; contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 40px; }
+.pk-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; }
+.pk-head { padding: 10px 10px 4px; font: 12px/16px var(--ui-font); color: var(--u-mut); }
+.pk-row { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 10px; color: var(--u-tx2); font-size: 14px; cursor: pointer; contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 40px; }
 .pk-row svg { color: var(--u-mut); }
-.pk-row[data-on] { background: var(--u-ctl2); color: var(--u-tx); box-shadow: var(--u-top); }
+.pk-row[data-on] { background: var(--u-raised); color: var(--u-tx); box-shadow: var(--u-top), inset 2px 0 0 var(--ink, #00e5ff); }
 .pk-row[data-on] svg { color: var(--u-tx); }
 .pk-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pk-in { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--u-mut); }
 .pk-none { margin: 0; padding: 14px 12px 10px; font-size: 14px; color: var(--u-mut); }
-.pk-foot { height: 44px; padding: 0 20px; background: var(--u-card); color: var(--u-tx2); font-size: 13px; text-align: left; cursor: pointer; }
+.pk-foot { flex: none; height: 38px; padding: 0 16px; border-top: 1px solid var(--u-line); background: none; font-size: 12.5px; color: var(--u-tx2); text-align: left; cursor: pointer; }
 .pk-foot:hover { color: var(--u-tx); }
+/* starred: a gold star that always shows (the row's own icon colors mustn't reach it) */
+.pk-star { flex: none; width: 20px; display: grid; place-items: center; margin-right: -4px; color: #e2b33c; }
+.pk-row .pk-star svg, .pk-row[data-on] .pk-star svg { width: 14px; height: 14px; fill: currentColor; color: inherit; }
+/* Search cards: the tag over its cite and where it lives */
+.pk-card { height: auto; min-height: 52px; contain-intrinsic-size: auto 52px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 7px 12px; }
+.pk-card .pk-nm { flex: none; color: var(--u-tx); }
+.pk-sub { display: flex; gap: 12px; min-width: 0; font-size: 13px; color: var(--u-mut); }
+.pk-cite { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-tx2); }
+.pk-sub .pk-in { flex: 1; max-width: none; text-align: right; }
+.pk-keys { flex: none; margin: 0; padding: 10px 16px 12px; font-size: 12px; color: var(--u-mut); }
+
+/* File search browses the search folders: a breadcrumb over the rows, folder rows with counts, a status line */
+.pk-files .pk-list { min-height: 272px; }
+/* a chosen file offers just two rows, so the box hugs them instead of holding the browser's height */
+.pk-files .pk-choice { min-height: 0; }
+.pk-files .pk-row { height: 44px; contain-intrinsic-size: auto 44px; }
+.pk-tile { flex: none; width: 28px; height: 28px; margin-left: -4px; display: grid; place-items: center; border-radius: 7px; background: var(--u-ctl); box-shadow: var(--u-top); }
+.pk .pk-tile svg { width: 15px; height: 15px; }
+.pk-meta { flex: none; font-size: 13px; color: var(--u-mut); font-variant-numeric: tabular-nums; }
+.pk-chev { flex: none; display: grid; margin: 0 -4px 0 -6px; transition: transform .18s cubic-bezier(.2, .8, .2, 1); }
+.pk .pk-chev svg { width: 14px; height: 14px; }
+.pk-row[data-on] .pk-chev { transform: translateX(2px); }
+
+.pk-trail { position: relative; flex: none; display: flex; align-items: center; gap: 2px; height: 36px; padding: 4px 16px 0 10px; font-size: 13px; white-space: nowrap; }
+.pk-crumb { display: flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 6px; border-radius: 6px; color: var(--u-mut); cursor: pointer;
+  transition: color .25s, background-color .15s; }
+.pk-crumb:hover { color: var(--u-tx); background: var(--u-hover); }
+.pk-crumb[data-cur] { color: var(--u-tx); pointer-events: none; }
+.pk-logo { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; background: var(--u-ctl2); box-shadow: var(--u-top); }
+.pk .pk-logo svg { width: 11px; height: 11px; }
+.pk-sep { display: grid; color: var(--u-mut); }
+.pk .pk-sep svg { width: 12px; height: 12px; }
+.pk-more { width: 26px; justify-content: center; padding: 0; font-weight: 700; letter-spacing: 1px; }
+.pk-more[aria-expanded="true"] { background: var(--u-ctl); color: var(--u-tx); }
+.pk-scope { margin-left: auto; padding-left: 12px; font-size: 12px; color: var(--u-mut); }
+.pk-menu { position: absolute; top: 34px; z-index: 2; min-width: 190px; padding: 4px; border-radius: 10px; background: var(--u-pop);
+  box-shadow: inset 0 0 0 1px var(--u-line), 0 12px 32px rgba(0, 0, 0, calc(.5 * var(--u-sh))); transform-origin: 14px 0; animation: pk-pop .16s cubic-bezier(.2, .8, .2, 1); }
+.pk-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border-radius: 6px; color: var(--u-tx2); font-size: 13px; cursor: pointer; }
+.pk-menu button:hover { background: var(--u-ctl); color: var(--u-tx); }
+.pk .pk-menu svg { width: 14px; height: 14px; color: var(--u-mut); }
+
+/* moving between folders: the old rows blur out, the new ones blur in one after another, and the name glides (.pk-fly) */
+.pk-list[data-phase="leave"] .pk-row, .pk-list[data-phase="leave"] .pk-head { animation: pk-out .14s ease-in both; }
+.pk-list[data-phase="enter"] .pk-row, .pk-list[data-phase="enter"] .pk-head { animation: pk-in .32s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 22ms); }
+.pk-fly { position: fixed; z-index: 3100; margin: 0; pointer-events: none; transform-origin: 0 0; white-space: nowrap; line-height: normal; font-family: var(--ui-font); color: var(--u-tx); }
+@keyframes pk-in { from { opacity: 0; filter: blur(4px); transform: translateY(5px); } }
+@keyframes pk-out { to { opacity: 0; filter: blur(4px); } }
+@keyframes pk-pop { from { opacity: 0; transform: scale(.96) translateY(-2px); } }
+
+.pk-stat { flex: none; display: flex; align-items: center; justify-content: space-between; height: 38px; padding: 0 16px; border-top: 1px solid var(--u-line); font-size: 12px; color: var(--u-mut); font-variant-numeric: tabular-nums; }
+.pk-roll { display: inline-flex; overflow: hidden; white-space: pre; }
+.pk-roll span[data-d] { display: inline-block; animation: pk-roll .3s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes pk-roll { from { transform: translateY(70%); opacity: 0; filter: blur(2px); } }
+@media (prefers-reduced-motion: reduce) { .pk-list[data-phase] .pk-row, .pk-list[data-phase] .pk-head, .pk-roll span[data-d], .pk-menu { animation: none; } }

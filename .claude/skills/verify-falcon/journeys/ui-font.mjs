@@ -52,7 +52,7 @@ await openDoc();
 want((await fam('.pop.menu .mn-i')).startsWith('"Inter Variable"'), 'menus still Inter after the editor font changed');
 await closeDoc();
 
-await page.reload(); await page.waitForSelector('.ProseMirror'); await page.keyboard.press('Escape');
+await page.reload(); await page.waitForSelector('.ProseMirror', { state: 'attached' }); await page.keyboard.press('Escape');
 await openDoc();
 want((await fam('.pop.menu .mn-i')).startsWith('"Inter Variable"'), 'interface font survives a reload');
 await closeDoc();

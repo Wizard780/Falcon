@@ -1,32 +1,40 @@
+import { referencePlugin } from './card-tools/reference';
+import { aiCitePlugin } from './ai-cite';
+import { lineEditsPlugin } from './line-edits';
+import { repeatPlugin } from './repeat';
 import { baseKeymap } from 'prosemirror-commands';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { fixTables } from 'prosemirror-tables';
 import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
-import { DOMParser as PMDOMParser, Slice, type Node as PMNode } from 'prosemirror-model';
+import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
-import { cardAround, paintColorMark, pastedText } from './commands';
+import { pastedText, repairedText, toggleColorMark } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
 import { falconKeymap } from './keymap';
 import { IS_MAC } from './keybinds';
 import { navPlugins } from './nav-keys';
 import { wordSelection } from './mouse';
-import { footnoteText, schema } from './schema';
+import { footnoteText, levelOf, schema } from './schema';
 import { P, PREFS_META, onPrefs, pref } from './prefs';
 import { cleanPastedHTML } from './paste';
+import { liveHooks } from './live-hooks';
 import { clipboardSerializer } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
-import { isReading, readPlugin } from './read';
+import { isReading, moveReadCaret, readPlugin } from './read';
 import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
 import { footnotePlugin } from './footnotes';
-import { WINDOW_META, childOffsets, windowPlugin } from './window';
+import { NEAR, WINDOW_META, drawnBlocks, liveBlocks, startsOf, topSet, windowKey, windowPlugin } from './window';
+import { smartQuotesPlugin } from './quotes';
+import { cardLinksPlugin } from './card-links';
+import { quickCardsPlugin } from './quick-cards/ghost';
 
-/** Paintbrush: while armed, every mouse selection gets painted with the active color. */
+/** Paintbrush: while armed, every mouse selection gets the active color, or loses it if it's already all that color. */
 export const brushKey = new PluginKey<{ kind: 'highlight' | 'shading' | null }>('brush');
 const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
   key: brushKey,
@@ -47,11 +55,11 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
         // let the selection settle, then paint it
         setTimeout(() => {
           if (view.isDestroyed || view.state.doc !== docAtDown || isReading(view.state)) return;
-          const { from, to, empty } = view.state.selection;
+          const { to, empty } = view.state.selection;
           if (empty) return;
           const strip = (ev as MouseEvent).altKey || (IS_MAC && (ev as MouseEvent).ctrlKey);
           const color = strip ? null : activeColors[kind];
-          paintColorMark(schema.marks[kind], color, from, to)(view.state, view.dispatch);
+          toggleColorMark(schema.marks[kind], color)(view.state, view.dispatch);
           view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, to)));
         }, 0);
         return false;
@@ -69,60 +77,97 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
 
 /**
  * Two paragraph classes driven by the selection:
- * - f-live on the paragraphs holding the cursor, which always lay out normally (the off-screen
- *   layout skip in styles.css would otherwise misplace the caret in a just-created paragraph);
+ * - f-live on the paragraphs holding the cursor, the ones either side and the doc's first and last,
+ *   which are always built and laid out: window.ts leaves an off-screen paragraph an empty placeholder,
+ *   and the browser's own caret moves (arrows, Mod-Up/Down to the doc's ends) skip those, so they would
+ *   land paragraphs or a whole screen away;
  * - f-cur-card on the card (tag/analytic and its body) that holds the cursor, for the left bar.
  */
-function buildSelectionClasses(state: EditorState): DecorationSet {
-  const doc = state.doc;
+type SelClassState = { decos: DecorationSet };
+
+function buildSelectionClasses(state: EditorState): SelClassState {
+  const { doc, selection: sel } = state;
+  const nKids = doc.childCount;
+  if (!nKids) return { decos: DecorationSet.empty };
   const decos: Decoration[] = [];
-  const live = new Set<number>();
-  for (const $p of [state.selection.$anchor, state.selection.$head]) if ($p.depth >= 1) live.add($p.before(1));
-  for (const pos of live) decos.push(Decoration.node(pos, pos + doc.nodeAt(pos)!.nodeSize, { class: 'f-live' }));
-  const c = cardAround(doc, state.selection.head);
-  const head = c && doc.child(c.head);
-  if (c && head && (head.attrs.style === 'tag' || head.attrs.style === 'analytic')) {
-    const $head = state.selection.$head;
-    let pos = 0;
-    if ($head.depth >= 1) {
-      let idx = $head.index(0);
-      pos = $head.before(1);
-      while (idx > c.head) { idx--; pos -= doc.child(idx).nodeSize; }
-      while (idx < c.head) { pos += doc.child(idx).nodeSize; idx++; }
-    } else {
-      pos = childOffsets(doc)[c.head];
-    }
-    for (let i = c.head; i < c.end; i++) {
-      const n = doc.child(i);
-      decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
-      pos += n.nodeSize;
+  const starts = startsOf(doc);
+  for (const i of liveBlocks(doc, sel)) {
+    const pos = starts[i];
+    decos.push(Decoration.node(pos, pos + doc.child(i).nodeSize, { class: 'f-live' }, NEAR));
+  }
+  // A single card can span thousands of hidden paragraphs. Only draw its bar
+  // where the editor actually draws text, just like Find and numbering.
+  const $h = sel.$head;
+  if ($h.depth >= 1) {
+    let head = $h.index(0);
+    while (head >= 0 && !levelOf(doc.child(head))) head--;
+    if (head >= 0 && levelOf(doc.child(head)) === 4) {
+      let end = head + 1;
+      while (end < nKids && !levelOf(doc.child(end))) end++;
+      for (const i of drawnBlocks(state)) {
+        if (i < head || i >= end) continue;
+        decos.push(Decoration.node(starts[i], starts[i] + doc.child(i).nodeSize, { class: 'f-cur-card' }));
+      }
     }
   }
-  return DecorationSet.create(doc, decos);
+  return { decos: topSet(decos) };
 }
 
-const selectionClassesKey = new PluginKey<DecorationSet>('selectionClasses');
-const selectionClasses = new Plugin<DecorationSet>({
+const selectionClassesKey = new PluginKey<SelClassState>('selectionClasses');
+const selectionClasses = new Plugin<SelClassState>({
   key: selectionClassesKey,
   state: {
     init: (_, state) => buildSelectionClasses(state),
-    apply(tr, prev, _old, newState) {
-      if (!tr.docChanged && !tr.selectionSet) return prev;
-      return buildSelectionClasses(newState);
+    apply(tr, prev, oldState, state) {
+      if (!tr.docChanged && windowKey.getState(state) === windowKey.getState(oldState)) {
+        if (!tr.selectionSet) return prev;
+        const $a = state.selection.$anchor, $h = state.selection.$head;
+        const $oa = oldState.selection.$anchor, $oh = oldState.selection.$head;
+        if (($a.depth >= 1 ? $a.index(0) : -1) === ($oa.depth >= 1 ? $oa.index(0) : -1)
+          && ($h.depth >= 1 ? $h.index(0) : -1) === ($oh.depth >= 1 ? $oh.index(0) : -1)) {
+          return prev;
+        }
+      }
+      return buildSelectionClasses(state);
     },
   },
   props: {
-    decorations: (state) => selectionClassesKey.getState(state),
+    handleKeyDown: moveReadCaret,
+    decorations: (state) => selectionClassesKey.getState(state)?.decos ?? DecorationSet.empty,
   },
 });
+
+/**
+ * A paste that's one line of text, as an open slice that drops into the line it lands on. `ends` is
+ * set when it came with its line break (a triple click copies the empty start of the next line, the
+ * web and plain text often end in one). Null for more than one line, or a table.
+ */
+function oneLine(slice: Slice): { line: Slice; ends: boolean } | null {
+  const kids: PMNode[] = [];
+  slice.content.forEach((n) => kids.push(n));
+  let ends = false;
+  while (kids.length > 1 && kids[kids.length - 1].isTextblock && !kids[kids.length - 1].content.size) { kids.pop(); ends = true; }
+  if (kids.length !== 1 || !kids[0].isTextblock || !kids[0].content.size) return null;
+  return { line: new Slice(Fragment.from(kids[0]), 1, 1), ends };
+}
+
+/** Does a paste here replace all of a line (or land on an empty one)? */
+function fillsLine({ $from, $to }: EditorState['selection']) {
+  return $from.sameParent($to) && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size;
+}
 
 /** Mod-V after a refused F2 pastes plain; Word/web HTML is cleaned of source styling. Copies carry inline styles for Gmail, Docs and Word. */
 const pastePlugin = new Plugin({
   props: {
     clipboardSerializer,
     transformPastedHTML: (html) => cleanPastedHTML(html),
-    // a pasted tag or heading keeps its style instead of melting into the line it lands on
-    transformPasted: (slice) => {
+    transformPastedText: (text) => repairedText(text), // plain text (a PDF's): its line hyphens, ligatures, headers and page numbers
+    // one line pasted into a line with words goes right in it, like typing (a few words of a tag too: they
+    // take the line's style). A whole copied line pasted at a line's start still goes in as its own line
+    // above, and on an empty line a pasted tag or heading keeps its style
+    transformPasted: (slice, view) => {
+      const sel = view.state.selection, one = fillsLine(sel) ? null : oneLine(slice);
+      if (one && !(one.ends && sel.$from.parentOffset === 0)) return one.line;
       const first = slice.content.firstChild;
       if (slice.openStart > 0 && first?.isTextblock && first.attrs.style !== 'normal') return new Slice(slice.content, 0, slice.openEnd);
       return slice;
@@ -151,29 +196,40 @@ export function createState(doc: PMNode = emptyDoc()) {
   const state = EditorState.create({
     doc,
     plugins: [
+      repeatPlugin, // only watches typing and pastes for Redo's repeat, so it can go ahead of everything
       readPlugin, // first, so its keyboard lock runs before the formatting keys
+      quickCardsPlugin, // a live shortcut's Tab, Enter, arrows and Esc, ahead of the keymap and tables (they're Indent, New line...)
+      aiCitePlugin,
       multiSelectionPlugin,
       ...navPlugins, // card numbers, dragging cards on the page
       ...tablePlugins, // before the keymap (Tab moves between cells) and mouse selection (column edges, cell drags)
       falconKeymap(),
       keymap(baseKeymap),
+      lineEditsPlugin, // ahead of smart quotes: typing over whole lines has to replace the right stretch
+      smartQuotesPlugin,
       history({ newGroupDelay: 500 }),
       dropCursor({ color: '#3b82f6', width: 2 }),
       brush,
       pastePlugin,
       ...docToolPlugins, // before wordSelection: Cmd/Ctrl-click on a link opens it
+      referencePlugin,
+      cardLinksPlugin, // before wordSelection too: a click on a card's name goes to the card
       imagePlugin,
       footnotePlugin,
       wordSelection(),
       gapCursor(),
-      selectionClasses,
       windowPlugin,
+      selectionClasses,
       findPlugin,
       prefsWatch,
     ],
   });
   // tables from other programs can have short rows or overlapping spans: square them up once, on open
-  const fix = fixTables(state);
+  let hasTable = false;
+  for (let i = 0; i < doc.childCount; i++) {
+    if (doc.child(i).type.name === 'table') { hasTable = true; break; }
+  }
+  const fix = hasTable ? fixTables(state) : null;
   return fix ? state.apply(fix.setMeta('addToHistory', false)) : state;
 }
 
@@ -183,15 +239,28 @@ export function docFromHTML(html: string): PMNode {
   return PMDOMParser.fromSchema(schema).parse(body);
 }
 
-export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode, onTransaction?: (tr: Transaction, view: EditorView) => void) {
+/** An editor in `mount`, on a new state for `doc`, or on `state` as it is (a split pane keeps its undo history). */
+/** Put another document in `view`. The DOM selection is let go of first: once its paragraph is gone it sits in the page
+ *  itself, at a child index, and the browser then counts the children before every one removed after it, 15k old
+ *  paragraphs after the new ones (~350 ms swapping out a 15k-paragraph file). ProseMirror sets it again from `state`. */
+export function swapState(view: EditorView, state: EditorState) {
+  const sel = view.dom.ownerDocument.getSelection();
+  if (sel?.rangeCount && view.dom.contains(sel.anchorNode)) sel.removeAllRanges();
+  view.updateState(state);
+}
+
+export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
-    state: createState(doc),
+    state: doc instanceof EditorState ? doc : createState(doc),
     dispatchTransaction(tr) {
-      const next = view.state.apply(tr);
+      // a live doc's remote change arrives as a replace of the whole doc: the hook narrows it to what changed
+      const applied = liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr;
+      // applyTransaction also hands back what plugins appended (Cut's empty-line cleanup, table fixes...), which the version history journals too
+      const { state: next, transactions } = view.state.applyTransaction(applied);
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
       if (!tr.getMeta(WINDOW_META)) {
-        onTransaction?.(tr, view);
+        if (onTransaction) for (const t of transactions) onTransaction(t, view);
         onChange(view);
       }
     },
@@ -209,7 +278,7 @@ export function createView(mount: HTMLElement, onChange: (view: EditorView) => v
   });
   const w = window as unknown as Record<string, unknown>;
   w.__falconView = view;
-  w.__falconMarkMap = () => markMap(view.state.doc);
+  w.__falconMarkMap = () => markMap((w.__falconView as EditorView).state.doc); // the focused editor, once files are joined
   return view;
 }
 

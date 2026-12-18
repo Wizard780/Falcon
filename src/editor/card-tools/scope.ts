@@ -14,7 +14,7 @@ export function posOf(doc: PMNode, index: number): number {
  * A selection of card body text: inside one card, touching neither its tag, an undertag, nor its cite line.
  * Returns the card and the first and last paragraph touched, or null (the command then does nothing).
  */
-export function bodySelection(state: EditorState) {
+export function bodySelection(state: Pick<EditorState, 'doc' | 'selection'>) {
   const { $from, $to, empty } = state.selection;
   if (empty || $from.depth < 1 || $to.depth < 1) return null;
   // nothing but a paragraph break (Shift-Right on an empty line) selects no text to work on

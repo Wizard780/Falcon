@@ -1,0 +1,42 @@
+/* The drop zone over the editor while a .docx is dragged onto Falcon. The canvas draws the field (DropZone.tsx):
+   a quiet grid of dots, a dithered spotlight under the pointer, and the drop's dithered reveal. */
+.dropzone {
+  position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; z-index: 1000;
+  color: var(--u-tx); font-family: var(--ui-font);
+  pointer-events: none; opacity: 0; visibility: hidden;
+  transition: opacity .16s ease-out, visibility 0s .16s;
+}
+.dropzone:not(.off) { opacity: 1; visibility: visible; transition: opacity .16s ease-out; }
+.dropzone canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* the edge: dashed, marching only while the file is over the zone, gone once it's dropped */
+.dz-edge { position: absolute; inset: 12px; width: calc(100% - 24px); height: calc(100% - 24px); }
+.dz-edge rect {
+  width: calc(100% - 1.5px); height: calc(100% - 1.5px); fill: none;
+  stroke: color-mix(in srgb, var(--u-tx) 28%, transparent); stroke-width: 1.5; stroke-dasharray: 6 6;
+  transition: stroke .2s, opacity .2s;
+}
+.dropzone.inside .dz-edge rect { stroke: var(--u-tx); animation: dz-march .6s linear infinite; }
+.dropzone.reject .dz-edge rect { stroke: color-mix(in srgb, var(--u-mut) 60%, transparent); animation: none; }
+.dropzone.taking .dz-edge rect { opacity: 0; }
+@keyframes dz-march { to { stroke-dashoffset: -12; } }
+
+.dz-mid {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  transition: opacity .3s var(--u-ease), filter .3s var(--u-ease), scale .3s var(--u-ease);
+}
+/* the words sit on little pads of the zone's own color, so the dots never run under them */
+.dz-mid b, .dz-mid small { padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--u-deep) 94%, transparent); }
+.dz-mid b { font-size: 15px; font-weight: 600; letter-spacing: -.005em; }
+.dz-mid small { margin-top: 6px; font: 12px var(--mono); color: var(--u-mut); }
+.dz-icon {
+  display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 14px; border-radius: 12px;
+  background: var(--u-card); box-shadow: var(--u-top), 0 4px 14px rgba(0, 0, 0, .35);
+  transition: translate .3s var(--u-ease);
+}
+.dropzone.inside .dz-icon { translate: 0 -3px; }
+.dropzone.reject .dz-icon { color: var(--u-mut); animation: dz-no .36s var(--u-ease); }
+@keyframes dz-no { 20% { translate: -5px 0; } 45% { translate: 5px 0; } 70% { translate: -2px 0; } }
+.dropzone.taking .dz-mid { opacity: 0; filter: blur(4px); scale: .96; transition-duration: .2s; }
+
+.dropzone.still, .dropzone.still * { transition-duration: 0s !important; animation-duration: 0s !important; animation-iteration-count: 1 !important; }

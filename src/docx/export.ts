@@ -1,8 +1,12 @@
-import { strToU8, zip, zipSync, type Zippable } from 'fflate';
+import { zipSync, type Zippable } from 'fflate';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { TableMap } from 'prosemirror-tables';
-import { colWidths, schema } from '../editor/schema';
+import { HIGHLIGHTS, DEEP_TURQUOISE_UNDER, colWidths, schema } from '../editor/schema';
+import { hasNoFootnotes } from '../editor/footnotes';
 import { STYLES_XML } from './styles';
+
+const te = new TextEncoder();
+const STORED = /\.(jpe?g|png|gif|webp)$/i;
 
 /** Paragraph style → Word style id (Verbatim uses the built-in headings for Pocket/Hat/Block/Tag). */
 export const PSTYLE: Record<string, string | null> = {
@@ -25,23 +29,14 @@ const hex = (c: string) => {
   return 'auto';
 };
 
+const rPrCache = new WeakMap<readonly Mark[], string>();
 function rPr(marks: readonly Mark[]): string {
-  const len = marks.length;
-  if (len === 0) return '';
-  let cite = false;
-  let emphasis = false;
-  let underline = false;
-  let bold = false;
-  let unbold = false;
-  let italic = false;
-  let strike = false;
-  let sup = false;
-  let sub = false;
-  let colorMark: Mark | null = null;
-  let sizeMark: Mark | null = null;
-  let hlMark: Mark | null = null;
-  let shdMark: Mark | null = null;
-  for (let i = 0; i < len; i++) {
+  if (!marks.length) return '';
+  const hit = rPrCache.get(marks);
+  if (hit !== undefined) return hit;
+  let cite = false, emphasis = false, underline = false, bold = false, unbold = false, italic = false, strike = false, sup = false, sub = false;
+  let color: Mark | null = null, size: Mark | null = null, hl: Mark | null = null, shd: Mark | null = null;
+  for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
     switch (m.type.name) {
       case 'cite': cite = true; break;
@@ -51,10 +46,10 @@ function rPr(marks: readonly Mark[]): string {
       case 'unbold': unbold = true; break;
       case 'italic': italic = true; break;
       case 'strike': strike = true; break;
-      case 'color': if (!colorMark) colorMark = m; break;
-      case 'size': if (!sizeMark) sizeMark = m; break;
-      case 'highlight': if (!hlMark) hlMark = m; break;
-      case 'shading': if (!shdMark) shdMark = m; break;
+      case 'color': color = m; break;
+      case 'size': size = m; break;
+      case 'highlight': hl = m; break;
+      case 'shading': shd = m; break;
       case 'sup': sup = true; break;
       case 'sub': sub = true; break;
     }
@@ -67,23 +62,27 @@ function rPr(marks: readonly Mark[]): string {
   if (unbold) out += '<w:b w:val="0"/><w:bCs w:val="0"/>';
   if (italic) out += '<w:i/><w:iCs/>';
   if (strike) out += '<w:strike/>';
-  if (colorMark) out += `<w:color w:val="${hex(colorMark.attrs.color)}"/>`;
-  const pt = sizeMark ? sizeMark.attrs.pt : null;
+  if (color) out += `<w:color w:val="${hex(color.attrs.color)}"/>`;
+  const pt = size ? size.attrs.pt : null;
   if (pt) {
-    const half = Math.round(pt * 2);
-    out += `<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>`;
+    const hpt = Math.round(pt * 2);
+    out += `<w:sz w:val="${hpt}"/><w:szCs w:val="${hpt}"/>`;
   }
-  if (hlMark) out += `<w:highlight w:val="${esc(hlMark.attrs.color)}"/>`;
+  const deep = hl?.attrs.color === 'deepTurquoise';
+  if (hl) out += `<w:highlight w:val="${esc(deep ? DEEP_TURQUOISE_UNDER : hl.attrs.color)}"/>`;
   if (cite && (underline || emphasis)) out += '<w:u w:val="single"/>';
   if (cite && emphasis) out += '<w:bdr w:val="single" w:sz="8" w:space="0" w:color="auto"/>';
-  if (shdMark) out += `<w:shd w:val="clear" w:color="auto" w:fill="${hex(shdMark.attrs.color)}"/>`;
+  // a real background color wins the one fill slot; deep turquoise then comes back as turquoise
+  if (shd || deep) out += `<w:shd w:val="clear" w:color="auto" w:fill="${shd ? hex(shd.attrs.color) : hex(HIGHLIGHTS.deepTurquoise)}"/>`;
   if (sup) out += '<w:vertAlign w:val="superscript"/>';
   else if (sub) out += '<w:vertAlign w:val="subscript"/>';
-  return out ? `<w:rPr>${out}</w:rPr>` : '';
+  const res = out ? `<w:rPr>${out}</w:rPr>` : '';
+  rPrCache.set(marks, res);
+  return res;
 }
 
 function runText(text: string): string {
-  // tabs become <w:tab/>; everything else is a preserved-space text run
+  // tabs become <w:tab/>; fast path when there are none (99%+ of runs)
   if (text.indexOf('\t') < 0) return text ? `<w:t xml:space="preserve">${esc(text)}</w:t>` : '';
   const parts = text.split('\t');
   let out = '';
@@ -131,14 +130,19 @@ const DATA_URL_RE = /^data:([\w/.+-]+)(?:;[^,;]*)*;base64,(.*)$/s;
 const WS_RE = /\s/;
 const WS_GLOBAL_RE = /\s/g;
 
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
 function bytesOf(dataUrl: string): { bytes: Uint8Array; ext: string } | null {
   const m = DATA_URL_RE.exec(dataUrl);
   const mime = m ? m[1].toLowerCase() : '';
   const ext = EXT[mime === 'image/jpg' ? 'image/jpeg' : mime];
   if (!m || !ext) return null;
-  const b64 = WS_RE.test(m[2]) ? m[2].replace(WS_GLOBAL_RE, '') : m[2];
+  const b64 = m[2];
+  if (fromBase64) {
+    try { return { bytes: fromBase64(b64), ext }; } catch { /* fall through */ }
+  }
+  const cleanB64 = WS_RE.test(b64) ? b64.replace(WS_GLOBAL_RE, '') : b64;
   let bin: string;
-  try { bin = atob(b64); } catch { return null; } // bad data: that picture is left out, the save goes on
+  try { bin = atob(cleanB64); } catch { return null; } // bad data: that picture is left out, the save goes on
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return { bytes, ext };
@@ -203,44 +207,51 @@ function footnoteRun(node: PMNode, part: Part): string {
   try { content = (node.attrs.content as Record<string, unknown>[]).map((j) => schema.nodeFromJSON(j)).filter((n) => n.isText || n.type.name === 'hard_break'); } catch { content = []; }
   pkg.notesPart ??= new Part(1, pkg);
   const id = pkg.notes.push('');
-  pkg.notes[id - 1] = `<w:footnote w:id="${id}"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>${runsXml(schema.nodes.paragraph.create(null, content), pkg.notesPart)}</w:p></w:footnote>`;
+  pkg.notes[id - 1] = `<w:footnote w:id="${id}"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>${runsXml(schema.nodes.paragraph.create(null, content), pkg.notesPart).xml}</w:p></w:footnote>`;
   return `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
 }
 
-function linkHref(marks: readonly Mark[]): string | null {
-  for (let i = 0; i < marks.length; i++) {
-    if (marks[i].type.name === 'link') return marks[i].attrs.href ?? null;
-  }
-  return null;
-}
+/** Cached XML for paragraphs that don't depend on Part relationships (no links, images, or footnotes). */
+const paraXmlCache = new WeakMap<PMNode, string | Uint8Array>();
+const td = new TextDecoder();
 
-function runsXml(para: PMNode, part: Part): string {
+function runsXml(para: PMNode, part: Part): { xml: string; pure: boolean } {
   let runs = '';
   let open: string | null = null; // href of the hyperlink the runs are inside
-  for (let i = 0; i < para.childCount; i++) {
+  let pure = true;
+  const nKids = para.childCount;
+  for (let i = 0; i < nKids; i++) {
     const n = para.child(i);
-    const href = n.marks.length ? linkHref(n.marks) : null;
+    let href: string | null = null;
+    const ms = n.marks;
+    for (let j = 0; j < ms.length; j++) {
+      if (ms[j].type.name === 'link') { href = ms[j].attrs.href; break; }
+    }
     if (href !== open) {
+      pure = false;
       if (open !== null) runs += '</w:hyperlink>';
       if (href !== null) runs += `<w:hyperlink r:id="${part.rel('hyperlink', href, true)}">`;
       open = href;
     }
-    if (n.isText) runs += `<w:r>${rPr(n.marks)}${runText(n.text!)}</w:r>`;
+    if (n.isText) runs += `<w:r>${rPr(ms)}${runText(n.text!)}</w:r>`;
     else if (n.type.name === 'hard_break') runs += '<w:r><w:br/></w:r>';
-    else if (n.type.name === 'image') runs += pictureXml(n, part);
-    else if (n.type.name === 'footnote') runs += footnoteRun(n, part);
+    else if (n.type.name === 'image') { pure = false; runs += pictureXml(n, part); }
+    else if (n.type.name === 'footnote') { pure = false; runs += footnoteRun(n, part); }
   }
   if (open !== null) runs += '</w:hyperlink>';
-  return runs;
+  return { xml: runs, pure };
 }
 
 export function paragraphXml(para: PMNode, part: Part = newPart()): string {
+  const cached = paraXmlCache.get(para);
+  if (cached !== undefined) return typeof cached === 'string' ? cached : td.decode(cached);
   const ps = PSTYLE[para.attrs.style as string];
   const indent = para.attrs.indent;
-  let ppr = '';
-  if (ps) ppr += `<w:pStyle w:val="${ps}"/>`;
-  if (indent) ppr += `<w:ind w:left="${indent * 720}"/>`;
-  return ppr ? `<w:p><w:pPr>${ppr}</w:pPr>${runsXml(para, part)}</w:p>` : `<w:p>${runsXml(para, part)}</w:p>`;
+  const ppr = (ps ? `<w:pStyle w:val="${ps}"/>` : '') + (indent ? `<w:ind w:left="${indent * 720}"/>` : '');
+  const { xml, pure } = runsXml(para, part);
+  const out = `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${xml}</w:p>`;
+  if (pure) paraXmlCache.set(para, out);
+  return out;
 }
 
 const PAGE_TWIPS = 9360; // 6.5in of text width at 1in margins; 15 twips per CSS pixel
@@ -282,17 +293,87 @@ function tableXml(table: PMNode, part: Part): string {
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
 
+function docHead(doc: PMNode) {
+  let links = doc.attrs.references;
+  if (links?.length) {
+    // Word needs an empty paragraph between adjacent tables. Count it in the saved positions.
+    const gaps: number[] = [];
+    doc.forEach((node, pos, i) => {
+      if (i && node.type.name === 'table' && doc.child(i - 1).type.name === 'table') gaps.push(pos);
+    });
+    const shift = (pos: number) => pos + 2 * gaps.filter(gap => gap < pos).length;
+    if (gaps.length) links = links.map((l: Record<string, number>) => ({
+      ...l, from: shift(l.from), to: shift(l.to), start: shift(l.start), end: shift(l.end),
+    }));
+  }
+  const extra = links?.length ? ` xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:f="urn:falcon:references" mc:Ignorable="f" f:links="${esc(JSON.stringify(links))}"` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${NS}${extra}><w:body>`;
+}
+const DOC_TAIL = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>';
+
 export function documentXml(doc: PMNode, part: Part = newPart()): string {
-  const body: string[] = [];
-  doc.forEach((n, _o, i) => {
+  const nKids = doc.childCount;
+  const body = new Array<string>(nKids + 2);
+  let k = 0;
+  body[k++] = docHead(doc);
+  let prevTable = false;
+  for (let i = 0; i < nKids; i++) {
+    const n = doc.child(i);
+    const isTable = n.type.name === 'table';
     // two tables in a row would merge into one in Word: a paragraph keeps them apart
-    if (n.type.name === 'table' && i > 0 && doc.child(i - 1).type.name === 'table') body.push('<w:p/>');
-    body.push(n.type.name === 'table' ? tableXml(n, part) : paragraphXml(n, part));
-  });
+    if (isTable && prevTable) body[k++] = '<w:p/>';
+    body[k++] = isTable ? tableXml(n, part) : paragraphXml(n, part);
+    prevTable = isTable;
+  }
   // Word wants a paragraph after a table that ends the document
-  if (doc.lastChild?.type.name === 'table') body.push('<w:p/>');
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document ${NS}><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  if (prevTable) body[k++] = '<w:p/>';
+  body[k++] = DOC_TAIL;
+  body.length = k;
+  return body.join('');
+}
+
+/** Time-sliced XML build + UTF-8 encode for large docs in the browser so first-save never freezes the UI thread
+ *  and the encoded Uint8Array transfers zero-copy to the zip worker (avoiding a 10-30 MB string structured clone). */
+async function documentXmlBytesAsync(doc: PMNode, part: Part): Promise<Uint8Array> {
+  const nKids = doc.childCount;
+  const chunks: Uint8Array[] = [te.encode(docHead(doc))];
+  const gap = te.encode('<w:p/>'), tail = te.encode(DOC_TAIL);
+  let total = chunks[0].length + tail.length;
+  let prevTable = false;
+  let sliceStart = performance.now();
+  for (let i = 0; i < nKids; i++) {
+    const n = doc.child(i), isTable = n.type.name === 'table';
+    if (isTable && prevTable) { chunks.push(gap); total += gap.length; }
+    const cached = paraXmlCache.get(n);
+    let bytes: Uint8Array;
+    if (cached instanceof Uint8Array) bytes = cached;
+    else {
+      bytes = te.encode(isTable ? tableXml(n, part) : paragraphXml(n, part));
+      // Only pure paragraphs enter the cache. Keep bytes instead of a second
+      // copy as XML. Tables and relationships are rebuilt with the current IDs.
+      if (paraXmlCache.has(n)) paraXmlCache.set(n, bytes);
+    }
+    chunks.push(bytes);
+    total += bytes.length;
+    prevTable = isTable;
+    if ((i & 127) === 127 && performance.now() - sliceStart > 4) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      sliceStart = performance.now();
+    }
+  }
+  if (prevTable) { chunks.push(gap); total += gap.length; }
+  chunks.push(tail);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], off);
+    off += chunks[i].byteLength;
+    if ((i & 255) === 255 && performance.now() - sliceStart > 4) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      sliceStart = performance.now();
+    }
+  }
+  return out;
 }
 
 const footnotesXml = (notes: string[]) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -309,29 +390,94 @@ const contentTypes = (exts: string[], notes: boolean) => `<?xml version="1.0" en
 const RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
 
-export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
+export function docToDocx(doc: PMNode): Promise<Uint8Array> {
+  return packageDoc(doc, typeof Worker !== 'undefined');
+}
+
+async function packageDoc(doc: PMNode, worker: boolean): Promise<Uint8Array> {
   let hasNotes = false;
-  doc.descendants((n) => { if (n.type.name === 'footnote') hasNotes = true; return !hasNotes; });
+  if (!hasNoFootnotes(doc)) {
+    doc.descendants((n) => { if (n.type.name === 'footnote') hasNotes = true; return !hasNotes; });
+  }
   // rId1 is styles.xml; with footnotes, rId2 and rId3 are footnotes.xml and settings.xml
   const pkg = new Package();
   const part = new Part(hasNotes ? 4 : 2, pkg);
-  const xml = documentXml(doc, part);
+  const useWorker = worker && doc.childCount >= 400;
+  const docPart: string | Uint8Array = useWorker ? await documentXmlBytesAsync(doc, part) : documentXml(doc, part);
+  const docLen = typeof docPart === 'string' ? docPart.length : docPart.byteLength;
   const fixed = `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/>${hasNotes ? `<Relationship Id="rId2" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : ''}`;
   const exts = [...new Set([...pkg.media.values()].map((m) => m.name.split('.').pop()!))];
-  const notes: Record<string, Uint8Array> = hasNotes ? { 'word/footnotes.xml': strToU8(footnotesXml(pkg.notes)), 'word/settings.xml': strToU8(SETTINGS) } : {};
-  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = strToU8(pkg.notesPart.relsXml());
-  const files: Zippable = {
-    '[Content_Types].xml': strToU8(contentTypes(exts, hasNotes)),
-    '_rels/.rels': strToU8(RELS),
-    'word/document.xml': strToU8(xml),
-    'word/_rels/document.xml.rels': strToU8(part.relsXml(fixed)),
-    'word/styles.xml': strToU8(STYLES_XML),
+  const notes: Record<string, string | Uint8Array> = hasNotes ? { 'word/footnotes.xml': footnotesXml(pkg.notes), 'word/settings.xml': SETTINGS } : {};
+  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = pkg.notesPart.relsXml();
+  const files: Record<string, string | Uint8Array> = {
+    '[Content_Types].xml': contentTypes(exts, hasNotes),
+    '_rels/.rels': RELS,
+    'word/document.xml': docPart,
+    'word/_rels/document.xml.rels': part.relsXml(fixed),
+    'word/styles.xml': STYLES_XML,
     ...notes,
     ...pkg.files,
   };
-  // a big file compresses in workers, so the window doesn't freeze while it saves (same bytes either way);
-  // a small one is quicker done here than starting the workers
-  if (xml.length < ASYNC_ZIP_MIN || typeof Worker === 'undefined') return zipSync(files);
-  return new Promise((resolve, reject) => zip(files, (err, out) => (err ? reject(err) : resolve(out))));
+  // Pack medium/large files in one persistent worker so the window never freezes while saving
+  if (worker && docLen >= ASYNC_ZIP_MIN) {
+    // Transfer detaches the XML and image buffers, including on a worker error.
+    // Retry once from the immutable document, with fresh bytes.
+    return inWorker(files).catch(() => packageDoc(doc, false));
+  }
+  const bytes: Zippable = {};
+  for (const [name, v] of Object.entries(files)) {
+    const raw = typeof v === 'string' ? te.encode(v) : v;
+    bytes[name] = [raw, { level: STORED.test(name) ? 0 : 1 }];
+  }
+  return zipSync(bytes, { mtime: Date.now() });
 }
-const ASYNC_ZIP_MIN = 2_000_000;
+
+let zipWorkerPromise: Promise<Worker> | null = null;
+let zipJobId = 0;
+const zipJobs = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void }>();
+
+function getZipWorker(): Promise<Worker> {
+  return (zipWorkerPromise ??= import('./zip-worker?worker&inline').then(({ default: ZipWorker }) => {
+    const w = new ZipWorker();
+    w.onmessage = (e: MessageEvent<{ id: number; out?: Uint8Array; error?: string }>) => {
+      const job = zipJobs.get(e.data.id);
+      if (!job) return;
+      zipJobs.delete(e.data.id);
+      if (e.data.error || !e.data.out) job.reject(new Error(e.data.error ?? 'zip failed'));
+      else job.resolve(e.data.out);
+    };
+    w.onerror = w.onmessageerror = (e: ErrorEvent | MessageEvent) => {
+      const err = new Error(('message' in e && e.message) || 'zip worker error');
+      w.onerror = w.onmessageerror = null;
+      for (const job of zipJobs.values()) job.reject(err);
+      zipJobs.clear();
+      w.terminate();
+      zipWorkerPromise = null;
+    };
+    return w;
+  }).catch((e) => {
+    zipWorkerPromise = null;
+    throw e;
+  }));
+}
+
+async function inWorker(files: Record<string, string | Uint8Array>): Promise<Uint8Array> {
+  const pending = getZipWorker();
+  const w = await pending;
+  // Another save might have terminated the worker while we waited. Sending
+  // to a terminated worker silently drops the message, leaving this save stuck.
+  if (pending !== zipWorkerPromise) throw new Error('zip worker stopped');
+  const id = ++zipJobId;
+  return await new Promise<Uint8Array>((resolve, reject) => {
+    const transfer: Transferable[] = [];
+    for (const v of Object.values(files)) {
+      if (v instanceof Uint8Array && v.byteOffset === 0 && v.byteLength === v.buffer.byteLength) {
+        transfer.push(v.buffer);
+      }
+    }
+    zipJobs.set(id, { resolve, reject });
+    try { w.postMessage({ id, files }, transfer); }
+    catch (err) { zipJobs.delete(id); reject(err); }
+  });
+}
+const ASYNC_ZIP_MIN = 250_000;

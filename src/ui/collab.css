@@ -1,0 +1,249 @@
+/* Card sharing: Falcon's dialog (.cf) with Home's quiet rows. Space separates the parts, not lines. */
+.cf.co { width: min(520px, calc(100vw - 48px)); max-height: min(86vh, 760px); overflow: auto; user-select: text; }
+.cf.co h2 { margin-bottom: 4px; }
+/* Sharing (Sharing.tsx): pinned near the top, so a switch to a taller or shorter tab doesn't move the switch */
+.cf.co-sh { align-self: start; margin-top: max(24px, min(10vh, 96px)); }
+/* the Cards | Live switch: a glass pill, its highlight sliding to the lit tab */
+.sh-sw { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; margin: 6px 0 12px; padding: 3px; border-radius: 999px;
+  background: var(--u-deep); box-shadow: var(--u-top); }
+.sh-sw i { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 999px; background: var(--u-ctl-on); box-shadow: var(--u-top);
+  transition: transform 220ms var(--u-ease); }
+.sh-sw[data-tab="live"] i { transform: translateX(100%); }
+.cf.co .sh-sw button { position: relative; z-index: 1; display: block; height: 28px; padding: 0 16px; border-radius: 999px; background: transparent; box-shadow: none;
+  color: var(--u-mut); font-weight: 400; transition: color 150ms ease-out; }
+.cf.co .sh-sw button:hover:not(:disabled), .cf.co .sh-sw button[aria-selected="true"] { background: transparent; color: var(--u-tx); }
+.cf.co .sh-sw button:focus-visible { outline-offset: 1px; }
+.co-sec.lv-now { margin-top: 18px; }
+.co-line { margin: 0 0 6px !important; }
+.co-sec { margin-top: 22px; }
+.co-sec h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; line-height: 18px; color: var(--u-tx); }
+.cf.co .co-sub { margin: -2px 0 10px; font-size: 12.5px; line-height: 18px; color: var(--u-mut); }
+.cf.co button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font-size: 12.5px;
+  box-shadow: var(--u-top); cursor: pointer; white-space: nowrap; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
+.cf.co button:hover:not(:disabled) { background: var(--u-ctl-on); }
+.cf.co button:disabled { opacity: .45; cursor: default; }
+.cf.co button:focus-visible, .co-in:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
+.cf.co button svg { width: 14px; height: 14px; }
+.cf.co .co-main { font-weight: 500; }
+.cf.co .co-main svg { color: var(--ink-ui); }
+
+/* a row that goes folds shut in place (Collab.tsx: FOLD); the row's hover fill still reaches past its text */
+.co-fold { display: grid; grid-template-rows: 1fr; margin: 0 -12px; transition: grid-template-rows 250ms var(--u-ease), opacity 220ms ease-out; }
+.co-fold > div { min-height: 0; overflow: hidden; padding: 0 12px; }
+.co-fold[data-gone] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+.co-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.co-h h3 { margin: 0; }
+.cf.co .co-h .co-plain { margin: 0 -8px 0 0; }
+.co-sec h3:focus, .cf.co h2:focus { outline: none; }
+.co-what .co-err, .co-ct .co-err { font-size: 12px; color: #e07070; }
+:root[data-chrome="light"] .co-err { color: #b23a3a; }
+/* a save that takes long enough to notice */
+.co-spin { display: none; flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--u-mut); border-top-color: var(--u-tx); animation: co-spin .7s linear infinite; }
+[data-slow] > .co-spin { display: block; }
+.co-x[data-slow] { opacity: 1 !important; }
+.co-x[data-slow] svg { display: none; }
+@keyframes co-spin { to { transform: rotate(360deg); } }
+
+/* a card waiting: its tag, who sent it and when, and what to do with it */
+.co-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin: 0 -12px; border-radius: 10px; }
+.co-card:hover { background: var(--u-hover); }
+.co-what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.co-what b { font-size: 13.5px; font-weight: 500; color: var(--u-tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.co-what span { font-size: 12px; color: var(--u-mut); overflow-wrap: anywhere; }
+.co-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* your code: big enough to read aloud, wraps instead of scrolling */
+.co-me { display: flex; align-items: flex-start; gap: 10px; }
+.co-code { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; background: var(--u-well); font: 13px/20px var(--mono); color: var(--u-tx); overflow-wrap: anywhere; user-select: all; }
+.co-row { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; }
+.co-row label { flex: none; width: 76px; font-size: 12.5px; color: var(--u-tx2); }
+.co-in { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; outline: none; background: var(--u-ctl2); color: var(--u-tx); font: inherit; font-size: 13px; box-shadow: var(--u-top); }
+.co-in::placeholder { color: var(--u-mut); }
+.co-in[data-bad] { box-shadow: inset 0 0 0 1px #c25454, var(--u-top); }
+.co-mono { font-family: var(--mono); font-size: 12px; }
+.cf.co .co-plain { background: transparent; box-shadow: none; color: var(--u-tx2); padding: 0 8px; margin-left: -8px; }
+
+/* rows of people (the live panel's Invite list): a name and the code's ends, the action on hover */
+.co-ct { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 12px; margin: 0 -12px; border-radius: 8px; }
+.co-ct:hover { background: var(--u-hover); }
+.co-ct .nm { flex: 1; min-width: 0; font-size: 13.5px; color: var(--u-tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.co-ct .cd { font: 12px var(--mono); color: var(--u-mut); }
+.cf.co .co-x { width: 28px; padding: 0; justify-content: center; background: transparent; box-shadow: none; color: var(--u-mut); opacity: 0; }
+.co-ct:hover .co-x, .cf.co .co-x:focus-visible { opacity: 1; }
+/* Send Card to…: the recipients as one list, the lit one marked */
+.cf.co-send { width: min(420px, calc(100vw - 48px)); }
+.co-pick { display: flex; flex-direction: column; margin: 10px 0 0; }
+.cf.co .co-pk { height: 40px; padding: 0 12px; background: transparent; box-shadow: none; }
+.cf.co .co-pk[data-on] { background: var(--u-hover); }
+.cf.co .co-pk:focus-visible { outline: none; }
+
+/* the rail's Sharing button: how many cards and invites wait, in the highlighter's color, until they're dealt with */
+.fs-b.share-b[data-waiting] { color: var(--u-tx); }
+/* the paper plane, not the button, moves (the count stays put): a nudge along its heading on hover; a click launches
+   it out, fading, and it glides back in from the lower left (App.tsx sets data-fly until it lands) */
+.fs-b.share-b:active { transform: none; }
+.share-b svg { transition: transform 180ms var(--u-ease); }
+.share-b:hover svg { transform: translate(2px, -2px); }
+.share-b[data-fly] svg { animation: share-fly 760ms both; }
+@keyframes share-fly {
+  0% { transform: translate(2px, -2px); opacity: 1; animation-timing-function: cubic-bezier(.55, 0, .9, .4); }
+  30% { transform: translate(11px, -11px); opacity: 0; }
+  60% { transform: translate(-7px, 7px); opacity: 0; animation-timing-function: cubic-bezier(.22, 1, .36, 1); }
+  100% { transform: translate(0, 0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .share-b svg, .share-b:hover svg, .share-b[data-fly] svg { transition: none; transform: none; animation: none; } }
+.reduce-motion .share-b:hover svg { transform: none; } /* Settings > Reduce motion: no nudge either */
+.share-n { position: absolute; top: -3px; right: -4px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; background: var(--ink); color: #000;
+  box-shadow: 0 0 0 2px var(--u-deep); font: 600 10px/15px var(--ui-font); font-style: normal; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.fstrip[data-wide] .share-n { position: static; flex: none; box-shadow: none; }
+/* Recipients (Collab.tsx), the same list in the Card sharing panel and in Settings > Sharing, after the Card sharing
+   mockup: 36px rows on a faint hover fill with no borders, the name at 13.5px and the code's ends in 12px mono, 28px
+   icon actions that show on hover or keyboard focus (and stay shown while on: hidden, starred, or saving past 150 ms).
+   The selectors match .cf.co button's weight and come after it, so the panel's own button look doesn't reach them. */
+.rcp { margin: 0 -12px; }
+/* .rcp already reaches past the text; a row's fold reaching 12px further would poke out of the panel's padding (a sideways scrollbar) */
+.rcp > .co-fold { margin: 0; }
+.rcp > .co-fold > div { padding: 0; }
+.rcp-row { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 0 4px 0 12px; border-radius: 8px; }
+.rcp-row:hover { background: var(--u-hover); }
+.rcp-nm { flex: 1; min-width: 0; height: 28px; margin-left: -6px; padding: 0 6px; border: 0; border-radius: 6px; outline: none; background: transparent; color: var(--u-tx);
+  font: inherit; font-size: 13.5px; text-overflow: ellipsis; }
+.rcp-nm:focus { background: var(--u-ctl2); box-shadow: var(--u-top); }
+.rcp-cd { flex: none; max-width: 45%; margin: 0 -4px; padding: 0 4px; border-radius: 6px; font: 12px/18px var(--mono); color: var(--u-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; outline: none; }
+.rcp-row:has(.rcp-cd[data-full]) { flex-wrap: wrap; row-gap: 0; padding-bottom: 8px; }
+/* the whole code, on a line of its own under the name and actions */
+.rcp-cd[data-full] { order: 1; flex: 1 0 100%; max-width: none; padding: 2px 4px; white-space: normal; overflow-wrap: anywhere; color: var(--u-tx2); user-select: all; }
+.rcp-cd:focus-visible { box-shadow: 0 0 0 2px var(--u-tx2); }
+.rcp-row[data-hidden] .rcp-nm:not(:focus), .rcp-row[data-hidden] .rcp-cd { color: var(--u-mut); }
+.rcp-acts { flex: none; display: flex; }
+.rcp button.rcp-i { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; box-shadow: none;
+  color: var(--u-mut); opacity: 0; cursor: pointer; transition: opacity 150ms ease-out, background 150ms ease-out, color 150ms ease-out; }
+.rcp-row:hover button.rcp-i, .rcp-row:has(:focus-visible) button.rcp-i, .rcp button.rcp-i[aria-pressed="true"], .rcp button.rcp-i[data-slow] { opacity: 1; }
+.rcp button.rcp-i:hover:not(:disabled) { background: var(--u-hover); color: var(--u-tx); }
+/* off (an end's arrow, a row being removed, card sharing not ready), unless it's on or saving: those stay shown */
+.rcp button.rcp-i:disabled { cursor: default; }
+.rcp button.rcp-i:disabled:not([aria-pressed="true"]):not([data-slow]) { opacity: 0; }
+.rcp-row:hover button.rcp-i:disabled:not([aria-pressed="true"]):not([data-slow]), .rcp-row:has(:focus-visible) button.rcp-i:disabled:not([aria-pressed="true"]):not([data-slow]) { opacity: .3; }
+.rcp button.rcp-i:focus-visible { opacity: 1; outline: 2px solid var(--u-tx2); outline-offset: -2px; }
+.rcp .rcp-i svg { width: 14px; height: 14px; }
+.rcp .rcp-i[data-a="star"] svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
+/* starred: Settings' file star, gold and filled */
+.rcp button.rcp-i[data-a="star"][aria-pressed="true"] { color: #e2b33c; }
+.rcp .rcp-i[data-a="star"][aria-pressed="true"] svg { fill: currentColor; }
+.rcp .rcp-i[data-slow] svg { display: none; }
+.rcp-err { flex: 1; min-width: 0; font-size: 12px; color: #e07070; }
+:root[data-chrome="light"] .rcp-err { color: #b23a3a; }
+.cf .rcp-why, .rcp-why { margin: 6px 12px 0; font-size: 12px; color: #e07070; } /* .cf p would grey it in the panel */
+:root[data-chrome="light"] .cf .rcp-why, :root[data-chrome="light"] .rcp-why { color: #b23a3a; }
+.cf .rcp-none, .rcp-none { margin: 2px 12px 8px; font-size: 12.5px; color: var(--u-mut); }
+/* Add recipient: a full-width button under the rows, which opens a row with the code and name to fill in */
+.rcp button.rcp-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: 8px;
+  background: var(--u-ctl2); box-shadow: var(--u-top); color: var(--u-tx); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; transition: background 150ms ease-out; }
+.rcp button.rcp-btn:hover:not(:disabled) { background: var(--u-ctl-on); }
+.rcp button.rcp-btn:disabled { opacity: .45; cursor: default; }
+.rcp button.rcp-btn:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
+.rcp button.rcp-main { font-weight: 500; }
+.rcp button.rcp-new { width: calc(100% - 24px); margin: 6px 12px 0; }
+.rcp .rcp-btn svg { width: 14px; height: 14px; }
+.rcp-add { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; }
+.rcp-add .co-in { height: 30px; }
+.rcp-add .co-in:first-child { flex: 2; }
+
+@media (prefers-reduced-motion: reduce) { .rcp button.rcp-i, .rcp button.rcp-btn { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .cf.co button, .sh-sw i { transition: none; } .co-fold { transition: opacity 200ms ease-out, grid-template-rows 0s 200ms; } .co-spin { animation: none; } }
+
+/* Settings' relay setup guide: one step at a time, with lines to copy into a terminal */
+.cf.co.rg { width: min(460px, calc(100vw - 48px)); }
+.rg-body { min-height: 150px; animation: st-fade 160ms ease-out; }
+.cf .rg-body p { margin: 0 0 10px; }
+.cf .rg-body .rg-do { margin: 0 0 10px; padding-left: 20px; }
+.cf .rg-body .rg-do li { margin: 0 0 6px; }
+.rg-body b { color: var(--u-tx); font-weight: 500; }
+.rg-link { color: var(--u-tx); text-decoration: underline; text-underline-offset: 2px; }
+.rg-cmd, .rg-row { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.rg-cmd code { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; background: var(--u-ctl2); color: var(--u-tx); font: 12px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+.cf .rg-note { font-size: 12.5px; color: var(--u-tx); }
+.rg-note[data-bad] { color: #ff7a7a; }
+:root[data-chrome="light"] .rg-note[data-bad] { color: #c62828; }
+/* Set up my relay: where it's got to, one quiet row per stage */
+.rg-steps { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 12px; padding: 0; list-style: none; }
+.rg-steps li { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 19px; color: var(--u-mut); }
+.rg-steps li[data-st="done"], .rg-steps li[data-st="now"] { color: var(--u-tx); }
+.rg-steps li[data-st="bad"] { color: #ff7a7a; }
+:root[data-chrome="light"] .rg-steps li[data-st="bad"] { color: #c62828; }
+.rg-steps i { display: grid; flex: none; place-items: center; width: 14px; height: 14px; }
+.rg-steps svg { width: 14px; height: 14px; }
+.rg-steps .co-spin { display: block; }
+.cf .rg-body .rg-alt { margin-top: 14px; font-size: 12.5px; }
+.cf.co .rg-hand { height: auto; padding: 0; background: none; box-shadow: none; color: var(--u-tx); font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.cf.co .rg-hand:hover:not(:disabled) { background: none; }
+@media (prefers-reduced-motion: reduce) { .rg-body { animation: none; } }
+
+/* live editing: someone else's caret is a bar in their color (their name on hover), and the same color marks them in the panel */
+.f-peer { position: relative; margin: 0 -1px; border-left: 2px solid var(--peer); pointer-events: none; }
+/* their name rides above the caret while their row in Who's here is hovered */
+.f-peer::after { content: attr(data-n); position: absolute; left: -2px; bottom: 100%; padding-bottom: 1px; font: 600 10px/1 var(--ui-font); color: var(--peer); white-space: nowrap; opacity: 0; transition: opacity 150ms ease-out; }
+.lv-bar { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--peer); }
+
+/* Who's here (Live.tsx WhoHere): the live doc's people, from the toolbar */
+.lv-whowrap { display: flex; align-items: center; }
+.who { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 8px; font: 12.5px/1 var(--ui-font); color: var(--u-tx2); white-space: nowrap; cursor: pointer; }
+.who:hover, .who[aria-expanded="true"] { background: var(--u-hover); color: var(--u-tx); }
+.who .dots { display: flex; padding-left: 2px; }
+.who .dots i { width: 8px; height: 8px; margin-left: -2px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--u-deep); }
+.lv-pop { position: fixed; z-index: 2000; width: 308px; padding: 14px 14px 12px; border-radius: 14px; background: var(--u-pop); color: var(--u-tx); font: 13px/1.3 var(--ui-font); user-select: text;
+  box-shadow: var(--u-top), 0 16px 44px rgba(0, 0, 0, calc(.55 * var(--u-sh))); animation: lv-in 180ms var(--u-ease); }
+@keyframes lv-in { from { opacity: 0; transform: translateY(-4px); } }
+.lv-pop h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; outline: none; }
+.lv-pop .line { margin: 0 0 8px; font-size: 12px; color: var(--u-mut); }
+.lv-fold { display: grid; grid-template-rows: 1fr; margin: 0 -10px; transition: grid-template-rows 250ms var(--u-ease), opacity 220ms ease-out; }
+.lv-fold > div { min-height: 0; overflow: hidden; }
+.lv-fold[data-gone] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+.lv-pop .pr { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; }
+.lv-pop .pr:hover { background: var(--u-hover); }
+.lv-pop .pr .d { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.lv-pop .pr .t { flex: 1; min-width: 0; }
+.lv-pop .pr .t b { display: block; font-size: 13px; font-weight: 500; }
+.lv-pop .pr .t span { display: block; font-size: 12px; color: var(--u-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 8px; background: var(--u-ctl2); box-shadow: var(--u-top); color: var(--u-tx); font: 12.5px/1 var(--ui-font); white-space: nowrap; cursor: pointer; transition: background 150ms ease-out, transform 160ms var(--u-ease); }
+.lv-btn:hover { background: var(--u-ctl-on); }
+.lv-btn:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
+.lv-btn.plain { background: none; box-shadow: none; color: var(--u-tx2); padding: 0 8px; margin-right: -8px; }
+.lv-btn.plain.lv-l { margin: 0 0 0 -8px; }
+.lv-btn.plain:hover { background: var(--u-hover); color: var(--u-tx); }
+.lv-pop .pr .lv-btn { opacity: 0; }
+.lv-pop .pr:hover .lv-btn, .lv-pop .pr .lv-btn:focus-visible { opacity: 1; }
+.lv-pop .end { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding-top: 8px; }
+.lv-pop .end > span { font-size: 12px; color: var(--u-tx2); }
+.lv-pop .acts { display: flex; gap: 6px; }
+@media (prefers-reduced-motion: reduce) { .lv-fold { transition: opacity 200ms ease-out, grid-template-rows 0s 200ms; } .lv-pop { animation: none; } .f-peer::after { transition: none; } }
+.lv-who { margin-bottom: 6px; }
+.lv-st { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.lv-note { font-size: 12.5px; color: var(--u-mut); white-space: normal; }
+.lv-inv { flex-direction: row; align-items: center; }
+/* your code changed with your relay: said in the text color, not the quiet one */
+.cf.co .co-sub[data-changed] { color: var(--u-tx); }
+/* the relay usage bar (Collab.tsx RelayUsage): a big number, and a bar whose fill is what's left, the used part hatched */
+@property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
+.use { --p: 0; --fill: var(--u-tx2); --warn: #e07070; transition: --p 400ms var(--u-ease); font-variant-numeric: tabular-nums; }
+:root[data-chrome="light"] .use { --warn: #b23a3a; }
+.use[data-s="low"] { --fill: var(--warn); }
+.cf .use { margin: 14px 0 0; }
+.u-wrap { display: flex; align-items: center; gap: 20px; min-height: 32px; }
+.u-big { flex: none; display: flex; align-items: baseline; gap: 6px; min-width: 104px; }
+.u-big strong { font-size: 28px; line-height: 32px; font-weight: 600; color: var(--u-tx); }
+.use[data-s="low"] .u-big strong { color: var(--warn); }
+.u-big span { font-size: 13px; color: var(--u-mut); }
+.u-bar { position: relative; flex: 1; min-width: 0; height: 20px; border-radius: 10px; overflow: hidden;
+  background: repeating-linear-gradient(135deg, var(--u-ctl2) 0 2px, transparent 2px 6px), var(--u-well); }
+.cf .u-bar { background-color: var(--u-deep); }
+.u-bar b { position: absolute; inset: 0; border-radius: 10px; background: var(--fill); clip-path: inset(0 calc(100% - var(--p) * 1%) 0 0 round 10px); }
+.u-in { position: absolute; top: 0; right: 10px; font-size: 11.5px; line-height: 20px; color: var(--u-mut); white-space: nowrap; pointer-events: none; }
+.u-bar b .u-in { color: var(--u-deep); }
+.u-note { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 12.5px; line-height: 18px; color: var(--u-mut); }
+.use[data-s="old"] .u-note { margin-top: 0; }
+.u-note span { min-width: 0; text-wrap: balance; }
+.cf.co .use button.u-up, .st-row .use button.u-up { flex: none; height: 22px; padding: 0 8px; margin: -2px -8px -2px 0; background: transparent; box-shadow: none; color: var(--u-tx2); border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.cf.co .use button.u-up:hover, .st-row .use button.u-up:hover { background: var(--u-hover); color: var(--u-tx); }
+@media (prefers-reduced-motion: reduce) { .use { transition: none; } }
+.reduce-motion .use { transition: none; } /* Settings > Reduce motion */

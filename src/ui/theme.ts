@@ -28,6 +28,8 @@ const DARK_PAPER = { paper: '#1e1e20', paperInk: '#e6e6e6' };
 
 export const PRESETS: Theme[] = [
   { id: 'dark', name: 'Dark', bg: '#0f0f10', text: '#ededed', ...WHITE_PAPER, tokens: DARK_TOKENS },
+  // Dark's softer sibling: grey chrome instead of near-black, so the white page doesn't glare against it
+  { id: 'grey', name: 'Grey', bg: '#202124', text: '#e3e3e6', ...WHITE_PAPER },
   { id: 'light', name: 'Light', bg: '#f4f4f5', text: '#1d1d1f', ...WHITE_PAPER, tokens: { pop: '#ffffff', panel: '#fafafa', well: '#ffffff', card: '#efeff0' } },
   { id: 'night', name: 'Night', bg: '#0f0f10', text: '#ededed', ...DARK_PAPER, tokens: DARK_TOKENS },
   { id: 'midnight', name: 'Midnight', bg: '#0b0f1a', text: '#e4e8f1', paper: '#141a28', paperInk: '#dde3ee' },
@@ -133,6 +135,25 @@ export function applyTheme() {
   root.style.colorScheme = chromeDark ? 'dark' : 'light'; // native selects, color pickers and scrollbars match
   root.classList.toggle('page-dark', isDark(vars['--page']));
   bridge.setTheme?.(t.bg, chromeDark, pref(P.theme) === SYSTEM);
+}
+
+/** The file behind a bundled font's Latin letters, as a full URL. '' for a font the system has. */
+function fontFile(family: string) {
+  const plain = (s: string) => s.replace(/['"]/g, '').trim();
+  for (const sheet of document.styleSheets) for (const r of sheet.cssRules) {
+    if (!(r instanceof CSSFontFaceRule) || plain(r.style.getPropertyValue('font-family')) !== plain(family)) continue;
+    const range = r.style.getPropertyValue('unicode-range');
+    const url = /url\(["']?([^"')]+)/.exec(r.style.getPropertyValue('src'))?.[1];
+    if (url && (!range || /U\+0+-0*FF\b/i.test(range))) return new URL(url, sheet.href ?? location.href).href;
+  }
+  return '';
+}
+
+/** The chrome's colors and font as they stand, for a window that can't read this page's styles. */
+export function chromeLook() {
+  const s = getComputedStyle(document.documentElement);
+  const look = Object.fromEntries(['--u-card', '--u-tx', '--u-tx2', '--u-ctl2', '--u-ctl-on', '--u-top', '--ui-font'].map((k) => [k, s.getPropertyValue(k).trim()]));
+  return { ...look, font: fontFile(look['--ui-font'].split(',')[0]) };
 }
 
 /** The old Document paper toggle (falcon.pageDark) becomes the paper setting, once. */

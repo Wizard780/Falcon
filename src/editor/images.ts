@@ -94,6 +94,7 @@ class ImageView implements NodeView {
     this.dom.className = 'f-img';
     this.img = document.createElement('img');
     this.img.className = 'f-image';
+    this.img.decoding = 'async';
     this.img.draggable = false;
     this.img.addEventListener('error', () => this.dom.classList.add('f-img-broken'));
     this.img.addEventListener('load', () => this.dom.classList.remove('f-img-broken'));

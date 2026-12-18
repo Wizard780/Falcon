@@ -14,8 +14,8 @@ const open = () => p.$('.cc').then(Boolean);
 
 await openCC();
 f.want(await p.evaluate(() => document.activeElement?.closest('.cc') !== null), 'Mod-Shift-Space opens it with focus in the box');
-f.want((await p.$eval('.cc-start', (x) => x.textContent)).startsWith('Type to search everything') && await p.locator('.cc-chips button').count() === 5, 'an empty box shows the prompt and the prefix chips');
-f.want(await p.evaluate(() => { const r = document.querySelector('.cc').getBoundingClientRect(); return r.bottom > innerHeight * 0.6 && document.querySelector('.cc-list').getBoundingClientRect().bottom <= document.querySelector('.cc-bar').getBoundingClientRect().top; }), 'it sits low on the page with results above the box');
+f.want((await p.$eval('.cc-start', (x) => x.textContent)).startsWith('Type to search everything') && await p.locator('.cc-chips button').count() === 7, 'an empty box shows the prompt and the prefix chips (c s h f t q ?)');
+f.want(await p.evaluate(() => { const r = document.querySelector('.cc').getBoundingClientRect(); return r.top < innerHeight * 0.2 && Math.abs((r.left + r.right) / 2 - document.querySelector('.f-scroll').getBoundingClientRect().left - document.querySelector('.f-scroll').clientWidth / 2) < 40 && document.querySelector('.cc-bar').getBoundingClientRect().bottom <= document.querySelector('.cc-list').getBoundingClientRect().top + 1; }), 'it sits high over the page, the search box above the results');
 await f.shot('empty');
 await typeIn('c ');
 for (let i = 0; i < 12 && await p.$('.cc-more'); i++) await p.click('.cc-more');
@@ -106,7 +106,7 @@ await openCC();
 await typeIn('zoom in');
 await p.keyboard.press('Shift+Enter');
 await p.keyboard.press('Shift+Enter');
-await p.waitForTimeout(100);
+await p.waitForTimeout(300); // zoom glides now
 f.want(await p.$eval('.status .zoom', (x) => x.textContent) === '170%' && await open(), 'Shift-Enter twice zooms twice and stays open');
 await p.keyboard.press('Escape');
 
@@ -140,7 +140,7 @@ f.want(!(await rows()).includes('Search files'), 'the Search files command is no
 await p.keyboard.press(`${MOD}+Shift+Space`);
 await p.waitForTimeout(100);
 
-// files: DOCX rows next to CMD rows; Enter on one switches to it
+// files: DOCX rows next to CMD rows; Mod-Enter on one switches to it
 await p.keyboard.press(`${MOD}+n`);
 await p.waitForTimeout(300);
 const tagged = () => p.$$eval('.cc-row', (r) => r.map((x) => `${x.querySelector('.cc-badge')?.textContent ?? ''} ${x.querySelector('.cc-nm')?.textContent}`));
@@ -156,12 +156,29 @@ f.want((await p.$$eval('.cc-head', (r) => r.map((x) => x.textContent))).includes
 await f.shot('f-files');
 await typeIn('seed');
 f.want(await cur() === 'seed' && await p.$eval('.cc-row[data-on] .cc-badge', (b) => b.textContent) === 'DOCX', 'seed is the lit DOCX row');
-await p.keyboard.press('Enter');
+await p.keyboard.press(`${MOD}+Enter`);
 await p.waitForTimeout(300);
-f.want(!(await open()) && await p.$eval('.doc-row[data-on] .doc-nm', (e) => e.getAttribute('aria-label')) === 'seed', 'Enter on a DOCX row switches to that file');
+f.want(!(await open()) && await p.$eval('.doc-row[data-on] .doc-nm', (e) => e.getAttribute('aria-label')) === 'seed', 'Mod-Enter on a DOCX row switches to that file (Enter asks first, see block-search)');
 await openCC();
 f.want((await tagged()).includes('DOCX seed'), 'an opened file shows under Recent next time');
 await f.shot('recent-file');
 await p.keyboard.press(`${MOD}+Shift+Space`);
 f.want(!(await open()), 'Mod-Shift-Space toggles it closed');
+
+// arrowing onto a heading peeks at it: the page scrolls it into view under the box, not behind it.
+// The seed is one screen tall, so pad its end first (last check, nothing after it reads the document)
+await p.evaluate(() => { const v = window.__falconView, s = v.state.schema; v.dispatch(v.state.tr.insert(v.state.doc.content.size, Array.from({ length: 80 }, () => s.nodes.paragraph.create(null, s.text('filler'))))); });
+await openCC();
+await typeIn('h ');
+for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowDown');
+await p.waitForTimeout(900);
+const peek = await p.evaluate(() => {
+  const name = document.querySelector('.cc-row[data-on] .cc-nm')?.textContent;
+  const el = [...document.querySelectorAll('.ProseMirror > *')].find((n) => n.textContent === name);
+  const box = document.querySelector('.cc').getBoundingClientRect(), r = el?.getBoundingClientRect();
+  return { name, under: !!r && r.top >= box.bottom && r.bottom <= innerHeight };
+});
+f.want(peek.under, `a peeked heading lands under the box, in view (${peek.name})`);
+await f.shot('peek');
+await p.keyboard.press('Escape');
 await f.done();

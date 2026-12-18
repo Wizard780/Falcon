@@ -4,12 +4,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Plugin, TextSelection, type EditorState } from 'prosemirror-state';
-import { EditorView, type Decoration } from 'prosemirror-view';
+import { EditorView, type Decoration, type DecorationSet } from 'prosemirror-view';
 import { undo } from 'prosemirror-history';
 import { createState } from '../src/editor/editor';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import {
   findInfo,
+  findPlugin,
   findRequest,
   replaceAll,
   replaceOne,
@@ -20,7 +21,7 @@ import {
 import {
   isReading,
   READ_ALLOW_META,
-  readKey,
+  readPlugin,
   readView,
   toggleMarker,
   toggleRead,
@@ -135,7 +136,7 @@ describe('state-machine & performance invariants', () => {
       const blocker = new Plugin({ filterTransaction: (tr) => !tr.docChanged });
       v.updateState(v.state.reconfigure({ plugins: [...v.state.plugins, blocker] }));
       const beforeBlocked = v.state.doc;
-      expect(replaceAll(v, 'atomic')).toBe(0);
+      expect(replaceAll(v, 'atomic')).toBe(-1);
       expect(v.state.doc).toBe(beforeBlocked);
     } finally {
       v.destroy();
@@ -258,13 +259,15 @@ describe('state-machine & performance invariants', () => {
     expect(doc.childCount).toBe(450);
 
     const v = new EditorView(document.createElement('div'), { state: createState(doc) });
+    const findDecos = (st: EditorState) => findPlugin.props.decorations!.call(findPlugin, st) as DecorationSet;
+    const readDecos = (st: EditorState) => readPlugin.props.decorations!.call(readPlugin, st) as DecorationSet;
     try {
       // --- Windowed find (>400 matches) ---
       setQuery(v, 'alpha', false);
       let fi = findInfo(v.state)!;
       expect(fi.matches).toHaveLength(450);
       expect(fi.index).toBe(0);
-      const initialFindDecos = fi.decos.find();
+      const initialFindDecos = findDecos(v.state).find();
       expect(initialFindDecos.length).toBeGreaterThan(0);
       expect(initialFindDecos.length).toBeLessThan(450);
 
@@ -275,7 +278,7 @@ describe('state-machine & performance invariants', () => {
       const m1 = fi.matches[fi.order[1]];
       expect(v.state.doc.textBetween(m1.from, m1.to)).toBe('alpha');
       expect(v.state.doc.resolve(m1.from).parent.textContent).toBe('Smith 0 alpha');
-      expect(fi.decos.find(m1.from, m1.to).some((d) => decoClass(d) === 'f-find f-find-cur')).toBe(true);
+      expect(findDecos(v.state).find(m1.from, m1.to).some((d) => decoClass(d) === 'f-find f-find-cur')).toBe(true);
 
       // Wrap backwards to match 449 (far outside the initial [0, 80) window) — current highlight still drawn
       step(v, -1);
@@ -284,7 +287,7 @@ describe('state-machine & performance invariants', () => {
       expect(fi.index).toBe(449);
       const mLast = fi.matches[fi.order[449]];
       expect(v.state.doc.resolve(mLast.from).parent.textContent).toBe('Jones 26 alpha');
-      expect(fi.decos.find(mLast.from, mLast.to).some((d) => decoClass(d) === 'f-find f-find-cur')).toBe(true);
+      expect(findDecos(v.state).find(mLast.from, mLast.to).some((d) => decoClass(d) === 'f-find f-find-cur')).toBe(true);
 
       // Step back to match 0 and replaceOne
       step(v, 1);
@@ -318,20 +321,18 @@ describe('state-machine & performance invariants', () => {
         );
       };
       const actualInlineClasses = (idx: number): string[] => {
-        const rs = readKey.getState(v.state)!;
         const from = offsets[idx] + 1;
         const to = offsets[idx + 1] - 1;
-        return rs.decos
+        return readDecos(v.state)
           .find(from, to)
           .filter((d) => d.from >= from && d.to <= to)
           .sort((a, b) => a.from - b.from)
           .map(decoClass);
       };
       const actualNodeClasses = (idx: number): string[] => {
-        const rs = readKey.getState(v.state)!;
         const from = offsets[idx];
         const to = offsets[idx + 1];
-        return rs.decos
+        return readDecos(v.state)
           .find(from, to)
           .filter((d) => d.from === from && d.to === to)
           .map(decoClass);
@@ -348,12 +349,11 @@ describe('state-machine & performance invariants', () => {
         'f-read-hidden',
       ]);
 
-      // Out-of-window paragraphs (idx 442, 443) defer both node and inline decos until scrolled/selected
-      expect(actualNodeClasses(443)).toEqual([]);
-      expect(actualNodeClasses(442)).toEqual([]);
+      // Out-of-window unread paragraph (idx 443) has f-read-hidden; out-of-window mixed paragraph (idx 442) defers inline decos
+      expect(actualNodeClasses(443)).toEqual(['f-read-hidden']);
       expect(actualInlineClasses(442)).toEqual([]);
 
-      // Moving the visible window to cover paragraphs 400..450 materializes exact node + inline decos
+      // Moving the visible window to cover paragraphs 400..450 materializes exact inline decos
       v.dispatch(v.state.tr.setMeta(windowKey, { from: 400, to: 450 }));
       expect(actualNodeClasses(443)).toEqual(['f-read-hidden']);
       expect(actualNodeClasses(442)).toEqual(['f-read-flow']);

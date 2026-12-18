@@ -1,6 +1,9 @@
+/* 1.3 line spacing is box-fit: a line is a box minus one border, in whole device pixels (--dp), so a box's bottom edge
+   and the next line's top edge land on the same pixels. A fractional line height rounds each box its own way, a step at the seam. */
+:root { --dp: calc(1px / (var(--zoom, 1) * var(--dpr, 1))); }
 /* Display settings (Settings sets the variables and root classes in applyDisplay). None of them change
    the file. This sheet loads before styles.css, so every rule here is more specific than the one it overrides. */
-.f-scroll .ProseMirror { font-size: var(--sz-normal, 11pt); line-height: var(--doc-lh, 1.2); }
+.f-scroll .ProseMirror { font-size: var(--sz-normal, 11pt); line-height: var(--doc-lh, 1.3); }
 .ProseMirror .f-pocket { font-size: var(--sz-pocket, 26pt); }
 .ProseMirror .f-hat { font-size: var(--sz-hat, 22pt); }
 .ProseMirror .f-block { font-size: var(--sz-block, 16pt); }
@@ -8,18 +11,20 @@
 .ProseMirror .f-analytic { font-size: var(--sz-analytic, 13pt); color: var(--c-analytic, #1f3f8a); }
 .ProseMirror .f-undertag { font-size: var(--sz-undertag, 11pt); color: var(--c-undertag, #2a6a3a); }
 .ProseMirror .f-cite { font-size: var(--sz-cite, 13pt); }
+.lh-box .page .ProseMirror p.f-normal, .lh-box .page .ProseMirror p.f-normal span { line-height: calc(round(calc(var(--asc) * 1em), var(--dp)) + round(calc(var(--dsc) * 1em), var(--dp)) + round(down, 1pt, var(--dp))); }
 .f-scroll .page { max-width: var(--text-w, none); margin: 0 auto; padding-left: var(--margin-x, 30px); padding-right: var(--margin-x, 20px); }
 
 /* dark page (the theme's paper is dark; theme.ts sets the class and the colors): light ink, and dark ink on highlighted or shaded text so it stays readable */
 .page-dark .ProseMirror:not(.f-read) { caret-color: #fff; }
-.page-dark .ProseMirror .f-pocket, .page-dark .ProseMirror .f-emphasis { border-color: currentColor; }
+.page-dark .ProseMirror .f-pocket { border-color: currentColor; }
+.page-dark .ProseMirror .f-emphasis { outline-color: currentColor; }
 .page-dark .ProseMirror .f-highlight, .page-dark .ProseMirror .f-shading { color: #111; }
 .page-dark .ProseMirror .f-analytic { color: var(--c-analytic, #8aa4d6); }
 .page-dark .ProseMirror .f-undertag { color: var(--c-undertag, #8fae7a); }
 .page-dark .f-cur-card::before { background: #4a4a50; }
 
 .cite-plain .ProseMirror .f-cite { font-weight: 400; }
-.emph-nobox .ProseMirror .f-emphasis { border: 0; }
+.emph-nobox .ProseMirror .f-emphasis { border: 0; outline: 0; }
 .pocket-nobox .ProseMirror .f-pocket { border: 0; }
 .hat-single .ProseMirror .f-hat { text-decoration: underline; }
 .shade-dots .ProseMirror .f-shading { background-image: radial-gradient(rgba(0, 0, 0, .3) .7px, transparent .9px); background-size: 3px 3px; }
@@ -75,34 +80,101 @@
 .st-btn:hover { background: var(--u-ctl2); }
 .st-fold { display: flex; align-items: center; gap: 16px; }
 .st-fold output { font: 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--u-mut); white-space: nowrap; }
+.st-row.wide .st-fold { flex-wrap: wrap; gap: 8px; }
 .st-fold .sb-ico { color: var(--u-mut); }
 .st-fold .sb-ico:hover { color: var(--u-tx); }
+/* starred files: an outline star to star, gold once starred */
+.st-find { width: 240px; }
+.st-star, .st-eye { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--u-mut); cursor: pointer; transition: background 120ms ease-out, color 120ms ease-out; }
+.st-star svg, .st-eye svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
+.st-star:hover, .st-eye:not(:disabled):hover { background: var(--u-hover); color: var(--u-tx); }
+.st-star[aria-pressed="true"] { color: #e2b33c; }
+.st-star[aria-pressed="true"] svg { fill: currentColor; }
+/* the pin sits right beside its star */
+.st-pin { margin-right: -12px; }
+.stt-file .st-pin { margin-right: -4px; }
+/* a search folder opens in place to star files inside it */
+.st-row:has(> .st-chev) { gap: 10px; }
+.st-row > .st-chev + .st-txt { flex: 1; }
+.st-row > .st-chev ~ .st-fold { margin-left: 14px; }
+.st-chev { flex: none; margin-left: -8px; }
+.st-chev svg, .stt-chev svg { transform: rotate(-90deg); transition: transform 150ms ease-out; }
+.st-chev[aria-expanded="true"] svg, .stt-open[aria-expanded="true"] .stt-chev svg { transform: none; }
+.st .st-row.st-tree { min-height: 0; padding: 0 0 12px; }
+.stt { flex: 1; max-height: 360px; overflow: auto; overscroll-behavior: contain; margin: 0 -8px; }
+.stt-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding-right: 4px; border-radius: 7px; color: var(--u-tx); font-size: 13.5px; text-align: left; }
+.stt-row:hover { background: var(--u-hover); }
+.stt-row > svg, .stt-open > svg { flex: none; color: var(--u-mut); }
+.stt-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.stt-row[data-off] .stt-name { color: var(--u-mut); text-decoration: line-through; }
+.st-eye[aria-pressed="true"] { color: var(--u-tx); }
+.st-eye:disabled { opacity: .45; }
+.stt-chev { flex: none; width: 14px; display: grid; place-items: center; color: var(--u-mut); }
+.stt-chev svg { width: 14px; height: 14px; }
+.stt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stt-stars { flex: none; color: #e2b33c; font-size: 12px; white-space: nowrap; }
+.stt-row output { flex: none; min-width: 40px; padding-right: 8px; text-align: right; font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--u-mut); }
+.stt-file .st-star, .stt-row .st-eye { width: 26px; height: 26px; }
+.stt-empty { margin: 0; padding: 6px 0; color: var(--u-mut); font-size: 13px; }
 .st-txt small.path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 /* themes: a tile per theme, each a small picture of its chrome around a strip of its paper */
 .st .st-row.wide { flex-direction: column; align-items: stretch; gap: 14px; padding: 14px 0 16px; }
-.st-themes { display: flex; flex-wrap: wrap; gap: 14px 10px; }
-.st-th { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 78px; color: var(--u-mut); font-size: 12px; white-space: nowrap; cursor: pointer; transition: color 150ms ease-out; }
+.st-themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 16px 12px; }
+.st-th { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-left: 2px; color: var(--u-mut); font-size: 13px; white-space: nowrap; cursor: pointer; transition: color 150ms ease-out; }
 .st-th:hover, .st-th[aria-checked="true"] { color: var(--u-tx); }
-.st-thp { position: relative; display: grid; place-items: center; width: 78px; height: 52px; border-radius: 10px; overflow: hidden; background: var(--u-ctl);
+.st-thp { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: var(--u-ctl);
   transition: transform 150ms var(--u-ease), box-shadow 150ms ease-out; }
-.st-th:hover .st-thp { transform: translateY(-1px); }
-.st-th[aria-checked="true"] .st-thp { box-shadow: 0 0 0 2px var(--u-panel), 0 0 0 4px var(--u-tx); }
+@media (hover: hover) and (pointer: fine) { .st-th:hover .st-thp { transform: translateY(-1px); } }
+.st-th[aria-checked="true"] .st-thp { box-shadow: 0 0 0 2px var(--u-well), 0 0 0 4px var(--u-tx); }
 /* a hairline over the picture, so a light theme's tile still has an edge on light chrome */
 .st-thp::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 10%, transparent); pointer-events: none; }
-.st-thp.st-aa { color: var(--u-tx); font-size: 22px; font-weight: 500; line-height: 1; }
+.st-thp.st-aa { color: var(--u-tx); font-size: 26px; font-weight: 500; line-height: 1; }
 .st-th.add .st-thp { color: var(--u-mut); }
 .st-th.add .st-thp::after { display: none; }
 .st-th.add:hover .st-thp { color: var(--u-tx); background: var(--u-ctl-on); }
 .st-look { position: absolute; inset: 0; }
-.st-look > i { position: absolute; left: 8px; width: 12px; height: 2px; border-radius: 1px; opacity: .5; }
-.st-look > i:first-child { top: 12px; }
-.st-look > i:nth-child(2) { top: 18px; width: 9px; }
-.st-look > b { position: absolute; left: 26px; right: 0; top: 10px; bottom: 0; border-top-left-radius: 4px; padding: 9px 0 0 8px; }
-.st-look > b > i { display: block; width: 30px; height: 2px; margin-bottom: 5px; border-radius: 1px; opacity: .7; }
-.st-look > b > i:nth-child(2) { width: 38px; }
-.st-look > b > i:nth-child(3) { width: 20px; }
+/* Falcon in small: the rail's lines on the left, a sheet of paper with a tag and two card lines */
+.st-look > i { position: absolute; left: 9%; width: 12%; height: 3px; border-radius: 2px; opacity: .5; }
+.st-look > i:first-child { top: 24%; }
+.st-look > i:nth-child(2) { top: 34%; width: 9%; }
+.st-look > b { position: absolute; left: 30%; right: 8%; top: 16%; bottom: 0; border-radius: 6px 6px 0 0; padding: 14% 0 0 11%; }
+.st-look > b > i { display: block; height: 3px; margin-bottom: 7px; border-radius: 2px; opacity: .7; }
+.st-look > b > i:first-child { width: 46%; height: 4px; opacity: .9; }
+.st-look > b > i:nth-child(2) { width: 78%; }
+.st-look > b > i:nth-child(3) { width: 62%; }
 /* System: Dark and Light, split corner to corner */
 .st-thp.sys .st-look + .st-look { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .st-text { width: 176px; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--u-ctl); color: var(--u-tx); font: 14px var(--ui-font); outline: none; }
 .st-text:focus-visible { box-shadow: 0 0 0 2px #4b6bd6; }
 .st-text:disabled { opacity: .45; }
+.st-num { position: relative; display: inline-flex; }
+.st-num .st-unit { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--u-mut); font: 14px var(--ui-font); pointer-events: none; }
+.st-text.st-wide { width: 100%; font-family: var(--mono, ui-monospace, monospace); }
+/* color choices (the Standardize exceptions): a row of dots, wrapping when there's lots */
+.st-sws { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 290px; }
+.st-sw { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--u-tx) 14%, transparent); transition: transform 150ms var(--u-ease), box-shadow 120ms ease-out; }
+@media (hover: hover) { .st-sw:hover { transform: scale(1.12); } }
+.st-sw[aria-checked="true"] { box-shadow: 0 0 0 2px var(--u-panel), 0 0 0 4px var(--u-tx); }
+.st-sw:focus-visible { outline: 2px solid #4b6bd6; outline-offset: 3px; }
+/* the ? beside a setting that has a step-by-step guide (Card sharing > Relay) */
+.st-help { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 6px; vertical-align: 1px; border-radius: 50%; background: var(--u-ctl2); color: var(--u-mut); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; transition: color 150ms ease-out, background 150ms ease-out; }
+.st-help:hover { background: var(--u-ctl-on); color: var(--u-tx); }
+.st-help:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
+
+/* the AI cite-creator prompt editor, a big window over Settings like CardMirror's Edit prompt */
+.cf.pe { width: min(780px, calc(100vw - 48px)); max-height: calc(100vh - 56px); display: flex; flex-direction: column; }
+.pe-note { margin-bottom: 14px !important; }
+.pe-note code { font: 12px var(--mono); color: var(--u-tx); }
+.pe-lab { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; font-size: 13px; color: var(--u-tx2); }
+.pe-lab .st-text { flex: 1; }
+.pe-area { flex: 1; width: 100%; min-height: 220px; height: 54vh; resize: vertical; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 10px; background: var(--u-ctl); color: var(--u-tx); font: 12.5px/1.55 var(--mono); outline: none; }
+.pe-area:focus-visible { box-shadow: 0 0 0 2px var(--u-tx2); }
+.cf-btns .pe-left { margin-right: auto; }
+.cf-btns .pe-save { font-weight: 600; }
+
+.st-reference { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.st-reference .st-sel select { width: 214px; }
+.st-reference .st-text { flex: 1 1 270px; min-width: 0; }
+.st-reference:disabled select { opacity: .45; cursor: default; }
+.st-reference output { font-size: 13px; color: var(--u-mut); overflow-wrap: anywhere; }
+.st-reference input + output { flex-basis: 100%; }

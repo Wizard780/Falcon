@@ -313,6 +313,83 @@ describe('HistoryManager toggle, crash recovery, and transaction performance', (
     expect(loaded!.doc.textContent).toContain('crucial mid-round block');
   });
 
+  /** The crash journal's one promise: its steps, replayed onto its base, give back the doc as it is now. */
+  async function expectJournalReplays(docKey: string, live: PMNode) {
+    await tick(80);
+    const j = await store.loadJournal(docKey);
+    if (!j) return; // nothing journaled since the last base: the base is the doc
+    expect(replayJournal(unpackDocFromHistory(j.baseDoc, j.baseMedia), j.batches).doc.toJSON()).toEqual(live.toJSON());
+  }
+
+  it('keeps the journal in line with its base when typing goes on while a snapshot is written', async () => {
+    const info = { name: 'Race', path: '/x/Race.docx' };
+    const doc = makeDoc([['tag', 'Tag'], ['normal', 'Body']]);
+    await mgr.onOpen(1, doc, info);
+    let state = createState(doc);
+    const type = (text: string) => {
+      const tr = state.tr.insertText(text, state.doc.content.size - 1);
+      state = state.apply(tr);
+      mgr.recordTransaction(1, tr, () => state.doc, () => info);
+    };
+    type(' one');
+    const snap = mgr.snapshotNow(1, () => state.doc, info, 'save');
+    type(' two'); // lands while the snapshot is on its way to disk
+    mgr.flushAllJournals();
+    await snap;
+    type(' three');
+    mgr.flushAllJournals();
+    await expectJournalReplays(docKeyForPath(info.path), state.doc);
+    const j = await store.loadJournal(docKeyForPath(info.path));
+    expect(j?.batches.flatMap((b: { steps: unknown[] }) => b.steps)).toHaveLength(2); // ' two' and ' three', on the save's base
+  });
+
+  it('starts over from a fresh base after Version history is turned off and back on', async () => {
+    const info = { name: 'Toggle', path: '/x/Toggle.docx' };
+    const doc = makeDoc([['normal', 'Body']]);
+    await mgr.onOpen(1, doc, info);
+    let state = createState(doc);
+    const type = (text: string) => {
+      const tr = state.tr.insertText(text, state.doc.content.size - 1);
+      state = state.apply(tr);
+      mgr.recordTransaction(1, tr, () => state.doc, () => info);
+    };
+    type(' a');
+    mgr.flushAllJournals();
+    setPref(P.versionHistory, false);
+    type(' unjournaled');
+    setPref(P.versionHistory, true);
+    type(' b');
+    mgr.flushAllJournals();
+    await expectJournalReplays(docKeyForPath(info.path), state.doc);
+    // the next snapshot is the new base, and journaling picks up from it
+    await mgr.snapshotNow(1, () => state.doc, info, 'auto');
+    type(' c');
+    mgr.flushAllJournals();
+    await expectJournalReplays(docKeyForPath(info.path), state.doc);
+    expect((await store.loadJournal(docKeyForPath(info.path)))?.batches).toHaveLength(1);
+  });
+
+  it('journals the steps plugins append, so a whole-line Cut replays exactly', async () => {
+    const { createView } = await import('../src/editor/editor');
+    const info = { name: 'Cut', path: '/x/Cut.docx' };
+    const doc = makeDoc([['normal', 'one'], ['normal', 'two'], ['normal', 'three']]);
+    await mgr.onOpen(1, doc, info);
+    const mount = document.body.appendChild(document.createElement('div'));
+    const view = createView(mount, () => {}, doc, (tr, v) => mgr.recordTransaction(1, tr, () => v.state.doc, () => info));
+    let appended = 0;
+    const { Plugin } = await import('prosemirror-state');
+    // a plugin that tidies up after every edit, the way Cut drops the empty line it leaves
+    view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, new Plugin({
+      appendTransaction: (trs, _old, st) => (trs.some((t) => t.docChanged && !t.getMeta('tidy')) ? (appended++, st.tr.insertText('!', 1).setMeta('tidy', true)) : null),
+    })] }));
+    view.dispatch(view.state.tr.insertText('X', view.state.doc.content.size - 1));
+    expect(appended).toBe(1);
+    mgr.flushAllJournals();
+    await expectJournalReplays(docKeyForPath(info.path), view.state.doc);
+    view.destroy();
+    mount.remove();
+  });
+
   it('handles 1,000 typing transactions with negligible overhead', () => {
     const doc = makeDoc([['normal', '']]);
     let state = createState(doc);

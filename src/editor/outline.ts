@@ -2,33 +2,65 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { levelOf, type ParaStyle } from './schema';
 import { norm } from './find';
 
-export type OutlineItem = { pos: number; level: number; text: string; style: ParaStyle; cards: number; hasKids: boolean };
+export type OutlineItem = { pos: number; level: number; text: string; style: ParaStyle; cards: number; hasKids: boolean; key: string; cite?: string };
 
-const outlineCache = new WeakMap<PMNode, OutlineItem[]>();
-const docWordsCache = new WeakMap<PMNode, number>();
-const paraWordsCache = new WeakMap<PMNode, number>();
+/**
+ * Headings in document order, each with the number of cards (tags/analytics) under it. `key` names the
+ * heading by its text and the headings above it (plus a count among same-named siblings), so a fold
+ * follows "Answers under Link" and not every "Answers" in the file, and survives typing above it.
+ */
+const outlines = new WeakMap<PMNode, OutlineItem[]>();
+/** buildOutline, once per doc: the same doc gives the same array, so lists keyed on it don't redraw. */
+export function outlineOf(doc: PMNode): OutlineItem[] {
+  let items = outlines.get(doc);
+  if (!items) outlines.set(doc, (items = buildOutline(doc)));
+  return items;
+}
 
-/** Headings in document order, each with the number of cards (tags/analytics) under it. */
 export function buildOutline(doc: PMNode): OutlineItem[] {
-  const hit = outlineCache.get(doc);
+  const hit = outlines.get(doc);
   if (hit) return hit;
   const items: OutlineItem[] = [];
   const stack: OutlineItem[] = [];
+  const seen: Map<string, number>[] = [new Map()];
+  let tag: OutlineItem | null = null; // a tag still waiting for its cite: the cite-styled text of the first paragraph under it
   doc.forEach((node, pos) => {
     const style = node.attrs.style as ParaStyle;
     const level = levelOf(node);
-    if (!level) return;
-    const item: OutlineItem = { pos, level, text: node.textContent.trim(), style, cards: 0, hasKids: false };
-    while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+    if (!level) {
+      if (tag && node.isTextblock && style !== 'undertag' && node.textContent.trim()) { tag.cite = citeOf(node); tag = null; }
+      return;
+    }
+    const text = node.textContent.trim();
+    while (stack.length && stack[stack.length - 1].level >= level) { stack.pop(); seen.pop(); }
+    const parent = stack[stack.length - 1];
+    const under = seen[seen.length - 1];
+    const name = `${level}:${text}`;
+    const n = under.get(name) ?? 0;
+    under.set(name, n + 1);
+    const item: OutlineItem = { pos, level, text, style, cards: 0, hasKids: false, key: `${parent ? parent.key + '/' : ''}${name}#${n}` };
+    seen.push(new Map());
     for (const s of stack) {
       s.hasKids = true;
       if (level === 4) s.cards++;
     }
     stack.push(item);
     items.push(item);
+    tag = level === 4 ? item : null;
   });
-  outlineCache.set(doc, items);
+  outlines.set(doc, items);
   return items;
+}
+
+/** The first run of cite-styled text in a paragraph ("Bulletin '25"), or undefined. */
+function citeOf(para: PMNode): string | undefined {
+  let s = '', done = false;
+  para.forEach((t) => {
+    if (done) return;
+    if (t.marks.some((m) => m.type.name === 'cite')) s += t.text ?? '';
+    else if (s.trim()) done = true;
+  });
+  return s.trim().replace(/\s+/g, ' ') || undefined;
 }
 
 /** Index of the outline item that contains pos (the last heading at or before it). */
@@ -42,43 +74,55 @@ export function currentItem(items: OutlineItem[], pos: number): number {
 }
 
 /** Words a reader would say: tags and analytics, cites, and highlighted body text (not pockets/hats/blocks). */
-export function readWords(doc: PMNode): number {
-  const hit = docWordsCache.get(doc);
-  if (hit !== undefined) return hit;
-  let n = 0;
+export const readWords = (doc: PMNode): number => { const r = readSplit(doc); return r.cards + r.tags; };
+
+/** The read words split by how fast they're read: highlighted card text, and tags, analytics and cites. */
+export type ReadSplit = { cards: number; tags: number };
+const docSplits = new WeakMap<PMNode, ReadSplit>();
+export function readSplit(doc: PMNode): ReadSplit {
+  const hit = docSplits.get(doc);
+  if (hit) return hit;
+  const r: ReadSplit = { cards: 0, tags: 0 };
   doc.forEach((para) => {
-    let w = paraWordsCache.get(para);
-    if (w === undefined) {
-      // a table's highlighted and cited text is read too
-      if (!para.isTextblock) {
-        let tw = 0;
-        para.descendants((p) => { if (p.isTextblock) tw += bodyWords(p); return !p.isTextblock; });
-        w = tw;
-      } else {
-        const level = levelOf(para);
-        if (level === 4) w = count(para.textContent);
-        else if (level > 0) w = 0;
-        else w = bodyWords(para);
-      }
-      paraWordsCache.set(para, w);
-    }
-    n += w;
+    let s = splits.get(para);
+    if (!s) splits.set(para, (s = splitOf(para)));
+    r.cards += s.cards;
+    r.tags += s.tags;
   });
-  docWordsCache.set(doc, n);
-  return n;
+  docSplits.set(doc, r);
+  return r;
 }
-function bodyWords(para: PMNode): number {
-  let buf = '';
+/** Each top-level child's share, by node: an edit keeps every paragraph it didn't touch, so a key recounts one, not 15k. */
+const splits = new WeakMap<PMNode, ReadSplit>();
+function splitOf(para: PMNode): ReadSplit {
+  const r: ReadSplit = { cards: 0, tags: 0 };
+  const body = (p: PMNode) => { const [all, cites] = bodyWords(p); r.tags += cites; r.cards += all - cites; };
+  // a table's highlighted and cited text is read too
+  if (!para.isTextblock) { para.descendants((p) => { if (p.isTextblock) body(p); return !p.isTextblock; }); return r; }
+  const level = levelOf(para);
+  if (level === 4) r.tags += count(para.textContent);
+  else if (level === 0) body(para);
+  return r;
+}
+/** [read words, how many of them are cite words] in one body paragraph. */
+function bodyWords(para: PMNode): [number, number] {
+  let buf = '', cite = '';
   para.forEach((t) => {
-    const read = t.marks.some((m) => m.type.name === 'highlight' || m.type.name === 'cite');
+    const isCite = t.marks.some((m) => m.type.name === 'cite');
+    const read = isCite || t.marks.some((m) => m.type.name === 'highlight');
     buf += read ? (t.text ?? '') : ' ';
+    cite += isCite ? (t.text ?? '') : ' ';
   });
-  return count(buf);
+  const all = count(buf);
+  return [all, Math.min(all, count(cite))];
 }
+/** Seconds to read `r` at `cardWpm`, with tags, analytics and cites at `tagWpm` (0: the card speed). */
+export const readSeconds = (r: ReadSplit, cardWpm: number, tagWpm = 0) => (r.cards / cardWpm + r.tags / (tagWpm || cardWpm)) * 60;
 const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu;
 function count(s: string): number {
-  let n = 0;
-  let inWord = false;
+  if (!s) return 0;
+  // Single-pass zero-allocation ASCII fast path matching [A-Za-z0-9][A-Za-z0-9'.-]*, with Unicode regex fallback
+  let n = 0, inWord = false;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c >= 128) return (s.match(WORD_RE) ?? []).length;
