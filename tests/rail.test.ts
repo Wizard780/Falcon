@@ -102,3 +102,48 @@ describe('the Resizable rail setting', () => {
     expect(localStorage.getItem('falcon.rail')).toBe('240');
   });
 });
+
+describe('the Tabroom & Caselist rail button', () => {
+  const debateBtn = (el: Element) => el.querySelector('.fs-b.debate-b') as HTMLButtonElement;
+  const animEnd = (animationName: string) => Object.assign(new Event('animationend', { bubbles: true }), { animationName });
+
+  it('has no notification dot even when signed in with an active round', async () => {
+    await freshStorage({
+      'falcon.debate.activeRound': JSON.stringify({
+        id: 'r1', tournament: 'TOC', round: 'Round 1', side: 'Aff', opponent: 'Westwood AB', judge: 'Alex Kim',
+      }),
+    });
+    const app = await mountApp({
+      debate: {
+        authStatus: async () => ({ ok: true, loggedIn: true, email: 'debater@example.com' }),
+        getParadigm: async () => ({ ok: true, found: false, candidates: [] }),
+      },
+    });
+    const btn = debateBtn(app.el);
+    expect(btn).not.toBeNull();
+    expect(btn.querySelector('.db-rail-dot')).toBeNull();
+    expect(btn.querySelector('i')).toBeNull();
+    expect(btn.querySelectorAll('.globe-m')).toHaveLength(3);
+  });
+
+  it('spins the globe meridians once on hover and clears when globe-cross finishes', async () => {
+    const app = await mountApp();
+    const btn = debateBtn(app.el);
+    expect(btn.hasAttribute('data-spin')).toBe(false);
+    await app.act(() => { btn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); });
+    expect(btn.hasAttribute('data-spin')).toBe(true);
+    // ignore unrelated animation ends until the crossing meridian lands
+    await app.act(() => { btn.querySelector('.globe-m-in')!.dispatchEvent(animEnd('globe-in')); });
+    expect(btn.hasAttribute('data-spin')).toBe(true);
+    await app.act(() => { btn.querySelector('.globe-m-left')!.dispatchEvent(animEnd('globe-cross')); });
+    expect(btn.hasAttribute('data-spin')).toBe(false);
+  });
+
+  it('does not start the globe spin when Reduce motion is on', async () => {
+    await freshStorage({ 'falcon.reduceMotion': 'on' });
+    const app = await mountApp();
+    const btn = debateBtn(app.el);
+    await app.act(() => { btn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false })); });
+    expect(btn.hasAttribute('data-spin')).toBe(false);
+  });
+});
