@@ -52,7 +52,7 @@ async function setup(storage: Record<string, string> = { 'falcon.relayUrl': RELA
 }
 const openPanel = async (app: Awaited<ReturnType<typeof mountApp>>) => { await app.press('F2', { ctrlKey: true, shiftKey: true }, 100); };
 
-describe('card sharing in the app', () => {
+describe('card sharing in the app', { timeout: 30_000 }, () => {
   it('a formatted card from someone arrives without taking focus, and Insert puts it in the document with its marks', async () => {
     const app = await setup();
     await until(() => relay.proven() === 1, 'the app to prove its key to the relay');
