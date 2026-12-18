@@ -24,45 +24,122 @@ export type FileHit = {
   hidden?: number;
 };
 
-const SEP = /[\\/]/;
-const base = (p: string) => p.split(SEP).pop() ?? p;
-export const stripDocx = (n: string) => n.replace(/\.docx$/i, '');
+const lastSep = (p: string, from = p.length - 1) => Math.max(p.lastIndexOf('/', from), p.lastIndexOf('\\', from));
+const base = (p: string) => { const i = lastSep(p); return i >= 0 ? p.slice(i + 1) : p; };
+export const stripDocx = (n: string) => (n.length >= 5 && n.slice(-5).toLowerCase() === '.docx' ? n.slice(0, -5) : n);
 /** The folder a file sits in, as one name ("Aff"), not a path. */
-export const parentName = (p: string) => { const parts = p.split(SEP); return parts.length > 1 ? parts[parts.length - 2] : ''; };
+export const parentName = (p: string) => {
+  const i = lastSep(p);
+  return i > 0 ? p.slice(lastSep(p, i - 1) + 1, i) : '';
+};
 
-const flat = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+const flat = (p: string) => {
+  const s = p.includes('\\') ? p.replace(/\\/g, '/') : p;
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return end === s.length ? s : s.slice(0, end);
+};
 /** A test for whether a path is hidden: it's one of `hidden`, or inside a folder that is. */
 export function hiddenTest(hidden: readonly string[]) {
+  if (!hidden.length) return () => false;
   const dirs = hidden.map(flat);
-  return (path: string) => { const p = flat(path); return dirs.some((d) => p === d || p.startsWith(`${d}/`)); };
+  const prefixes = dirs.map((d) => `${d}/`);
+  return (path: string) => {
+    const p = flat(path);
+    for (let i = 0; i < dirs.length; i++) if (p === dirs[i] || p.startsWith(prefixes[i])) return true;
+    return false;
+  };
 }
 
 /** Is `path` somewhere inside folder `dir` (not `dir` itself)? Either slash counts. */
 export const isUnder = (path: string, dir: string) => flat(path).startsWith(`${flat(dir)}/`);
-/** The folder a path sits in, as a path ('' at the top). */
-const parentPath = (p: string) => p.slice(0, Math.max(0, flat(p).lastIndexOf('/')));
-const trimSep = (p: string) => p.replace(/[\\/]+$/, '');
+/** The folder a path sits in, as a slash-normalized path ('' at the top). */
+const parentPath = (p: string) => {
+  const f = flat(p);
+  let i = f.lastIndexOf('/');
+  while (i > 0 && f.charCodeAt(i - 1) === 47) i--;
+  return i > 0 ? f.slice(0, i) : '';
+};
+const trimSep = (p: string) => {
+  let end = p.length;
+  while (end > 0) {
+    const c = p.charCodeAt(end - 1);
+    if (c !== 47 && c !== 92) break;
+    end--;
+  }
+  return end === p.length ? p : p.slice(0, end);
+};
 
 /**
  * Every folder that holds an indexed file, from each search folder down, keyed by its slash-normalized path. A folder
  * counts every file under it, and its `when` is the newest of them. Hidden paths, and folders left empty by them, are out.
  */
 export function folderIndex(files: readonly { path: string; mtime: number; root?: string }[], roots: readonly string[] = [], hidden: readonly string[] = []) {
-  const gone = hiddenTest(hidden);
-  const tops = [...new Set([...roots, ...files.map((f) => f.root ?? '')].filter(Boolean).map(trimSep))].sort((a, b) => b.length - a.length);
+  const gone = hidden.length ? hiddenTest(hidden) : null;
+  const topSet = new Set<string>();
+  for (let i = 0; i < roots.length; i++) if (roots[i]) topSet.add(trimSep(roots[i]));
+  for (let i = 0; i < files.length; i++) { const r = files[i].root; if (r) topSet.add(trimSep(r)); }
+  const tops = [...topSet]
+    .sort((a, b) => b.length - a.length)
+    .map((raw) => {
+      const fl = flat(raw);
+      return { raw, fl, prefix: `${fl}/`, stop: fl.length, source: base(raw) };
+    });
+  // fast O(1) root lookup when no search folder is nested inside another (the normal case)
+  const nested = tops.some((a, i) => tops.some((b, j) => i !== j && a.fl.startsWith(b.prefix)));
+  const byRoot = nested ? null : new Map(tops.map((t) => [t.raw, t]));
   const out = new Map<string, FileHit>();
-  for (const f of files) {
-    if (gone(f.path)) continue;
-    const top = tops.find((r) => isUnder(f.path, r));
-    if (!top) continue;
-    const source = base(top), stop = flat(top).length, fp = flat(f.path);
-    // walk up from the file's folder to its search folder; flat() only swaps slashes, so indexes match the real path
-    for (let at = fp.lastIndexOf('/'); at >= stop; at = fp.lastIndexOf('/', at - 1)) {
-      const p = f.path.slice(0, at), k = flat(p);
-      const d = out.get(k);
-      if (d) { d.count! += 1; d.when = Math.max(d.when, f.mtime); continue; }
-      out.set(k, { key: `d:${p}`, name: base(p), folder: at === stop ? '' : parentName(p), path: p, kind: 'folder', when: f.mtime, count: 1, source });
+  const parentOf = new Map<FileHit, FileHit | null>();
+  for (let fi = 0; fi < files.length; fi++) {
+    const f = files[fi];
+    const fp = flat(f.path);
+    if (gone && gone(fp)) continue;
+    let top = byRoot && f.root ? byRoot.get(f.root) ?? byRoot.get(trimSep(f.root)) : undefined;
+    if (!top || !fp.startsWith(top.prefix)) {
+      top = undefined;
+      for (let ti = 0; ti < tops.length; ti++) {
+        if (fp.startsWith(tops[ti].prefix)) { top = tops[ti]; break; }
+      }
     }
+    if (!top) continue;
+    const mtime = f.mtime, stop = top.stop;
+    const leafAt = fp.lastIndexOf('/');
+    if (leafAt < stop) continue;
+    const leafKey = leafAt > 0 && fp.charCodeAt(leafAt - 1) === 47 ? flat(fp.slice(0, leafAt)) : fp.slice(0, leafAt);
+    const existing = out.get(leafKey);
+    if (existing) {
+      // leaf folder and all its ancestors already exist: update counts and mtimes without slicing paths
+      let cur: FileHit | null | undefined = existing;
+      while (cur) {
+        cur.count! += 1;
+        if (mtime > cur.when) cur.when = mtime;
+        cur = parentOf.get(cur);
+      }
+      continue;
+    }
+    // walk up from the file's folder to its search folder; flat() only swaps slashes, so indexes match the real path
+    let child: FileHit | null = null;
+    for (let at = leafAt; at >= stop; at = at > 0 ? fp.lastIndexOf('/', at - 1) : -1) {
+      const k = at > 0 && fp.charCodeAt(at - 1) === 47 ? flat(fp.slice(0, at)) : fp.slice(0, at);
+      const d = out.get(k);
+      if (d) {
+        if (child) parentOf.set(child, d);
+        let cur: FileHit | null | undefined = d;
+        while (cur) {
+          cur.count! += 1;
+          if (mtime > cur.when) cur.when = mtime;
+          cur = parentOf.get(cur);
+        }
+        child = null;
+        break;
+      }
+      const p = f.path.slice(0, at);
+      const hit: FileHit = { key: `d:${p}`, name: base(p), folder: at === stop ? '' : parentName(p), path: p, kind: 'folder', when: mtime, count: 1, source: top.source };
+      out.set(k, hit);
+      if (child) parentOf.set(child, hit);
+      child = hit;
+    }
+    if (child) parentOf.set(child, null);
   }
   return out;
 }
@@ -73,8 +150,8 @@ const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompar
 export function folderChildren(index: Map<string, FileHit>, files: readonly { path: string }[], dir: string | null) {
   const d = dir === null ? null : flat(dir);
   // a search folder is the only kind with no parent name
-  const folders = [...index.values()].filter((h) => (d === null ? !h.folder : flat(parentPath(h.path!)) === d)).sort(byName);
-  const inside = d === null ? [] : files.filter((f) => flat(parentPath(f.path)) === d);
+  const folders = [...index.values()].filter((h) => (d === null ? !h.folder : parentPath(h.path!) === d)).sort(byName);
+  const inside = d === null ? [] : files.filter((f) => parentPath(f.path) === d);
   return { folders, files: inside };
 }
 
@@ -115,36 +192,97 @@ export function collectHits(
   pinned: readonly string[] = [],
   hidden: readonly string[] = [],
 ): FileHit[] {
-  const gone = hiddenTest(hidden);
-  const seen = new Set<string>();
+  const gone = hidden.length ? hiddenTest(hidden) : null;
+  const seenPath = new Set<string>();
+  const seenName = new Set<string>();
   const out: FileHit[] = [];
   const add = (h: FileHit) => {
-    const k = h.path ? `p:${h.path}` : `n:${h.name}`;
-    if (seen.has(k)) return;
-    seen.add(k);
+    const s = h.path ? seenPath : seenName;
+    const k = h.path ?? h.name;
+    if (s.has(k)) return;
+    s.add(k);
     out.push(h);
   };
-  for (const d of open) add({ key: `o${d.id}`, name: d.name, folder: d.path ? parentName(d.path) : '', path: d.path, docId: d.id, kind: 'open', when: Infinity });
-  for (const r of recents) if (!r.path || !gone(r.path)) add({ key: `r:${r.path ?? r.name}`, name: r.name, folder: r.folder, path: r.path, kind: 'recent', when: r.when });
-  for (const f of files) if (!gone(f.path)) add({ key: `f:${f.path}`, name: stripDocx(base(f.path)), folder: parentName(f.path), path: f.path, kind: 'file', when: f.mtime, source: f.root ? base(f.root.replace(/[\\/]+$/, '')) : undefined });
+  for (let i = 0; i < open.length; i++) {
+    const d = open[i];
+    add({ key: `o${d.id}`, name: d.name, folder: d.path ? parentName(d.path) : '', path: d.path, docId: d.id, kind: 'open', when: Infinity });
+  }
+  for (let i = 0; i < recents.length; i++) {
+    const r = recents[i];
+    if (!r.path || !gone || !gone(r.path)) add({ key: `r:${r.path ?? r.name}`, name: r.name, folder: r.folder, path: r.path, kind: 'recent', when: r.when });
+  }
+  const rootInfo = new Map<string, { trimmed: string; source: string }>();
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const p = f.path;
+    if (gone && gone(p)) continue;
+    let source: string | undefined;
+    if (f.root) {
+      let info = rootInfo.get(f.root);
+      if (!info) {
+        const trimmed = trimSep(f.root);
+        info = { trimmed, source: base(trimmed) };
+        rootInfo.set(f.root, info);
+      }
+      source = info.source;
+    }
+    if (seenPath.has(p)) continue;
+    seenPath.add(p);
+    const s1 = lastSep(p);
+    const fname = s1 >= 0 ? p.slice(s1 + 1) : p;
+    const folder = s1 > 0 ? p.slice(lastSep(p, s1 - 1) + 1, s1) : '';
+    out.push({ key: `f:${p}`, name: stripDocx(fname), folder, path: p, kind: 'file', when: f.mtime, source });
+  }
   if (!starred.length && !pinned.length) return out;
   const stars = new Set(starred), pins = new Set(pinned);
-  const marked = (h: FileHit) => !!h.path && (stars.has(h.path) || pins.has(h.path));
   // a copy is the same path inside another search folder (Dropbox/DA/x and Team Dropbox/DA/x), not just the same name
-  const roots = [...new Set(files.map((f) => f.root?.replace(/[\\/]+$/, '')).filter((r): r is string => !!r))].sort((a, b) => b.length - a.length);
+  const roots = [...new Set([...rootInfo.values()].map((v) => v.trimmed))].sort((a, b) => b.length - a.length);
   const rel = (p?: string) => {
-    const r = p && roots.find((r) => p.startsWith(r) && SEP.test(p[r.length] ?? ''));
-    return r ? p.slice(r.length + 1).replace(/\\/g, '/').toLowerCase() : undefined;
+    if (!p) return undefined;
+    for (let i = 0; i < roots.length; i++) {
+      const r = roots[i];
+      if (p.startsWith(r)) {
+        const ch = p.charCodeAt(r.length);
+        if (ch === 47 || ch === 92) {
+          const sub = p.slice(r.length + 1);
+          return (sub.includes('\\') ? sub.replace(/\\/g, '/') : sub).toLowerCase();
+        }
+      }
+    }
+    return undefined;
   };
-  const mark = new Map(out.filter(marked).map((h) => [h, { ...h, starred: stars.has(h.path!) || undefined, pinned: pins.has(h.path!) || undefined, hidden: 0 }]));
-  const byRel = new Map([...mark.values()].flatMap((h) => { const k = rel(h.path); return k ? [[k, h] as const] : []; }));
+  const mark = new Map<FileHit, FileHit>();
+  const byRel = new Map<string, FileHit>();
+  const byRelFirst = new Set<number>();
+  for (let i = 0; i < out.length; i++) {
+    const h = out[i];
+    if (!h.path || (!stars.has(h.path) && !pins.has(h.path))) continue;
+    const m: FileHit = { ...h, starred: stars.has(h.path) || undefined, pinned: pins.has(h.path) || undefined, hidden: 0 };
+    mark.set(h, m);
+    const rk = rel(h.path);
+    if (rk) {
+      byRel.set(rk, m);
+      const bi = rk.lastIndexOf('/');
+      if (bi + 1 < rk.length) byRelFirst.add(rk.charCodeAt(bi + 1));
+    }
+  }
   const top: FileHit[] = [], rest: FileHit[] = [];
-  for (const h of out) {
+  for (let i = 0; i < out.length; i++) {
+    const h = out[i];
     const m = mark.get(h);
     if (m) { (m.pinned ? top : rest).push(m); continue; }
-    const k = h.kind !== 'open' ? rel(h.path) : undefined;
-    const twin = k ? byRel.get(k) : undefined;
-    if (twin) twin.hidden! += 1; else rest.push(h);
+    if (h.kind !== 'open' && h.path && byRel.size) {
+      const p = h.path;
+      const s1 = lastSep(p);
+      const c = s1 + 1 < p.length ? p.charCodeAt(s1 + 1) : 0;
+      const lc = c >= 65 && c <= 90 ? c + 32 : c;
+      if (c >= 128 || byRelFirst.has(lc)) {
+        const rk = rel(p);
+        const twin = rk ? byRel.get(rk) : undefined;
+        if (twin) { twin.hidden! += 1; continue; }
+      }
+    }
+    rest.push(h);
   }
   return [...top, ...rest];
 }

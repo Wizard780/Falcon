@@ -1,13 +1,13 @@
 /* Mod-Shift-Space and Cmd-K, one look: a launcher high over the page (search row, results, key hints), a light scrim so a
-   peeked heading still reads below it. It fades in, lifts 10px and sharpens from a 4px blur. */
-.cc-back { position: fixed; inset: 0; z-index: 3050; background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: cc-fade 150ms ease-out; }
+   peeked heading still reads below it. It fades and lifts cleanly on the compositor thread. */
+.cc-back { position: fixed; inset: 0; z-index: 3050; background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: cc-fade 120ms ease-out; }
 .cc-back[hidden], .cc-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; }
 .cc { position: fixed; top: 12vh; left: 50%; width: min(600px, 92vw); max-height: min(540px, 76vh); transform: translateX(-50%); display: flex; flex-direction: column;
   border-radius: 16px; overflow: hidden; background: var(--u-pop); color: var(--u-tx); font-family: var(--ui-font); user-select: none;
   box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 24px 60px -12px rgba(0, 0, 0, calc(.6 * var(--u-sh)));
-  animation: cc-in 200ms cubic-bezier(.22, 1, .36, 1); }
+  animation: cc-in 140ms cubic-bezier(.22, 1, .36, 1); }
 @keyframes cc-fade { from { opacity: 0; } }
-@keyframes cc-in { from { opacity: 0; translate: 0 10px; scale: .98; filter: blur(4px); } }
+@keyframes cc-in { from { opacity: 0; translate: 0 6px; scale: .985; } }
 .reduce-motion .cc-back, .reduce-motion .cc { animation: none; }
 @media (prefers-reduced-motion: reduce) { .cc-back, .cc { animation: none !important; } .cc-act, .cc-fold { transition: none !important; } }
 .cc svg { flex: none; }

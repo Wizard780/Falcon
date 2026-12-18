@@ -66,6 +66,7 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
   const restore = useRef<(() => void) | null>(null);
   // .docx files in the folders Settings > File search allows (desktop only)
   const [indexed, setIndexed] = useState<IndexedFile[]>([]);
+  const indexedVer = useRef(-1);
   const peeked = useRef(false);
   const committedRef = useRef(false);
   const peekDocIdRef = useRef<number | undefined>(undefined);
@@ -97,12 +98,21 @@ export const CommandCenter = memo(function CommandCenter(props: { open: boolean;
     restore.current = props.saveScroll();
     inputRef.current?.focus();
     let live = true;
-    void bridge.indexedFiles?.().then((f) => live && setIndexed(f), () => {});
+    if (bridge.indexedFilesSince) {
+      void bridge.indexedFilesSince(indexedVer.current).then((res) => {
+        if (!live) return;
+        indexedVer.current = res.version;
+        if (res.files !== null) setIndexed(res.files);
+      }, () => {});
+    } else {
+      void bridge.indexedFiles?.().then((f) => live && setIndexed(f), () => {});
+    }
     // centered over the page, like CardMirror centers it over the active pane
     const fit = () => {
       const r = document.querySelector('.f-scroll')?.getBoundingClientRect();
       const avail = r && r.width > 0 ? r.width : innerWidth, mid = r && r.width > 0 ? r.left + r.width / 2 : innerWidth / 2;
-      setPlace({ left: Math.round(mid), width: Math.round(Math.max(280, Math.min(620, avail - 24))) });
+      const next = { left: Math.round(mid), width: Math.round(Math.max(280, Math.min(620, avail - 24))) };
+      setPlace((p) => (p && p.left === next.left && p.width === next.width ? p : next));
     };
     fit();
     addEventListener('resize', fit);

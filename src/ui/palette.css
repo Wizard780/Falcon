@@ -1,14 +1,15 @@
 /* Cmd-K file search, in the command center's look (command-center.css): one search row over one list, high like a launcher */
 .pk-back { position: fixed; inset: 0; z-index: 3050; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh;
-  background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: pk-fade 150ms ease-out; }
+  background: rgba(0, 0, 0, calc(.22 * var(--u-sh))); -webkit-app-region: no-drag; animation: pk-fade 120ms ease-out; }
 .pk-back[hidden], .pk-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .pk { width: min(600px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: min(540px, 76vh); border-radius: 16px; overflow: hidden;
-  background: var(--u-pop); color: var(--u-tx); user-select: none; animation: pk-lift 200ms cubic-bezier(.22, 1, .36, 1);
+  background: var(--u-pop); color: var(--u-tx); user-select: none; animation: pk-lift 140ms cubic-bezier(.22, 1, .36, 1);
   box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 24px 60px -12px rgba(0, 0, 0, calc(.6 * var(--u-sh))); }
 .reduce-motion .pk-back, .reduce-motion .pk { animation: none; }
 @media (prefers-reduced-motion: reduce) { .pk-back, .pk { animation: none !important; } .pk-chev { transition: none !important; } }
 @keyframes pk-fade { from { opacity: 0; } }
-@keyframes pk-lift { from { opacity: 0; translate: 0 10px; scale: .98; filter: blur(4px); } }
+/* compositor-only (no filter: blur, which fails Blink compositing and stalls the modal on the main thread) */
+@keyframes pk-lift { from { opacity: 0; translate: 0 6px; scale: .985; } }
 .pk svg { width: 16px; height: 16px; flex: none; }
 .pk-search { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; border-bottom: 1px solid var(--u-line); color: var(--u-mut); cursor: text; }
 .pk-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--u-tx); font: 15px var(--ui-font); }

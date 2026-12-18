@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { bridge, type IndexedFile } from '../editor/host';
 import { collectHits, folderChildren, folderIndex, folderTrail, isUnder, rankHits, shortDate, type FileHit } from './file-search';
 import type { Recent } from './recents';
@@ -37,6 +37,33 @@ function Roll({ text }: { text: string }) {
   return <span className="pk-roll">{[...text].map((c, i) => <span key={`${i}${c}`} data-d={/\d/.test(c) || undefined}>{c}</span>)}</span>;
 }
 
+const EMPTY_HITS: FileHit[] = [];
+const EMPTY_INDEX = new Map<string, FileHit>();
+const EMPTY_MTIME = new Map<string, number>();
+const EMPTY_BY_PATH = new Map<string | undefined, FileHit>();
+const EMPTY_KIDS: { folders: FileHit[]; files: IndexedFile[] } = { folders: [], files: [] };
+const EMPTY_TRAIL: { name: string; path: string | null }[] = [{ name: 'Files', path: null }];
+
+const sameStrings = (a: readonly string[], b: readonly string[]) =>
+  a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+const sameDocs = (a: readonly { id: number; name: string; path?: string }[], b: readonly { id: number; name: string; path?: string }[]) =>
+  a === b || (a.length === b.length && a.every((x, i) => x.id === b[i].id && x.name === b[i].name && x.path === b[i].path));
+const sameFiles = (a: readonly IndexedFile[], b: readonly IndexedFile[]) =>
+  a === b || (a.length === b.length && a.every((x, i) => x.path === b[i].path && x.mtime === b[i].mtime && x.root === b[i].root));
+
+/** Like useMemo, but while `active` is false it does zero work and keeps the last value so reopening is instant. */
+function useOpenMemo<T>(active: boolean, compute: () => T, deps: readonly unknown[], empty: T): T {
+  const cache = useRef<{ deps: readonly unknown[]; value: T } | null>(null);
+  if (!active) return cache.current ? cache.current.value : empty;
+  const prev = cache.current;
+  if (prev && prev.deps.length === deps.length && prev.deps.every((d, i) => Object.is(d, deps[i]))) {
+    return prev.value;
+  }
+  const value = compute();
+  cache.current = { deps, value };
+  return value;
+}
+
 /** Cmd-K: search open documents, recent files and the folders allowed in Settings, and open one; or browse those folders. */
 export const Palette = memo(function Palette(props: {
   open: boolean;
@@ -72,6 +99,7 @@ export const Palette = memo(function Palette(props: {
   const focus = useRef<string | null>(null); // going up: the folder we came out of, to put the cursor on
   const timers = useRef<number[]>([]);
   const lifted = useRef<HTMLElement | null>(null); // the row name hidden while its copy glides up
+  const filesVer = useRef(-1);
   // stop any move between folders: its timers, its gliding copy, and show the name it lifted
   const settle = () => {
     timers.current.forEach(clearTimeout);
@@ -94,28 +122,60 @@ export const Palette = memo(function Palette(props: {
     setPhase('');
     setMenu(false);
     settle();
-    setStarred(loadStarred());
-    setPinned(loadPinned());
-    setHidden(loadHidden());
+    const nextStarred = loadStarred(), nextPinned = loadPinned(), nextHidden = loadHidden();
+    setStarred((prev) => (sameStrings(prev, nextStarred) ? prev : nextStarred));
+    setPinned((prev) => (sameStrings(prev, nextPinned) ? prev : nextPinned));
+    setHidden((prev) => (sameStrings(prev, nextHidden) ? prev : nextHidden));
     inputRef.current?.focus();
     let live = true;
-    void bridge.indexFolders?.().then((f) => { if (live) { setFolders(f.length); setRoots(f.filter((x) => !x.missing).map((x) => x.path)); } }, () => {});
-    void bridge.indexedFiles?.().then((f) => live && setFiles(f), () => {});
+    void bridge.indexFolders?.().then((f) => {
+      if (!live) return;
+      setFolders(f.length);
+      const nextRoots = f.filter((x) => !x.missing).map((x) => x.path);
+      setRoots((prev) => (sameStrings(prev, nextRoots) ? prev : nextRoots));
+    }, () => {});
+    if (bridge.indexedFilesSince) {
+      void bridge.indexedFilesSince(filesVer.current).then((res) => {
+        if (!live) return;
+        filesVer.current = res.version;
+        if (res.files !== null) setFiles(res.files);
+      }, () => {});
+    } else {
+      void bridge.indexedFiles?.().then((f) => {
+        if (live) setFiles((prev) => (sameFiles(prev, f) ? prev : f));
+      }, () => {});
+    }
     return () => { live = false; };
   }, [open]);
-  useEffect(() => settle, [open]);
+  useEffect(() => {
+    settle();
+    if (!open) {
+      // reset transient view state on close so the next open renders cleanly in a single pass
+      setQuery('');
+      setAt(0);
+      setChoice(null);
+      setDir(null);
+      setShown(null);
+      setPhase('');
+      setMenu(false);
+    }
+    return settle;
+  }, [open]);
 
-  // hooks run before the `if (!open)` below, and App renders on every transaction: closed, rank nothing
+  // hooks run before the `if (!open)` below, and App renders on every transaction: closed, do nothing;
+  // reopening with unchanged inputs reuses the last index and hit list instead of rescanning every file
+  const docsRef = useRef(props.docs);
+  if (open && !sameDocs(docsRef.current, props.docs)) docsRef.current = props.docs;
+  const stableDocs = docsRef.current;
   // stars only count in a search: with the box empty they'd hide a recent copy without showing themselves
   const typing = !!query.trim();
-  const all = useMemo(() => (open ? collectHits(props.docs, props.recents, files, typing ? starred : [], pinned, hidden) : []), [open, props.docs, props.recents, files, typing, starred, pinned, hidden]);
-  const index = useMemo(() => (open ? folderIndex(files, roots, hidden) : new Map<string, FileHit>()), [open, files, roots, hidden]);
-  const mtime = useMemo(() => new Map(files.map((f) => [f.path, f.mtime])), [files]);
+  const all = useOpenMemo(open, () => collectHits(stableDocs, props.recents, files, typing ? starred : [], pinned, hidden), [stableDocs, props.recents, files, typing, starred, pinned, hidden], EMPTY_HITS);
+  const index = useOpenMemo(open, () => folderIndex(files, roots, hidden), [files, roots, hidden], EMPTY_INDEX);
+  const mtime = useOpenMemo(open && shown !== null, () => new Map(files.map((f) => [f.path, f.mtime])), [files], EMPTY_MTIME);
   // App re-renders on every editor transaction and rebuilds `docs`, so keep what scans every file off `all`
-  const kids = useMemo(() => folderChildren(index, files, shown), [index, files, shown]);
-  const byPath = useMemo(() => new Map(all.map((h) => [h.path, h])), [all]);
-  const hits = useMemo(() => {
-    if (!open) return [];
+  const kids = useOpenMemo(open, () => folderChildren(index, files, shown), [index, files, shown], EMPTY_KIDS);
+  const byPath = useOpenMemo(open && shown !== null, () => new Map(all.map((h) => [h.path, h])), [all], EMPTY_BY_PATH);
+  const hits = useOpenMemo(open, () => {
     // a search inside a folder looks only under it, and finds its folders too
     if (typing) {
       const inside = (h: FileHit) => shown === null || (!!h.path && isUnder(h.path, shown));
@@ -125,10 +185,15 @@ export const Palette = memo(function Palette(props: {
     if (shown === null) return [...rankHits(all.filter((h) => h.kind !== 'file' || h.pinned), ''), ...kids.folders];
     const inside = kids.files.flatMap((f) => byPath.get(f.path) ?? []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     return [...kids.folders, ...inside];
-  }, [open, all, index, kids, byPath, typing, query, shown]);
-  const trail = useMemo(() => folderTrail(index, dir), [index, dir]);
+  }, [all, index, kids, byPath, typing, query, shown], EMPTY_HITS);
+  const trail = useOpenMemo(open, () => folderTrail(index, dir), [index, dir], EMPTY_TRAIL);
   const cur = Math.min(at, hits.length - 1);
-  useEffect(() => { if (open) listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [open, cur, hits]);
+  useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    if (!list || (cur <= 0 && list.scrollTop === 0)) return;
+    list.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, cur, hits]);
 
   // a folder just opened: its name glides from the row up into the breadcrumb
   useLayoutEffect(() => {
