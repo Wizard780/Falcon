@@ -159,6 +159,7 @@ export interface WikiSearchProgress {
 
 export interface UploadRoundPayload {
   caselist: string;
+  event?: string;
   school: string;
   team: string;
   tournament: string;
@@ -176,6 +177,7 @@ export interface CaselistTarget {
   school: string;
   team: string;
   caselistLabel?: string;
+  caselistEvent?: string;
   schoolLabel?: string;
   teamLabel?: string;
 }

@@ -434,6 +434,7 @@ function formatRateLimit(localIndexed = 0) {
 
   handle('falcon:debate-upload', async ({
     caselist,
+    event,
     school,
     team,
     tournament,
@@ -448,7 +449,7 @@ function formatRateLimit(localIndexed = 0) {
     const token = await requireCaselistToken();
     return uploadRound(
       token,
-      { caselist, school, team, tournament, round, side, opponent, judge, report, filename, data },
+      { caselist, event, school, team, tournament, round, side, opponent, judge, report, filename, data },
       fetchOpt
     );
   });
