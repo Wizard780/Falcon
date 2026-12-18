@@ -444,7 +444,8 @@ export function App() {
   const [stripHidden, setStripHiddenState] = useState<boolean>(getParadigmStripHidden);
   const [debateOpen, setDebateOpen] = useState(false);
   const [debateTab, setDebateTab] = useState<DebateTab>('round');
-  const [debateLoggedIn, setDebateLoggedIn] = useState(false);
+  const [debateAuth, setDebateAuth] = useState<DebateAuthStatus>({ loggedIn: false });
+  const debateLoggedIn = debateAuth.loggedIn;
   const [scoutRequest, setScoutRequest] = useState<{ opponent: string; nonce: number } | null>(null);
   const [activeParadigm, setActiveParadigm] = useState<ParadigmLookupResult | null>(null);
   const [paradigmLoading, setParadigmLoading] = useState(false);
@@ -461,14 +462,22 @@ export function App() {
     persistParadigmStripHidden(h);
   }, []);
   const handleDebateAuthChange = useCallback((status: DebateAuthStatus) => {
-    setDebateLoggedIn(!!status.loggedIn);
+    setDebateAuth({
+      loggedIn: !!status.loggedIn,
+      email: status.email,
+      name: status.name,
+      userId: status.userId,
+      expires: status.expires,
+      hasTabroomCookies: status.hasTabroomCookies,
+      hasCaselistToken: status.hasCaselistToken,
+    });
   }, []);
   useEffect(() => {
     if (!bridge.debate) return;
     void bridge.debate.authStatus().then((r) => {
-      if (r.ok) setDebateLoggedIn(!!r.loggedIn);
+      if (r.ok) handleDebateAuthChange(r);
     }).catch(() => {});
-  }, []);
+  }, [handleDebateAuthChange]);
   useEffect(() => {
     const judgeName = activeRound?.judge?.trim() ?? '';
     const judgeId = activeRound?.judgeId ?? undefined;
@@ -2550,6 +2559,7 @@ export function App() {
         stripHidden={stripHidden}
         onToggleStrip={updateStripHidden}
         loggedIn={debateLoggedIn}
+        auth={debateAuth}
         onAuthChange={handleDebateAuthChange}
         scoutRequest={scoutRequest}
         docs={docList}

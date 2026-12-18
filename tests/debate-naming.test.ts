@@ -11,6 +11,7 @@ import {
   speechPresetsForSide,
 } from '../src/debate/naming';
 import {
+  formatDebateAccountLabel,
   friendlyDebateError,
   getActiveRound,
   getDemoRound,
@@ -322,5 +323,14 @@ describe('friendlyDebateError and debate state helpers', () => {
     expect(getScoutCaselist()).toBe('hspf26');
     setScoutCaselist('hsld26');
     expect(getScoutCaselist()).toBe('hsld26');
+  });
+
+  it('formats the debate account label with display name first and clean email-prefix fallback', () => {
+    expect(formatDebateAccountLabel({ name: 'Alex Kim', email: 'alex.kim@example.com' })).toBe('Alex Kim');
+    expect(formatDebateAccountLabel({ name: '  Alex Kim  ', email: '' })).toBe('Alex Kim');
+    expect(formatDebateAccountLabel({ name: '', email: 'alex.kim@example.com' })).toBe('alex.kim');
+    expect(formatDebateAccountLabel({ name: 'alex.kim@example.com', email: 'alex.kim@example.com' })).toBe('alex.kim');
+    expect(formatDebateAccountLabel({ name: '', email: '' })).toBe('Signed in');
+    expect(formatDebateAccountLabel(null)).toBe('Signed in');
   });
 });

@@ -1,5 +1,5 @@
 import { readJson, safeSet } from '../ui/storage';
-import type { CaselistTarget, TabroomRound } from './types';
+import type { CaselistTarget, DebateAuthStatus, TabroomRound } from './types';
 
 const ACTIVE_ROUND_KEY = 'falcon.debate.activeRound';
 const CASELIST_TARGET_KEY = 'falcon.debate.caselistTarget';
@@ -49,6 +49,21 @@ export function getParadigmStripHidden(): boolean {
 
 export function setParadigmStripHidden(h: boolean): void {
   safeSet(PARADIGM_STRIP_HIDDEN_KEY, h ? 'on' : 'off');
+}
+
+/** Derive a clean display label for the signed-in Tabroom/Caselist account. */
+export function formatDebateAccountLabel(
+  auth: Pick<DebateAuthStatus, 'name' | 'email'> | null | undefined,
+): string {
+  const rawName = (auth?.name ?? '').trim();
+  if (rawName && !rawName.includes('@')) return rawName;
+  const rawEmail = (auth?.email ?? '').trim();
+  if (rawEmail) {
+    const at = rawEmail.indexOf('@');
+    const local = (at > 0 ? rawEmail.slice(0, at) : rawEmail).trim();
+    if (local) return local;
+  }
+  return 'Signed in';
 }
 
 /** Realistic demo round that resolves against live Tabroom paradigms and live openCaselist teams. */

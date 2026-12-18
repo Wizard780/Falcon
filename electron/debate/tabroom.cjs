@@ -1,8 +1,10 @@
 // Tabroom authentication, Electron session cookie jar, polite rate-limited fetching, and HTML parsers.
 const TABROOM_ORIGIN = 'https://www.tabroom.com';
 const CASELIST_LOGIN_URL = 'https://api.opencaselist.com/v1/login';
+const CASELIST_STUDENTS_URL = 'https://api.opencaselist.com/v1/tabroom/students';
 const TABROOM_LOGIN_URL = `${TABROOM_ORIGIN}/user/login/login.mhtml`;
 const TABROOM_LOGIN_SAVE_URL = `${TABROOM_ORIGIN}/user/login/login_save.mhtml`;
+const TABROOM_PROFILE_URL = `${TABROOM_ORIGIN}/user/login/profile.mhtml`;
 const TABROOM_STUDENT_URL = `${TABROOM_ORIGIN}/user/student/index.mhtml`;
 const TABROOM_PARADIGM_URL = `${TABROOM_ORIGIN}/index/paradigm.mhtml`;
 // Non-persistent (in-memory) partition: auth cookies are persisted exclusively in our encrypted
@@ -50,21 +52,44 @@ const KNOWN_EMAIL_DOMAINS = {
 const GENERIC_HEADINGS = new Set([
   'tabroom',
   'tabroom.com',
+  'your tabroom.com account',
+  'your account',
+  'edit your details',
+  'profile',
+  'my profile',
+  'profile information',
+  'account',
+  'account settings',
   'current entries',
   'current rounds',
   'upcoming tournaments',
+  'upcoming rounds',
   'upcoming',
   'past tournaments',
+  'past rounds',
   'past results',
+  'recent rounds',
   'results',
   'pairings',
   'rounds',
   'entries',
   'student',
+  'students',
+  'institutions',
+  'judging',
+  'notifications',
+  'nsda',
+  'nsda membership',
   'dashboard',
+  'home',
   'my account',
   'sign in',
+  'sign up',
   'login',
+  'login to tabroom',
+  'logout',
+  'log out',
+  'sign out',
 ]);
 
 // ---- Cookie Helpers & Electron Partition ----
@@ -260,30 +285,184 @@ function normalizeDisplaySide(raw) {
   return s;
 }
 
+function parseTagAttributes(tagStr) {
+  const attrs = {};
+  const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  // Skip opening tag name
+  const spaceIdx = tagStr.search(/\s/);
+  if (spaceIdx < 0) return attrs;
+  const body = tagStr.slice(spaceIdx);
+  let m;
+  while ((m = attrRe.exec(body)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!(key in attrs)) attrs[key] = decodeEntities(val);
+  }
+  return attrs;
+}
+
+function extractInputValue(html, fieldName, { includeHidden = false } = {}) {
+  const target = String(fieldName || '').trim().toLowerCase();
+  if (!target || !html) return '';
+  const inputRe = /<input\b[^>]*>/gi;
+  let m;
+  while ((m = inputRe.exec(String(html))) !== null) {
+    const attrs = parseTagAttributes(m[0]);
+    const type = String(attrs.type || 'text').trim().toLowerCase();
+    if (!includeHidden && type === 'hidden') continue;
+    const name = String(attrs.name || '').trim().toLowerCase();
+    const id = String(attrs.id || '').trim().toLowerCase();
+    if (name !== target && id !== target) continue;
+    if (typeof attrs.value === 'string') {
+      const val = attrs.value.trim();
+      if (val) return val;
+    }
+  }
+  return '';
+}
+
+function isValidDisplayName(raw) {
+  const cleaned = String(raw || '')
+    .replace(/^student\s*[:\-–]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[:\-–]+$/, '')
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 80) return '';
+  if (cleaned.includes('@') || /^https?:\/\//i.test(cleaned)) return '';
+  if (/^\d+$/.test(cleaned)) return '';
+  const low = cleaned.toLowerCase();
+  if (GENERIC_HEADINGS.has(low)) return '';
+  if (/\btabroom\.com\b/.test(low)) return '';
+  if (/\b(?:19|20)\d{2}\b/.test(cleaned)) return '';
+  if (/\b(?:invitational|tournament|championships?|classic|nationals|prelims|elims|finals)\b/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+function isLoginRedirectHtml(html) {
+  const source = String(html || '');
+  if (!source) return false;
+  if (/profile_save\.mhtml/i.test(source)) return false;
+  return (
+    /\/user\/login\/login_save\.mhtml/i.test(source) ||
+    /<form[^>]*action\s*=\s*["'][^"']*login_save/i.test(source) ||
+    /please\s+log\s*in/i.test(source) ||
+    /you\s+must\s+be\s+logged\s+in/i.test(source) ||
+    /account\s+does\s+not\s+appear\s+to\s+exist/i.test(source)
+  );
+}
+
 function extractStudentName(html) {
+  const source = String(html || '');
+  if (!source || isLoginRedirectHtml(source)) return '';
   const candidates = [];
   const patterns = [
-    /<a[^>]*class=["'][^"']*\busername\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i,
-    /<span[^>]*class=["'][^"']*\busername\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
-    /<div[^>]*class=["'][^"']*\bmain\b[^"']*["'][^>]*>[\s\S]{0,400}?<h[123][^>]*>([\s\S]*?)<\/h[123]>/i,
+    /<a[^>]*class\s*=\s*["'][^"']*\b(?:username|account-name|user-name)\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i,
+    /<span[^>]*class\s*=\s*["'][^"']*\b(?:username|account-name|user-name)\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
+    /<div[^>]*class\s*=\s*["'][^"']*\bmain\b[^"']*["'][^>]*>[\s\S]{0,400}?<h[123][^>]*>([\s\S]*?)<\/h[123]>/i,
     /<h2[^>]*>([\s\S]*?)<\/h2>/gi,
     /<h3[^>]*>([\s\S]*?)<\/h3>/gi,
   ];
   for (const re of patterns) {
     if (re.global) {
       let m;
-      while ((m = re.exec(html)) !== null) candidates.push(stripHtml(m[1]));
+      while ((m = re.exec(source)) !== null) candidates.push(stripHtml(m[1]));
     } else {
-      const m = re.exec(html);
+      const m = re.exec(source);
       if (m) candidates.push(stripHtml(m[1]));
     }
   }
   for (const c of candidates) {
-    const cleaned = c.replace(/^student\s*[:\-–]\s*/i, '').trim();
-    if (!cleaned || cleaned.length < 2 || cleaned.length > 80) continue;
-    if (GENERIC_HEADINGS.has(cleaned.toLowerCase())) continue;
-    if (/^\d+$/.test(cleaned)) continue;
-    return cleaned;
+    const valid = isValidDisplayName(c);
+    if (valid) return valid;
+  }
+  return '';
+}
+
+function extractHeaderEmail(html) {
+  const source = String(html || '');
+  if (!source) return '';
+  const homeLinkRe = /<a\b[^>]*href\s*=\s*["'][^"']*\/user\/home\.mhtml[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = homeLinkRe.exec(source)) !== null) {
+    const txt = stripHtml(m[1]).trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(txt)) return txt;
+  }
+  return '';
+}
+
+function parseTabroomProfileHtml(html) {
+  const source = String(html || '');
+  if (!source || isLoginRedirectHtml(source)) {
+    return { name: '', first: '', last: '', email: '' };
+  }
+
+  const first = extractInputValue(source, 'first');
+  const last = extractInputValue(source, 'last');
+  const rawEmail = extractInputValue(source, 'email') || extractHeaderEmail(source);
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+
+  const combined = [first, last].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  let name = isValidDisplayName(combined);
+
+  if (!name) {
+    // Check explicit profile link label if it holds a real name (not "Profile" or an email)
+    const profileLinkRe = /<a\b[^>]*href\s*=\s*["'][^"']*\/user\/login\/profile\.mhtml[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let pm;
+    while ((pm = profileLinkRe.exec(source)) !== null) {
+      const valid = isValidDisplayName(stripHtml(pm[1]));
+      if (valid) {
+        name = valid;
+        break;
+      }
+    }
+  }
+
+  if (!name) {
+    name = extractStudentName(source);
+  }
+
+  return { name, first, last, email };
+}
+
+function parseCaselistStudentsName(data) {
+  const list = Array.isArray(data) ? data : (Array.isArray(data?.students) ? data.students : []);
+  if (!list.length) return '';
+  const uniqueNames = new Map();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const combined = [item.first, item.last].filter((s) => typeof s === 'string' && s.trim()).join(' ');
+    const valid = isValidDisplayName(combined) || isValidDisplayName(item.name);
+    if (!valid) continue;
+    const key = valid.toLowerCase();
+    const prev = uniqueNames.get(key);
+    const hasMixedCase = valid !== valid.toLowerCase() && valid !== valid.toUpperCase();
+    const prevMixedCase = prev ? (prev !== prev.toLowerCase() && prev !== prev.toUpperCase()) : false;
+    if (!prev || (hasMixedCase && !prevMixedCase)) {
+      uniqueNames.set(key, valid);
+    }
+  }
+  // Only adopt the student name when every linked student record shares one unambiguous name
+  // (avoids picking a random student's name for coach accounts linked to multiple students).
+  return uniqueNames.size === 1 ? Array.from(uniqueNames.values())[0] : '';
+}
+
+function extractLoginBodyName(body) {
+  if (!body || typeof body !== 'object') return '';
+  const user = body.user && typeof body.user === 'object' ? body.user : null;
+  const candidates = [
+    body.name,
+    body.display_name,
+    body.displayName,
+    user?.name,
+    user?.display_name,
+    user?.displayName,
+    [body.first ?? body.first_name ?? user?.first, body.last ?? body.last_name ?? user?.last]
+      .filter((s) => typeof s === 'string' && s.trim())
+      .join(' '),
+  ];
+  for (const c of candidates) {
+    const valid = isValidDisplayName(c);
+    if (valid) return valid;
   }
   return '';
 }
@@ -842,7 +1021,83 @@ async function fetchJudgeParadigm(
   }
 }
 
-// ---- Login Flows ----
+// ---- User Profile Fetcher & Login Flows ----
+
+async function fetchTabroomUserProfile(
+  { tabroomCookies = '', caselistToken = '' } = {},
+  { fetchImpl = fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}
+) {
+  let name = '';
+  let email = '';
+
+  const fetchHtml = async (url) => {
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs);
+    try {
+      const res = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Cookie: tabroomCookies,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'User-Agent': USER_AGENT,
+        },
+        redirect: 'follow',
+        signal,
+      });
+      if (!res || !res.ok) return '';
+      return await res.text();
+    } catch {
+      return '';
+    } finally {
+      cleanup();
+    }
+  };
+
+  // 1. Tabroom profile page (/user/login/profile.mhtml) has structured first/last/email inputs for all accounts
+  if (tabroomCookies) {
+    const html = await fetchHtml(TABROOM_PROFILE_URL);
+    if (html) {
+      const parsed = parseTabroomProfileHtml(html);
+      if (parsed.name) name = parsed.name;
+      if (parsed.email) email = parsed.email;
+    }
+  }
+
+  // 2. openCaselist /v1/tabroom/students returns structured Tabroom student { first, last } even without Tabroom cookies
+  if (!name && caselistToken) {
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs);
+    try {
+      const res = await fetchImpl(CASELIST_STUDENTS_URL, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Cookie: `caselist_token=${caselistToken}`,
+          Authorization: `Bearer ${caselistToken}`,
+          'User-Agent': USER_AGENT,
+        },
+        redirect: 'follow',
+        signal,
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        const studentName = parseCaselistStudentsName(data);
+        if (studentName) name = studentName;
+      }
+    } catch { /* best-effort */ }
+    finally { cleanup(); }
+  }
+
+  // 3. Fallback: Tabroom student home page (/user/student/index.mhtml)
+  if ((!name || !email) && tabroomCookies) {
+    const html = await fetchHtml(TABROOM_STUDENT_URL);
+    if (html) {
+      const parsed = parseTabroomProfileHtml(html);
+      if (!name && parsed.name) name = parsed.name;
+      if (!email && parsed.email) email = parsed.email;
+    }
+  }
+
+  return { name, email };
+}
 
 async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess } = {}) {
   const cleanEmail = typeof email === 'string' ? email.trim() : '';
@@ -886,17 +1141,64 @@ async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess 
   // 2. Authenticate against Tabroom directly to obtain TabroomToken cookie
   let tabroomCookies = '';
   try {
-    const form = new URLSearchParams({ username: cleanEmail, password: cleanPassword });
-    const trRes = await fetchImpl(TABROOM_LOGIN_SAVE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': USER_AGENT,
-      },
-      body: form.toString(),
-      redirect: 'manual',
-    });
-    tabroomCookies = extractSetCookies(trRes.headers);
+    let salt = '';
+    let sha = '';
+    let preCookies = '';
+    try {
+      const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
+      try {
+        const preRes = await fetchImpl(TABROOM_LOGIN_URL, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'User-Agent': USER_AGENT,
+          },
+          redirect: 'follow',
+          signal,
+        });
+        if (preRes && preRes.ok) {
+          preCookies = extractSetCookies(preRes.headers);
+          const preHtml = await preRes.text();
+          salt = extractInputValue(preHtml, 'salt', { includeHidden: true });
+          sha = extractInputValue(preHtml, 'sha', { includeHidden: true });
+        }
+      } finally {
+        cleanup();
+      }
+    } catch { /* proceed without salt/sha if login form fetch fails */ }
+
+    const form = new URLSearchParams(
+      salt && sha
+        ? {
+            tourn_id: '',
+            key: '',
+            salt,
+            sha,
+            category_id: '',
+            return: '',
+            username: cleanEmail,
+            password: cleanPassword,
+          }
+        : { username: cleanEmail, password: cleanPassword }
+    );
+    const trHeaders = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': USER_AGENT,
+    };
+    if (preCookies) trHeaders.Cookie = preCookies;
+    const { signal: trSignal, cleanup: trCleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
+    try {
+      const trRes = await fetchImpl(TABROOM_LOGIN_SAVE_URL, {
+        method: 'POST',
+        headers: trHeaders,
+        body: form.toString(),
+        redirect: 'manual',
+        signal: trSignal,
+      });
+      tabroomCookies = extractSetCookies(trRes.headers);
+    } finally {
+      trCleanup();
+    }
   } catch {
     // Non-fatal if Tabroom cookie fetch had a transient issue; openCaselist token still works
     tabroomCookies = '';
@@ -905,28 +1207,11 @@ async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess 
   // 3. Sync cookies to Electron partition if present
   await syncCookiesToPartition(sess, { tabroomCookies, caselistToken });
 
-  // 4. Best-effort fetch of student dashboard to get account display name
-  let name = typeof clBody.name === 'string' ? clBody.name.trim() : '';
-  if (!name && tabroomCookies) {
-    const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
-    try {
-      const stuRes = await fetchImpl(TABROOM_STUDENT_URL, {
-        method: 'GET',
-        headers: {
-          Cookie: tabroomCookies,
-          Accept: 'text/html',
-          'User-Agent': USER_AGENT,
-        },
-        redirect: 'follow',
-        signal,
-      });
-      if (stuRes.ok) {
-        const html = await stuRes.text();
-        const parsed = parseStudentRoundsHtml(html);
-        if (parsed.name) name = parsed.name;
-      }
-    } catch { /* best-effort */ }
-    finally { cleanup(); }
+  // 4. Best-effort fetch of Tabroom profile / openCaselist student record to get display name
+  let name = extractLoginBodyName(clBody);
+  if (!name && (tabroomCookies || caselistToken)) {
+    const profile = await fetchTabroomUserProfile({ tabroomCookies, caselistToken }, { fetchImpl });
+    if (profile.name) name = profile.name;
   }
 
   return {
@@ -999,8 +1284,10 @@ function openInteractiveTabroomLogin({ BrowserWindow, sess, parent } = {}) {
 
 module.exports = {
   TABROOM_ORIGIN,
+  TABROOM_PROFILE_URL,
   TABROOM_STUDENT_URL,
   TABROOM_PARADIGM_URL,
+  CASELIST_STUDENTS_URL,
   TABROOM_PARTITION,
   getTabroomSession,
   parseCookieString,
@@ -1009,10 +1296,15 @@ module.exports = {
   clearPartitionCookies,
   decodeEntities,
   stripHtml,
+  extractInputValue,
+  isValidDisplayName,
+  parseTabroomProfileHtml,
+  parseCaselistStudentsName,
   parseStudentRoundsHtml,
   parseParadigmHtml,
   summarizeParadigm,
   splitJudgeName,
+  fetchTabroomUserProfile,
   fetchJudgeParadigm,
   fetchTabroomPage,
   loginTabroom,
