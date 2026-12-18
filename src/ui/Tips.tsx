@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 // One quick tooltip for every button. Buttons keep writing `title="Name (key): what it does"`;
 // on hover the title moves to data-tip (so the slow native tooltip never shows) and this draws it.
@@ -11,15 +11,26 @@ export function parseTip(t: string): Omit<Tip, 'r'> {
   return { label: m[1], key: m[2], desc: m[3] };
 }
 
-export function Tips() {
+export const Tips = memo(function Tips() {
   const [tip, setTip] = useState<Tip | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let el: HTMLElement | null = null, timer = 0, alive = 0, hiddenAt = 0;
+    let el: HTMLElement | null = null, watched: HTMLElement | null = null, timer = 0, alive = 0, hiddenAt = 0;
+    let mo: MutationObserver | null = null;
+    const ensureMo = () => (mo ??= new MutationObserver((ms) => {
+      for (const m of ms) if (m.type === 'attributes' && (m.target as HTMLElement).title) {
+        const target = m.target as HTMLElement;
+        harvest(target);
+        if (target === el) setTip((cur) => (cur ? { ...cur, ...parseTip(target.dataset.tip!), r: target.getBoundingClientRect() } : cur));
+      }
+      if (el && !el.isConnected) hide();
+    }));
+    const disconnectMo = () => { mo?.disconnect(); watched = null; };
     const hide = () => {
       clearTimeout(timer);
       clearInterval(alive);
       alive = 0;
+      disconnectMo();
       if (el) hiddenAt = performance.now();
       el = null;
       setTip(null);
@@ -36,7 +47,15 @@ export function Tips() {
       t.dataset.tip = t.title;
       t.removeAttribute('title');
     };
-    const show = (t: HTMLElement, warm = false) => { if (el === t && t.isConnected) setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect(), warm }); };
+    const show = (t: HTMLElement, warm = false) => {
+      if (el !== t || !t.isConnected) return;
+      if (t.title) harvest(t);
+      // Only observe DOM title mutations while a tooltip is actively visible (zero overhead during typing);
+      // avoid childList so ProseMirror DOM edits never generate MutationRecords (watchAlive checks removal).
+      disconnectMo();
+      ensureMo().observe(document.body, { subtree: true, attributes: true, attributeFilter: ['title'] });
+      setTip({ ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect(), warm });
+    };
     const over = (e: PointerEvent) => {
       const t = (e.target as Element).closest?.<HTMLElement>('[title], [data-tip]');
       if (t === el) return;
@@ -48,19 +67,29 @@ export function Tips() {
       // moving straight from one button to the next shows the next one at once, with no entrance
       if (performance.now() - hiddenAt < WARM) show(t, true); else timer = window.setTimeout(() => show(t), DELAY);
     };
-    // React writes a title back when it changes (Bigger's "now 12 pt"): take it again and refresh a
-    // showing tip. Avoid childList so ProseMirror's DOM edits never generate MutationRecords.
-    const mo = new MutationObserver((ms) => {
-      for (const m of ms) if (m.type === 'attributes' && (m.target as HTMLElement).title) {
-        const t = m.target as HTMLElement;
-        harvest(t);
-        if (t === el) setTip((cur) => (cur ? { ...cur, ...parseTip(t.dataset.tip!), r: t.getBoundingClientRect() } : cur));
+    const leave = (e: PointerEvent) => {
+      if (!e.relatedTarget) { hide(); return; }
+      if (watched && !watched.contains(e.relatedTarget as Node)) disconnectMo();
+    };
+    const down = (e: Event) => {
+      const raw = e.type === 'pointerdown'
+        ? (el ?? (e.target as Element | null)?.closest?.<HTMLElement>('[title], [data-tip]') ?? null)
+        : null;
+      const clicked = raw && !raw.closest('.ProseMirror') ? raw : null;
+      clearTimeout(timer);
+      clearInterval(alive);
+      alive = 0;
+      disconnectMo();
+      el = null;
+      hiddenAt = 0;
+      setTip(null);
+      // Observe ONLY the clicked button until pointerout/over/blur so dynamic post-click title updates
+      // are immediately harvested without observing the whole document during typing
+      if (clicked && clicked.isConnected) {
+        watched = clicked;
+        ensureMo().observe(clicked, { attributes: true, attributeFilter: ['title'] });
       }
-      if (el && !el.isConnected) hide();
-    });
-    mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['title'] });
-    const leave = (e: PointerEvent) => { if (!e.relatedTarget) hide(); };
-    const down = () => { clearTimeout(timer); clearInterval(alive); alive = 0; el = null; hiddenAt = 0; setTip(null); };
+    };
     document.addEventListener('pointerover', over);
     document.addEventListener('pointerout', leave);
     document.addEventListener('pointerdown', down, true);
@@ -70,7 +99,8 @@ export function Tips() {
     return () => {
       clearTimeout(timer);
       clearInterval(alive);
-      mo.disconnect();
+      disconnectMo();
+      mo = null;
       document.removeEventListener('pointerover', over);
       document.removeEventListener('pointerout', leave);
       document.removeEventListener('pointerdown', down, true);
@@ -98,4 +128,4 @@ export function Tips() {
       {tip.desc && <p>{tip.desc}</p>}
     </div>
   );
-}
+});

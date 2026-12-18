@@ -51,13 +51,31 @@ export function clock(el: HTMLElement): () => void {
     });
     prev = t;
   };
-  tick();
   // Align to the next minute boundary instead of waking up 60 times/minute while Home is open
   let timer = 0;
+  let stopped = false;
   const schedule = () => {
-    const wait = 60_000 - (Date.now() % 60_000) + 50;
-    timer = window.setTimeout(() => { tick(); schedule(); }, wait);
+    clearTimeout(timer);
+    if (stopped) return;
+    const delay = 60_000 - (Date.now() % 60_000) + 20;
+    timer = window.setTimeout(() => {
+      if (stopped) return;
+      tick();
+      schedule();
+    }, delay);
   };
+  const onVis = () => {
+    if (!stopped && !document.hidden) {
+      tick();
+      schedule();
+    }
+  };
+  tick();
   schedule();
-  return () => clearTimeout(timer);
+  document.addEventListener('visibilitychange', onVis);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVis);
+  };
 }

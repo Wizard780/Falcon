@@ -6,9 +6,9 @@ import {
   CellSelection, TableMap, addColumnAfter, columnResizingPluginKey, addColumnBefore, addRowAfter, addRowBefore, columnResizing, deleteColumn, deleteRow,
   deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, tableEditing, toggleHeaderRow,
 } from 'prosemirror-tables';
-import { ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
-import { isReading } from './read';
+import { READ_ALLOW_META, isReading } from './read';
 import { colWidths, schema } from './schema';
 import { topSet } from './window';
 
@@ -116,12 +116,13 @@ class TableBar {
         b.title = t.title;
         b.setAttribute('aria-label', t.title.split(' (')[0]);
         // keep the editor's selection: the bar never takes focus
-        b.addEventListener('mousedown', (e) => { e.preventDefault(); t.run(this.view.state, this.view.dispatch, this.view); this.view.focus(); });
+        b.addEventListener('mousedown', (e) => { e.preventDefault(); if (isReading(this.view.state)) return; t.run(this.view.state, this.view.dispatch, this.view); this.view.focus(); });
         g.append(b);
         this.buttons.push({ el: b, run: t.run });
       }
       this.dom.append(g);
     }
+    this.dom.hidden = true;
     document.body.append(this.dom);
     this.onScroll = this.onScroll.bind(this);
     window.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
@@ -151,7 +152,7 @@ class TableBar {
   }
   update() {
     const { state } = this.view;
-    if (!isInTable(state)) {
+    if (isReading(state) || !isInTable(state)) {
       if (!this.dom.hidden) this.dom.hidden = true;
       return;
     }
@@ -248,6 +249,9 @@ const keepTableWidth = new Plugin({
   },
 });
 
+type BorderlessState = { hasTables: boolean; decos: DecorationSet };
+const borderlessKey = new PluginKey<BorderlessState>('borderless');
+
 /** Whether a transaction inserted, replaced, or changed attributes on any table node. */
 function touchesTable(tr: Transaction, oldDoc: PMNode): boolean {
   for (let i = 0; i < tr.steps.length; i++) {
@@ -261,7 +265,7 @@ function touchesTable(tr: Transaction, oldDoc: PMNode): boolean {
         d.nodesBetween(step.from, step.to, (n) => { if (n.type === T.table) has = true; return !has; });
         if (has) return true;
       }
-    } else {
+    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep)) {
       // AttrStep / SetDocAttrStep etc.: check if a table exists in the doc
       let has = false;
       oldDoc.forEach((n) => { if (n.type === T.table) has = true; });
@@ -271,29 +275,61 @@ function touchesTable(tr: Transaction, oldDoc: PMNode): boolean {
   return false;
 }
 
-function buildBorderless(doc: PMNode): { decos: DecorationSet; hasTables: boolean } {
-  const decos: Decoration[] = [];
+function scanBorderless(doc: PMNode): BorderlessState {
   let hasTables = false;
+  const decos: Decoration[] = [];
   doc.forEach((n, pos) => {
     if (n.type === T.table) {
       hasTables = true;
       if (!n.attrs.borders) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-noborder' }));
     }
   });
-  return { decos: topSet(decos), hasTables };
+  return { hasTables, decos: topSet(decos) };
+}
+
+function stepsMayAddTable(tr: Transaction): boolean {
+  for (const step of tr.steps) {
+    if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+      let found = false;
+      step.slice.content.forEach((n) => { if (n.type === T.table) found = true; });
+      if (found) return true;
+    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep || step instanceof AttrStep)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInlineOnlyEdit(tr: Transaction): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (step instanceof ReplaceStep) {
+      const doc = tr.docs[i];
+      const $f = doc.resolve(step.from);
+      if ($f.depth < 1 || !$f.parent.isTextblock || step.to > $f.end()) return false;
+      if (step.slice.openStart !== 0 || step.slice.openEnd !== 0) return false;
+      let allInline = true;
+      step.slice.content.forEach((n) => { if (!n.isInline) allInline = false; });
+      if (!allInline) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 /** A table Word draws without lines gets faint guide lines here (the class goes on the table's wrapper). */
-const borderlessKey = new PluginKey<{ decos: DecorationSet; hasTables: boolean }>('borderless');
-const borderless = new Plugin<{ decos: DecorationSet; hasTables: boolean }>({
+const borderless = new Plugin<BorderlessState>({
   key: borderlessKey,
   state: {
-    init: (_c, state) => buildBorderless(state.doc),
+    init: (_c, state) => scanBorderless(state.doc),
     apply(tr, prev, oldState) {
       if (!tr.docChanged) return prev;
-      if (!prev.hasTables && !touchesTable(tr, oldState.doc)) return prev;
+      if (!prev.hasTables) return stepsMayAddTable(tr) ? scanBorderless(tr.doc) : prev;
+      if (isInlineOnlyEdit(tr)) return prev.decos === DecorationSet.empty ? prev : { hasTables: true, decos: prev.decos.map(tr.mapping, tr.doc) };
       if (prev.decos === DecorationSet.empty && !touchesTable(tr, oldState.doc)) return prev;
-      return buildBorderless(tr.doc);
+      return scanBorderless(tr.doc);
     },
   },
   props: {
@@ -308,10 +344,10 @@ const borderless = new Plugin<{ decos: DecorationSet; hasTables: boolean }>({
 const lineAfterTable = new Plugin({
   appendTransaction(trs, _old, state) {
     if (!trs.some((t) => t.docChanged)) return null;
+    if (!borderlessKey.getState(state)?.hasTables) return null;
     const doc = state.doc;
     const nKids = doc.childCount;
     if (!nKids) return null;
-    // Fast path: if no step touched a table and lastChild isn't a table and childCount didn't shrink, skip full walk
     const at: number[] = [];
     const checked = new Set<number>();
     const check = (idx: number, pos: number) => {
@@ -326,7 +362,8 @@ const lineAfterTable = new Plugin({
     const last = doc.lastChild!;
     if (last.type === T.table) check(nKids - 1, doc.content.size - last.nodeSize);
     // Check top-level children around every changed range across the transactions
-    for (const tr of trs) {
+    for (let ti = 0; ti < trs.length; ti++) {
+      const tr = trs[ti];
       if (!tr.docChanged) continue;
       // Only inspect top-level boundaries around mapped edits
       let lo = Infinity, hi = -Infinity;
@@ -337,6 +374,10 @@ const lineAfterTable = new Plugin({
         map.forEach((_a, _b, start, end) => { lo = Math.min(lo, start); hi = Math.max(hi, end); });
       }
       if (lo > hi) continue;
+      for (let tj = ti + 1; tj < trs.length; tj++) {
+        lo = trs[tj].mapping.map(lo, -1);
+        hi = trs[tj].mapping.map(hi, 1);
+      }
       const $lo = doc.resolve(Math.max(0, Math.min(lo, doc.content.size)));
       const $hi = doc.resolve(Math.max(0, Math.min(hi, doc.content.size)));
       const i0 = Math.max(0, $lo.index(0) - 1);
@@ -351,6 +392,7 @@ const lineAfterTable = new Plugin({
     at.sort((a, b) => b - a);
     const tr = state.tr;
     for (const pos of at) tr.insert(pos, T.paragraph.create());
+    if (trs.some((t) => t.getMeta(READ_ALLOW_META) || t.getMeta('loro-sync$'))) tr.setMeta(READ_ALLOW_META, true);
     return tr;
   },
 });

@@ -1,6 +1,6 @@
 import { BUILT_IN_PROMPT, MAX_PRESETS, aiService, citePresets, currentPreset, deletePreset, promptInUse, savePreset } from '../editor/ai-cite';
 import { PromptEditor, type PromptEdit } from './PromptEditor';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { version } from '../../package.json';
 import { HIGHLIGHTS, HIGHLIGHT_NAMES } from '../editor/schema';
@@ -31,6 +31,7 @@ import { PinIcon, StarIcon, loadHidden, loadPinned, loadStarred, toggleHidden, t
 import { StarTree } from './StarTree';
 import { downloadSettings, exportSettings, importSettings } from './settings-file';
 import { flashToast, toast } from './toast';
+import { formatSpeechDocName } from '../debate/naming';
 
 /** A desktop call from a Settings row failed: say so, instead of the row just not changing. */
 const failed = (what: string) => (e: unknown) => void flashToast(`Couldn't ${what}: ${(e as Error)?.message || 'something went wrong'}`);
@@ -172,7 +173,7 @@ function WpmField({ p, label, blank }: { p: Pref<number>; label: string; blank?:
 }
 
 /** Settings, laid out like the prototype's: a section list on the left, cards of rows on the right. */
-export function Settings(props: Props) {
+export const Settings = memo(function Settings(props: Props) {
   useEffect(() => { if (props.open) preloadAllUiFonts(); }, [props.open]);
   const ref = useRef<HTMLDivElement>(null);
   const [pageId, setPageId] = useState('general');
@@ -217,7 +218,51 @@ export function Settings(props: Props) {
     void historyManager.stats().then((s) => { if (live) setHistoryStats(s); }, () => {});
     return () => { live = false; };
   }, [props.open]);
-  useEffect(() => onPrefs(() => setSpecTick((t) => t + 1)), []);
+  useEffect(() => {
+    if (!props.open) return;
+    return onPrefs(() => setSpecTick((t) => t + 1));
+  }, [props.open]);
+  // Batch continuous <input type="color"> drags to at most 1 pref emit per frame (leading edge is immediate for clicks/tests)
+  const colorRaf = useRef(0);
+  const colorEmitted = useRef(new Set<string>());
+  const colorPending = useRef(new Map<string, () => void>());
+  useEffect(() => () => {
+    if (colorRaf.current) {
+      cancelAnimationFrame(colorRaf.current);
+      colorRaf.current = 0;
+      colorEmitted.current.clear();
+      const pending = colorPending.current;
+      if (pending.size) {
+        const fns = [...pending.values()];
+        pending.clear();
+        fns.forEach((fn) => fn());
+      }
+    }
+  }, []);
+  const flushColors = () => {
+    colorEmitted.current.clear();
+    const pending = colorPending.current;
+    if (pending.size) {
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [k, fn] of entries) {
+        colorEmitted.current.add(k);
+        fn();
+      }
+      colorRaf.current = requestAnimationFrame(flushColors);
+    } else {
+      colorRaf.current = 0;
+    }
+  };
+  const batchColor = (key: string, apply: () => void) => {
+    if (!colorEmitted.current.has(key)) {
+      colorEmitted.current.add(key);
+      apply();
+      if (!colorRaf.current) colorRaf.current = requestAnimationFrame(flushColors);
+    } else {
+      colorPending.current.set(key, apply);
+    }
+  };
   // apps that asked to send cards in (Nimbus...), kept by the main process
   const [linked, setLinked] = useState<LinkedApp[]>([]);
   useEffect(() => { if (props.open && bridge.linkedApps) bridge.linkedApps().then(setLinked, () => {}); }, [props.open]);
@@ -306,7 +351,7 @@ export function Settings(props: Props) {
   /** A style shown in its own look, beside the control that changes it. */
   const styled = (label: string, cls: string, sample: ReactNode, control: ReactNode, hint?: string): Row => ({ label, hint, control, preview: <span className={`st-pv ${cls}`}><span className="s">{sample}</span></span> });
   const color = (p: Pref<string>, label: string, hint: string, fallback: string): Row => ({
-    label, hint, control: <input type="color" className="st-color" aria-label={label} value={pref(p) || fallback} onChange={(e) => setPref(p, e.target.value)} />,
+    label, hint, control: <input type="color" className="st-color" aria-label={label} value={pref(p) || fallback} onChange={(e) => { const v = e.target.value; batchColor(p.key, () => setPref(p, v)); }} />,
   });
 
   const markerRow = (p: Pref<string>, label: string, hint: string): Row => ({
@@ -406,7 +451,7 @@ export function Settings(props: Props) {
     ...[...PRESETS, ...customThemes()].map((t): [string, string, ReactNode] => [t.id, t.name, <span className="st-thp"><ThemeLook t={t} /></span>]),
   ];
   const themeColor = (t: Theme, k: 'bg' | 'text' | 'paper' | 'paperInk', label: string, hint: string): Row => ({
-    label, hint, control: <input type="color" className="st-color" aria-label={label} value={t[k]} onChange={(e) => updateCustomTheme(t.id, { [k]: e.target.value })} />,
+    label, hint, control: <input type="color" className="st-color" aria-label={label} value={t[k]} onChange={(e) => { const v = e.target.value; batchColor(`${t.id}:${k}`, () => updateCustomTheme(t.id, { [k]: v })); }} />,
   });
   const customRows = (t: Theme): Row[] => [
     { label: 'Theme name', control: <input className="st-text" aria-label="Theme name" spellCheck={false} value={t.name} maxLength={40}
@@ -748,6 +793,14 @@ export function Settings(props: Props) {
         wpm(P.wpm2, 'Reader 2: cards', 'How fast Reader 2 reads highlighted card text. The second read time.'),
         wpm(P.wpm2Tags, 'Reader 2: tags and analytics', 'How fast Reader 2 reads tags, analytics and cites.', true),
       ]],
+      ['Tabroom & Caselist', [
+        tog(P.autoNameSpeech, 'Auto-name speech docs from Tabroom round', 'Automatically name new speech docs using your active round\'s side, opponent, and round number.'),
+        { label: 'Speech doc name template',
+          hint: `Placeholders: {round}, {side}, {opponent}, {speech}, {tournament}, {judge}, {room}. Preview: ${formatSpeechDocName({ tournament: 'Emory', round: '4', side: 'Aff', opponent: 'GBS HL', judge: 'Smith', room: '204' }, { speech: '1AC', template: pref(P.speechNameTemplate) })}`,
+          control: <input className="st-text" style={{ width: 248 }} aria-label="Speech doc name template" spellCheck={false} maxLength={120}
+            value={pref(P.speechNameTemplate)} disabled={!pref(P.autoNameSpeech)}
+            onChange={(e) => setPref(P.speechNameTemplate, e.target.value)} /> },
+      ]],
     ] },
   ];
 
@@ -759,6 +812,9 @@ export function Settings(props: Props) {
       .filter(([, rows]) => rows.length)
     : page.sections;
   const restore = () => {
+    if (colorRaf.current) { cancelAnimationFrame(colorRaf.current); colorRaf.current = 0; }
+    colorPending.current.clear();
+    colorEmitted.current.clear();
     const before = JSON.stringify(exportSettings());
     props.onZoom(DEFAULTS.zoom); props.onSpeechMin(DEFAULTS.speechMin); props.onShowOutline(DEFAULTS.showOutline);
     props.onDepth(DEFAULTS.depth); props.onHighlight(DEFAULTS.highlight);
@@ -865,4 +921,4 @@ export function Settings(props: Props) {
         onAddRecipient={() => { setGuide(false); setQuery(''); setPageId('sharing'); setRcpDraft({ code: '', name: '' }); }} />, document.body)}
     </div>
   );
-}
+});

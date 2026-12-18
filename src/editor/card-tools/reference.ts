@@ -7,6 +7,7 @@ import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
 import { cardAt } from '../commands';
 import { P, pref } from '../prefs';
+import { READ_ALLOW_META } from '../read';
 import { LOCKED } from './edit';
 import { bodySelection } from './scope';
 import { toast } from '../../ui/toast';
@@ -311,6 +312,7 @@ export const referencePlugin = new Plugin<Pending | null>({
       tr.mapping.map(l.start, -1), tr.mapping.map(l.end, 1))) : next;
     if (updated.length !== links.length || updated.some((l, i) => l !== links[i])) tr.setDocAttribute('references', updated);
     if (trs.every(t => t.getMeta('addToHistory') === false)) tr.setMeta('addToHistory', false);
+    if (trs.some(t => t.getMeta(READ_ALLOW_META) || t.getMeta('loro-sync$'))) tr.setMeta(READ_ALLOW_META, true);
     return tr.docChanged ? tr : null;
   },
 });

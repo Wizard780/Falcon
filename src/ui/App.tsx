@@ -37,7 +37,7 @@ import type { FileHit } from './file-search';
 import { clearFind, findInfo, requestFind, setQuery as setFindQuery } from '../editor/find';
 import { readSetting } from '../editor/tools';
 import { findOrderSetting } from '../editor/nav-keys';
-import { hiddenReadSelection, isReading, toggleRead } from '../editor/read';
+import { READ_ALLOW_META, hiddenReadSelection, isReading, toggleRead } from '../editor/read';
 import { canGoBack, linkBack } from '../editor/card-links';
 import { Home } from './Home';
 import type { SdTab } from './SpeechDrop';
@@ -78,6 +78,17 @@ import { RAIL_MAX, RAIL_MIN, RAIL_NAMES, loadRail, railMax, railWidth, saveRail 
 import { reducedMotion } from './motion';
 import { Switcher, holdMods, recentOrder, type Mod } from './Switcher';
 import type { TourCtx } from './tutorial-steps';
+import { ParadigmStrip } from './ParadigmStrip';
+import type { DebateTab } from './DebateDrawer';
+import type { DebateAuthStatus, JudgeCandidate, ParadigmLookupResult, TabroomRound } from '../debate/types';
+import { defaultSpeechForSide, formatSpeechDocName } from '../debate/naming';
+import {
+  friendlyDebateError,
+  getActiveRound,
+  getParadigmStripHidden,
+  setActiveRound as persistActiveRound,
+  setParadigmStripHidden as persistParadigmStripHidden,
+} from '../debate/state';
 
 const SHOW_EVENT = 'falcon:sd-show';
 const LAUNCH_KEYS = ['falcon.zoom', 'falcon.outline', 'falcon.recents.v1'];
@@ -113,12 +124,13 @@ const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCa
 const SharingPanel = later(() => import('./Sharing').then((m) => m.SharingPanel), (p) => p.tab !== null);
 const Tutorial = later(() => import('./Tutorial').then((m) => m.Tutorial), (p) => p.on);
 const VersionHistory = later(() => import('./VersionHistory').then((m) => m.VersionHistory));
+const DebateDrawer = later(() => import('./DebateDrawer').then((m) => m.DebateDrawer));
 let tourStepsMod: typeof import('./tutorial-steps') | null = null;
 const loadTourSteps = () => (tourStepsMod ? Promise.resolve(tourStepsMod) : import('./tutorial-steps').then((m) => (tourStepsMod = m)));
 export const prefetch = () => Promise.all([
   Settings.preload(), CommandCenter.preload(), Palette.preload(), CardSearch.preload(),
   SpeechDrop.preload(), ComparePanel.preload(), QuickCardsManager.preload(), AddQuickCard.preload(),
-  SharingPanel.preload(), Tutorial.preload(), loadTourSteps(),
+  SharingPanel.preload(), Tutorial.preload(), DebateDrawer.preload(), loadTourSteps(),
   import('../docx/import'), import('../docx/export'),
 ]).catch(() => {}); // a miss loads again when used
 
@@ -422,6 +434,88 @@ export function App() {
   // Cmd-K's Search blocks: the file the command center opens into
   const [ccStart, setCcStart] = useState<FileHit | null>(null);
   const [settingsQuery, setSettingsQuery] = useState<string | undefined>();
+  // Tabroom & openCaselist integration state
+  const [activeRound, setActiveRoundState] = useState<TabroomRound | null>(getActiveRound);
+  const activeRoundRef = useRef(activeRound);
+  activeRoundRef.current = activeRound;
+  const [stripHidden, setStripHiddenState] = useState<boolean>(getParadigmStripHidden);
+  const [debateOpen, setDebateOpen] = useState(false);
+  const [debateTab, setDebateTab] = useState<DebateTab>('round');
+  const [debateLoggedIn, setDebateLoggedIn] = useState(false);
+  const [scoutRequest, setScoutRequest] = useState<{ opponent: string; nonce: number } | null>(null);
+  const [activeParadigm, setActiveParadigm] = useState<ParadigmLookupResult | null>(null);
+  const [paradigmLoading, setParadigmLoading] = useState(false);
+  const [paradigmError, setParadigmError] = useState<string | null>(null);
+  const [paradigmNonce, setParadigmNonce] = useState(0);
+  const paradigmRefreshRef = useRef(false);
+
+  const updateActiveRound = useCallback((r: TabroomRound | null) => {
+    setActiveRoundState(r);
+    persistActiveRound(r);
+  }, []);
+  const updateStripHidden = useCallback((h: boolean) => {
+    setStripHiddenState(h);
+    persistParadigmStripHidden(h);
+  }, []);
+  const handleDebateAuthChange = useCallback((status: DebateAuthStatus) => {
+    setDebateLoggedIn(!!status.loggedIn);
+  }, []);
+  useEffect(() => {
+    if (!bridge.debate) return;
+    void bridge.debate.authStatus().then((r) => {
+      if (r.ok) setDebateLoggedIn(!!r.loggedIn);
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    const judgeName = activeRound?.judge?.trim() ?? '';
+    const judgeId = activeRound?.judgeId ?? undefined;
+    if (!activeRound || (!judgeName && !judgeId)) {
+      setActiveParadigm(null);
+      setParadigmError(null);
+      setParadigmLoading(false);
+      return;
+    }
+    if (!bridge.debate) {
+      setActiveParadigm(null);
+      setParadigmError(null);
+      setParadigmLoading(false);
+      return;
+    }
+    let live = true;
+    const refresh = paradigmRefreshRef.current;
+    paradigmRefreshRef.current = false;
+    setParadigmLoading(true);
+    setParadigmError(null);
+    void bridge.debate.getParadigm({ name: judgeName || undefined, judgeId, refresh }).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setActiveParadigm(null);
+        setParadigmError(friendlyDebateError(r.error, r.message));
+      } else {
+        setActiveParadigm(r.paradigm);
+        setParadigmError(null);
+      }
+    }).catch((e) => {
+      if (!live) return;
+      setActiveParadigm(null);
+      setParadigmError((e as Error).message || 'Could not load judge paradigm.');
+    }).finally(() => {
+      if (live) setParadigmLoading(false);
+    });
+    return () => { live = false; };
+  }, [activeRound?.judge, activeRound?.judgeId, paradigmNonce]);
+  const selectJudgeCandidate = useCallback((c: JudgeCandidate) => {
+    const cur = activeRoundRef.current;
+    if (!cur) return;
+    updateActiveRound({ ...cur, judge: c.name, judgeId: c.id });
+  }, [updateActiveRound]);
+  const refreshParadigm = useCallback(() => {
+    paradigmRefreshRef.current = true;
+    setParadigmNonce((n) => n + 1);
+  }, []);
+  const closeDebate = useCallback(() => setDebateOpen(false), []);
+  const onDebateToggle = useCallback(() => { setDebateOpen((o) => { if (!o) showEditor(); return !o; }); }, []);
+  const onHideStrip = useCallback(() => updateStripHidden(true), [updateStripHidden]);
   // the open warning dialog, if any: everything else waits for it
   const [ask, setAsk] = useState<Ask | null>(null);
   // Sharing (src/ui/Sharing.tsx), open on its Cards or Live tab; Send Card to… with the label of what it sends (its content waits in sendingRef)
@@ -1313,11 +1407,29 @@ export function App() {
     setSpeechAsk(true);
   }, [flash]);
   const closeNewSpeech = useCallback(() => setSpeechAsk(false), []);
+  const autoSpeechName = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    if (pref(P.autoNameSpeech) && r) {
+      return formatSpeechDocName(r, { speech, template: pref(P.speechNameTemplate) });
+    }
+    return 'Speech';
+  }, []);
+
+  const uniqueDocName = (base: string, excludeId?: number) => {
+    const names = new Set(docsRef.current.filter((d) => d.id !== excludeId).map((d) => d.meta.name));
+    let candidate = base || 'Speech';
+    for (let n = 2; names.has(candidate); n++) candidate = `${base} ${n}`;
+    return candidate;
+  };
+
   const makeSpeech = useCallback((speech: string) => {
     setSpeechAsk(false);
     track('doc_new', { speech: true });
     const p = (style: string, text = '') => schema.node('paragraph', { style }, text ? schema.text(text) : undefined);
-    const doc = schema.node('doc', null, speech ? [p('pocket', speech), p('normal')] : [p('normal')]), name = speechFileName(speech);
+    const doc = schema.node('doc', null, speech ? [p('pocket', speech), p('normal')] : [p('normal')]);
+    const name = pref(P.autoNameSpeech) && activeRoundRef.current
+      ? uniqueDocName(autoSpeechName(speech || undefined))
+      : speechFileName(speech);
     if (wantsWindow()) {
       const b = [{ meta: { name }, doc, active: true, dirty: false, speech: true }];
       bridge.openWindow!({ alone: true, backup: packList(b, b), speech: name, caretEnd: true });
@@ -1328,7 +1440,7 @@ export function App() {
     v.dispatch(v.state.tr.setSelection(TextSelection.atEnd(v.state.doc))); // typing starts under the pocket
     speechRef.current = activeRef.current;
     setSpeechId(activeRef.current);
-  }, [addDoc, wantsWindow]);
+  }, [addDoc, wantsWindow, autoSpeechName]);
   const fileOpen = useCallback(async () => {
     try {
       const r = await openDocument();
@@ -1412,7 +1524,14 @@ export function App() {
    * Write the active doc. As-Is is the document itself, so the open file takes its new name and path;
    * Send, Read and Marked docs are copies and the open file stays as it was.
    */
+  const savingDocsRef = useRef(new Set<number>());
+  const pendingSaveRef = useRef(new Set<number>());
   const writeDoc = useCallback(async (meta: DocMeta, mode: SaveMode, as: boolean, id = activeRef.current, overwrite = false) => {
+    if (savingDocsRef.current.has(id)) {
+      if (mode === 'asis' && !as) pendingSaveRef.current.add(id);
+      else flash('Still saving…');
+      return;
+    }
     const saved = liveState(id)?.doc;
     if (!saved) { flash('That file closed, so nothing was saved.'); return; }
     const out = docForMode(saved, mode);
@@ -1420,11 +1539,15 @@ export function App() {
     // someone else changed the file since: ask whose changes to keep instead of saving over theirs
     const inPlace = mode === 'asis' && !as && !!meta.path;
     if (inPlace && !overwrite && diskRef.current?.changedAt && diskRef.current.path === meta.path) { setDiskAsk((n) => n + 1); return; }
+    savingDocsRef.current.add(id);
+    let savedOk = false;
+    let nextMeta: DocMeta | null = null;
     if (inPlace) diskBusy.current++;
     try {
       const m = await saveDocument(out, meta, as);
       if (inPlace && m?.path) await settle(id, m.path);
       if (!m) return;
+      savedOk = true;
       track('doc_saved', { mode, save_as: as });
       // another tab on this file would overwrite it on Save: close it if clean, else keep its edits but unbind it.
       // dropDoc sets the tab list from a snapshot, so this runs before patch(id) below or it would undo the new path
@@ -1433,6 +1556,7 @@ export function App() {
         if (o.dirty) patch(o.id, { meta: { name: o.meta.name } }); else dropDoc(o.id);
       }
       if (mode !== 'asis') { flash(`Saved ${MODE_NAME[mode]} ${m.name}`); return; }
+      nextMeta = m;
       // typing during the save keeps the doc marked unsaved
       const now = liveState(id)?.doc;
       savedDocs.current.set(id, saved);
@@ -1441,7 +1565,15 @@ export function App() {
       historyManager.onSave(id, () => liveState(id)?.doc ?? saved, m); // the doc when the snapshot is taken: edits typed since stay in line with the journal
       flash(`Saved ${m.name}`);
     } catch (e) { flash(`Couldn't save: ${(e as Error).message}`); }
-    finally { if (inPlace) diskBusy.current--; }
+    finally {
+      if (inPlace) diskBusy.current--;
+      savingDocsRef.current.delete(id);
+      const queued = pendingSaveRef.current.delete(id);
+      if (queued && savedOk) {
+        const d = docsRef.current.find((x) => x.id === id);
+        if (d) void writeDoc(nextMeta ?? d.meta, 'asis', false, id);
+      }
+    }
   }, [patch, flash, dropDoc, settle, diskBusy]);
   const diskRef = useRef(disk);
   diskRef.current = disk;
@@ -1452,7 +1584,7 @@ export function App() {
     diskBusy.current++;
     try {
       const r = await openPath(d.meta.path);
-      v.dispatch(closeHistory(v.state.tr).replaceWith(0, v.state.doc.content.size, r.doc.content).scrollIntoView()); // its own undo step
+      v.dispatch(closeHistory(v.state.tr).replaceWith(0, v.state.doc.content.size, r.doc.content).setMeta(READ_ALLOW_META, true).scrollIntoView()); // its own undo step
       savedDocs.current.set(id, v.state.doc);
       patch(id, { dirty: false });
       await settle(id, d.meta.path);
@@ -1513,6 +1645,70 @@ export function App() {
   const getScroller = useCallback(() => scrollRef.current, []);
   const { zoomTo, zoomBy, zoomWheel } = useSmoothZoom(zoom, setZoom, getScroller);
 
+  const openBytesAsDoc = useCallback(async (bytes: Uint8Array, filename: string) => {
+    const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    if (!/\.docx$/i.test(filename) || !isZip) {
+      flash(`"${filename}" is not a .docx file and can't open in the editor.`);
+      return;
+    }
+    const { docxToDoc } = await import('../docx/import');
+    const doc = await docxToDoc(bytes);
+    const cleanName = filename.replace(/\.docx$/i, '') || 'Caselist Document';
+    showEditor();
+    if (pref(P.openDepth)) setDepth(pref(P.openDepth));
+    if (addDoc(doc, { name: cleanName })) flash(`Opened ${cleanName}`);
+    else flash(`Opened ${cleanName}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
+    const openedId = activeRef.current;
+    void historyManager.onOpen(openedId, doc, { name: cleanName }, () => liveState(openedId)?.doc ?? null);
+  }, [addDoc, flash]);
+
+  const createNamedSpeechDoc = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    const sp = speech ?? (r ? defaultSpeechForSide(r.side) : undefined);
+    const name = uniqueDocName(autoSpeechName(sp));
+    showEditor();
+    addDoc(emptyDoc(), { name });
+    const id = activeRef.current;
+    speechRef.current = id;
+    setSpeechId(id);
+    flash(`Created speech doc: ${name}`);
+  }, [addDoc, autoSpeechName, flash]);
+
+  const renameSpeechDoc = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    const sp = speech ?? (r ? defaultSpeechForSide(r.side) : undefined);
+    const targetId = speechRef.current ?? activeRef.current;
+    const targetDoc = docsRef.current.find((d) => d.id === targetId);
+    if (!targetDoc) return;
+    const name = uniqueDocName(autoSpeechName(sp), targetId);
+    patch(targetId, { meta: { ...targetDoc.meta, name } });
+    flash(`Renamed to ${name}`);
+  }, [autoSpeechName, patch, flash]);
+
+  const openDocSnapshot = useCallback((docId: number): PMNode | null => liveState(docId)?.doc ?? null, []);
+
+  const openDebate = useCallback((tab?: DebateTab) => {
+    if (tab) setDebateTab(tab);
+    showEditor();
+    setDebateOpen(true);
+  }, []);
+
+  const scoutOpponent = useCallback((opponent: string) => {
+    setDebateTab('scout');
+    showEditor();
+    setDebateOpen(true);
+    setScoutRequest({ opponent, nonce: Date.now() });
+  }, []);
+
+  const toggleParadigmStrip = useCallback(() => {
+    if (!activeRoundRef.current) {
+      openDebate('round');
+      flash('Pick or load a round first to show the Judge Paradigm Strip.');
+      return;
+    }
+    updateStripHidden(!stripHidden);
+  }, [openDebate, stripHidden, updateStripHidden, flash]);
+
   /** Undo a send, only while the doc is still exactly as the send left it, so it can't undo later typing. Says so when it can't. */
   const takeBack = useCallback((id: number, sent: Mark, name: string): string | undefined => {
     const on = liveView(id);
@@ -1520,20 +1716,21 @@ export function App() {
     if (!now) return undefined;
     if (leftSince(now, sent)) return `The live session on ${name} has ended, so the card stays. Delete it there if you don't want it.`;
     if (!untouched(now, sent)) return `${name} has changed since. Undo it there with ${keyText('Mod-z')}.`;
-    undo(now, (t) => { if (on) on.dispatch(t); else patch(id, { state: now.apply(t), dirty: true }); });
+    undo(now, (t) => { t.setMeta(READ_ALLOW_META, true); if (on) on.dispatch(t); else patch(id, { state: now.apply(t), dirty: true }); });
     return undefined;
   }, [patch]);
   /** The speech doc is in another window (or, with Open files in new windows, the first send makes it there, behind this one). */
   const sendAway = useCallback(async (sent: { content: Fragment; label: string }) => {
     if (!otherSpeech.current) {
-      const b = [{ meta: { name: 'Speech' }, doc: emptyDoc(), active: true, dirty: false, speech: true }];
-      bridge.openWindow!({ alone: true, inactive: true, backup: packList(b, b), speech: 'Speech' });
-      otherSpeech.current = 'Speech';
+      const speechName = autoSpeechName();
+      const b = [{ meta: { name: speechName }, doc: emptyDoc(), active: true, dirty: false, speech: true }];
+      bridge.openWindow!({ alone: true, inactive: true, backup: packList(b, b), speech: speechName });
+      otherSpeech.current = speechName;
     }
     const a = await bridge.speechAsk!('speech-send', { content: sent.content.toJSON() }).catch(() => ({ ok: false as const, error: 'unreachable', docTitle: '' }));
     if (!a.ok) { flash(a.error === 'doc-readonly' ? `${a.docTitle} is in read mode. Leave it to send.` : "Couldn't reach the speech doc."); return; }
     flash(`Sent “${sent.label}” to ${a.docTitle}`, { label: 'Undo', run: () => { void bridge.speechAsk!('speech-undo', { undo: a.undo }).then((u) => { if (u.note) flash(u.note); }, () => flash("Couldn't reach the speech doc to undo it.")); } }, SENT);
-  }, [flash]);
+  }, [flash, autoSpeechName]);
   /** Send to speech: copy the selection (or the card or section at the caret) into the speech doc without leaving this file. */
   const sendToSpeech = useCallback(() => {
     const v = viewRef.current;
@@ -1546,9 +1743,7 @@ export function App() {
     let base = target ? liveState(target.id) : null; // it may be showing beside this file, joined
     if (!target || !base) {
       // the speech doc is made on the first send, beside this file, and stays in the background
-      const names = new Set(docsRef.current.map((d) => d.meta.name));
-      let name = 'Speech';
-      for (let n = 2; names.has(name); n++) name = `Speech ${n}`;
+      const name = uniqueDocName(autoSpeechName());
       target = { id: nextDocId++, meta: { name }, dirty: false, state: null, scroll: 0 };
       base = createState(emptyDoc());
       const made = target;
@@ -1559,13 +1754,13 @@ export function App() {
       setSpeechId(made.id);
     }
     const { id } = target, speechName = target.meta.name || 'Speech';
-    const tr = insertIntoSpeech(base, sent.content), shown = liveView(id);
+    const tr = insertIntoSpeech(base, sent.content).setMeta(READ_ALLOW_META, true), shown = liveView(id);
     let next: EditorState;
     if (shown) { shown.dispatch(tr.scrollIntoView()); next = shown.state; } // joined: you see the card land
     else { next = base.apply(tr); patch(id, { state: next, dirty: true }); }
     const mark = markOf(next);
     flash(`Sent “${sent.label}” to ${speechName}`, { label: 'Undo', run: () => { const note = takeBack(id, mark, speechName); if (note) flash(note); } }, SENT);
-  }, [flash, sendAway, takeBack, patch]);
+  }, [flash, sendAway, takeBack, patch, autoSpeechName]);
   /** Send Card to…: what Send to speech would send (the card at the caret, or the selection), to a contact. */
   const openSendCard = useCallback(() => {
     const v = viewRef.current;
@@ -1703,7 +1898,7 @@ export function App() {
     if (!v) return;
     if (isReading(v.state)) { flash('Leave read mode to restore a version.'); return; }
     v.dispatch(closeHistory(v.state.tr));
-    const tr = closeHistory(v.state.tr.replaceWith(0, v.state.doc.content.size, restoredDoc.content));
+    const tr = closeHistory(v.state.tr.replaceWith(0, v.state.doc.content.size, restoredDoc.content).setMeta(READ_ALLOW_META, true));
     tr.setSelection(TextSelection.atStart(tr.doc));
     v.dispatch(tr.scrollIntoView());
     v.focus();
@@ -1829,7 +2024,7 @@ export function App() {
       // so are New speech doc and New Document (their own Esc and Enter included)
       if (speechAskRef.current || newAskRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Send to speech (` unless changed in Settings), so the page can't type that key (AltGr layouts too: their character arrives with Ctrl+Alt held). Boxes with their own text field keep it.
-      if (sendPressed(e) && !settingsRef.current && !e.isComposing && !homeRef.current && !sdOnRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !(viewRef.current && isReading(viewRef.current.state))) {
+      if (sendPressed(e) && !settingsRef.current && !e.isComposing && !homeRef.current && !sdOnRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) && !(viewRef.current && isReading(viewRef.current.state))) {
         e.preventDefault(); e.stopPropagation();
         if (!e.repeat) sendToSpeech();
         return;
@@ -2181,12 +2376,20 @@ export function App() {
     },
     openSettings: openSettingsAt,
     openVersionHistory,
+    openDebate,
+    newRoundSpeechDoc: () => createNamedSpeechDoc(),
+    toggleParadigmStrip,
+    activeDocId: activeId,
     docs: docList, recents, openFile: (h) => void openHit(h), openTemplate: bridge.openPath ? openTemplate : undefined,
     readable: blocksReadable, fileDoc: blocksDoc,
   };
   const saveScroll = useCallback(() => {
-    const sc = scrollRef.current, top = sc?.scrollTop ?? 0;
-    return () => { stopScroll(); if (sc) sc.scrollTop = top; };
+    const sc = scrollRef.current, top = sc?.scrollTop ?? 0, docId = activeRef.current;
+    return () => {
+      if (activeRef.current !== docId) return;
+      stopScroll();
+      if (sc) sc.scrollTop = top;
+    };
   }, []);
 
   // SpeechDrop's Upload sends the doc you came from, as it is now; a .docx from the room opens as a tab
@@ -2205,10 +2408,11 @@ export function App() {
   return (
     <div ref={appRef} className={`app${showOutline ? '' : ' no-outline'}`} style={{ '--ink': ink } as React.CSSProperties}>
       <div className="covered" inert={modal}>
-      <Rail home={homeOpen} settings={settingsOpen} docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc} onMove={moveDoc}
+      <Rail home={homeOpen} settings={settingsOpen} debate={debateOpen} debateActive={!!activeRound} debateLoggedIn={debateLoggedIn}
+        docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc} onMove={moveDoc}
         group={slotsOn ? null : group} onSplit={splitWith} onUnjoin={unjoin} flash={flash}
         sd={sdTabs.map((x) => ({ key: x.key, on: sdLit === x.key, name: x.pdf?.name ?? x.info.room?.name ?? 'SpeechDrop', fresh: x.info.fresh, pdf: !!x.pdf }))} onSd={showSd} onSdClose={closeSd}
-        onHome={() => setHomeOpen((h) => !h)} onSettings={() => setSettingsOpen((s) => !s)} cards={sharing.cards} invites={sharing.invites}
+        onHome={() => setHomeOpen((h) => !h)} onSettings={() => setSettingsOpen((s) => !s)} onDebate={onDebateToggle} cards={sharing.cards} invites={sharing.invites}
         onSharing={() => { if (locked()) return; setShareTab(!sharing.cards && sharing.invites ? 'live' : 'cards'); }} update={update} onUpdate={installUpdate} checking={checking} onCheck={bridge.checkUpdate && checkUpdate} />
       </div>
 
@@ -2243,11 +2447,29 @@ export function App() {
         numbers={view ? outlineNumbers(view.state) : []} getView={getView} onPeek={peek} flash={flash}
         onDepth={setDepth} onJump={jump} />
 
-      <div ref={mainScroll} className="f-scroll f-main" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); viewRef.current?.focus(); } }}>
-        <div className="page"><div ref={mountRef} /></div>
+      <div className="editor-col">
+        {activeRound && !stripHidden && !reading && !homeOpen && !sdOn && (
+          <ParadigmStrip
+            round={activeRound}
+            paradigm={activeParadigm}
+            loading={paradigmLoading}
+            error={paradigmError}
+            onSelectJudge={selectJudgeCandidate}
+            onRefreshParadigm={refreshParadigm}
+            onOpenDrawer={openDebate}
+            onScoutOpponent={scoutOpponent}
+            onNewSpeechDoc={createNamedSpeechDoc}
+            onRenameSpeechDoc={renameSpeechDoc}
+            onHide={onHideStrip}
+            flash={flash}
+          />
+        )}
+        <div ref={mainScroll} className="f-scroll f-main" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); viewRef.current?.focus(); } }}>
+          <div className="page"><div ref={mountRef} /></div>
+        </div>
+        {/* joined files: arrange() builds a pane per file in here, each with its own editor; React draws their names */}
+        <div ref={splitBox} className="split" />
       </div>
-      {/* joined files: arrange() builds a pane per file in here, each with its own editor; React draws their names */}
-      <div ref={splitBox} className="split" />
       {splitOn && [...panes.current].map(([id, p]) => {
         const d = docs.find((x) => x.id === id);
         if (!d) return null;
@@ -2277,6 +2499,32 @@ export function App() {
         <button className="zoom" title={titled('Actual size', 'zoomReset', 'back to 100%')} onClick={() => zoomTo(1)}>{Math.round(zoom * 100)}%</button>
         <button title={titled('Zoom in', 'zoomIn', 'make the page bigger')} onClick={() => zoomBy(0.1)}>+</button>
       </footer>
+      <DebateDrawer
+        open={debateOpen}
+        tab={debateTab}
+        onTab={setDebateTab}
+        onClose={closeDebate}
+        activeRound={activeRound}
+        onSetActiveRound={updateActiveRound}
+        paradigm={activeParadigm}
+        paradigmLoading={paradigmLoading}
+        paradigmError={paradigmError}
+        onSelectJudge={selectJudgeCandidate}
+        onRefreshParadigm={refreshParadigm}
+        stripHidden={stripHidden}
+        onToggleStrip={updateStripHidden}
+        loggedIn={debateLoggedIn}
+        onAuthChange={handleDebateAuthChange}
+        scoutRequest={scoutRequest}
+        docs={docList}
+        activeDocId={activeId}
+        speechDocId={speechId}
+        getDocNode={openDocSnapshot}
+        onOpenBytes={openBytesAsDoc}
+        onNewSpeechDoc={createNamedSpeechDoc}
+        onRenameSpeechDoc={renameSpeechDoc}
+        flash={flash}
+      />
       </div>
 
       <div className="covered" inert={modal}>
@@ -2353,8 +2601,8 @@ const clock = (sec: number) => { const s = Math.round(sec); return `${Math.floor
 type DocRow = { id: number; name: string; path?: string; dirty: boolean; speech: boolean };
 /** A SpeechDrop tab's row: lit or not, the room's name, and how many files came that you haven't seen. */
 type SdRow = { key: number; on: boolean; name: string; fresh: number; pdf?: boolean };
-function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onMove: (id: number, to: number) => void;
-  group: number[] | null; onSplit: (id: number) => void; onUnjoin: () => void; flash: (m: string) => void; sd: SdRow[]; onSd: (key: number) => void; onSdClose: (key: number) => void; onHome: () => void; onSettings: () => void; cards: number; invites: number; onSharing: () => void; update: UpdateInfo | null; onUpdate: () => void; checking: boolean; onCheck?: () => void }) {
+function Rail(props: { home: boolean; settings: boolean; debate: boolean; debateActive: boolean; debateLoggedIn: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onMove: (id: number, to: number) => void;
+  group: number[] | null; onSplit: (id: number) => void; onUnjoin: () => void; flash: (m: string) => void; sd: SdRow[]; onSd: (key: number) => void; onSdClose: (key: number) => void; onHome: () => void; onSettings: () => void; onDebate: () => void; cards: number; invites: number; onSharing: () => void; update: UpdateInfo | null; onUpdate: () => void; checking: boolean; onCheck?: () => void }) {
   // hovering the file icons slides the files panel out beside the rail, its rows level with the
   // icons, so it reads as the rail widening to show every name
   const [open, setOpen] = useState(false);
@@ -2590,6 +2838,12 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
         </div>
       )}
       <div className="grow" />
+      <button className="fs-b" title="Tabroom & Caselist: rounds, judge paradigms, scouting, wiki search and disclosure"
+        aria-label="Tabroom & Caselist" data-on={props.debate || undefined} onClick={props.onDebate}>
+        <SvgIcon name="globe" />
+        <span className="lbl">Tabroom</span>
+        {(props.debateActive || props.debateLoggedIn) && <i className={`db-rail-dot${props.debateActive ? ' live' : ''}`} aria-hidden="true" />}
+      </button>
       <SharingButton cards={props.cards} invites={props.invites} onClick={props.onSharing} />
       {props.update ? <UpdateButton u={props.update} onInstall={props.onUpdate} />
         : props.onCheck && <CheckButton checking={!!props.checking} onCheck={props.onCheck} />}

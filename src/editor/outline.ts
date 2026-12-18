@@ -18,6 +18,8 @@ export function outlineOf(doc: PMNode): OutlineItem[] {
 }
 
 export function buildOutline(doc: PMNode): OutlineItem[] {
+  const hit = outlines.get(doc);
+  if (hit) return hit;
   const items: OutlineItem[] = [];
   const stack: OutlineItem[] = [];
   const seen: Map<string, number>[] = [new Map()];
@@ -46,6 +48,7 @@ export function buildOutline(doc: PMNode): OutlineItem[] {
     items.push(item);
     tag = level === 4 ? item : null;
   });
+  outlines.set(doc, items);
   return items;
 }
 
@@ -75,7 +78,10 @@ export const readWords = (doc: PMNode): number => { const r = readSplit(doc); re
 
 /** The read words split by how fast they're read: highlighted card text, and tags, analytics and cites. */
 export type ReadSplit = { cards: number; tags: number };
+const docSplits = new WeakMap<PMNode, ReadSplit>();
 export function readSplit(doc: PMNode): ReadSplit {
+  const hit = docSplits.get(doc);
+  if (hit) return hit;
   const r: ReadSplit = { cards: 0, tags: 0 };
   doc.forEach((para) => {
     let s = splits.get(para);
@@ -83,6 +89,7 @@ export function readSplit(doc: PMNode): ReadSplit {
     r.cards += s.cards;
     r.tags += s.tags;
   });
+  docSplits.set(doc, r);
   return r;
 }
 /** Each top-level child's share, by node: an edit keeps every paragraph it didn't touch, so a key recounts one, not 15k. */
@@ -111,20 +118,20 @@ function bodyWords(para: PMNode): [number, number] {
 }
 /** Seconds to read `r` at `cardWpm`, with tags, analytics and cites at `tagWpm` (0: the card speed). */
 export const readSeconds = (r: ReadSplit, cardWpm: number, tagWpm = 0) => (r.cards / cardWpm + r.tags / (tagWpm || cardWpm)) * 60;
-const NON_ASCII = /[^\x00-\x7f]/;
 const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu;
 function count(s: string): number {
   if (!s) return 0;
-  if (NON_ASCII.test(s)) return (s.match(WORD_RE) ?? []).length;
-  // Zero-allocation ASCII fast path matching [A-Za-z0-9][A-Za-z0-9'.-]*
+  // Single-pass zero-allocation ASCII fast path matching [A-Za-z0-9][A-Za-z0-9'.-]*, with Unicode regex fallback
   let n = 0, inWord = false;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    const alnum = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
-    if (!inWord) {
-      if (alnum) { n++; inWord = true; }
-    } else if (!alnum && c !== 39 && c !== 45 && c !== 46) {
-      inWord = false;
+    if (c >= 128) return (s.match(WORD_RE) ?? []).length;
+    const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if (inWord) {
+      if (!alnum && c !== 39 && c !== 45 && c !== 46) inWord = false;
+    } else if (alnum) {
+      n++;
+      inWord = true;
     }
   }
   return n;

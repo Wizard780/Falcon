@@ -15,12 +15,17 @@ export const PSTYLE: Record<string, string | null> = {
 
 // characters XML 1.0 forbids (control codes, lone surrogates) are dropped so Word can always open the file
 const NEEDS_ESC = /[&<>"\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/;
-const esc = (s: string) => !NEEDS_ESC.test(s) ? s : s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const ESC_RE = /[&<>"]|[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const esc = (s: string) => (!NEEDS_ESC.test(s) ? s : s.replace(ESC_RE, (ch) => ESC_MAP[ch] ?? ''));
+const HEX6_RE = /^#?([0-9a-f]{6})$/i;
+const RGB_RE = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/;
+const hex2 = (s: string) => Number(s).toString(16).padStart(2, '0');
 const hex = (c: string) => {
-  const m = c.trim().match(/^#?([0-9a-f]{6})$/i);
+  const m = HEX6_RE.exec(c.trim());
   if (m) return m[1].toUpperCase();
-  const rgb = c.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-  if (rgb) return [rgb[1], rgb[2], rgb[3]].map((x) => Number(x).toString(16).padStart(2, '0')).join('').toUpperCase();
+  const rgb = RGB_RE.exec(c);
+  if (rgb) return (hex2(rgb[1]) + hex2(rgb[2]) + hex2(rgb[3])).toUpperCase();
   return 'auto';
 };
 
@@ -79,10 +84,14 @@ function rPr(marks: readonly Mark[]): string {
 function runText(text: string): string {
   // tabs become <w:tab/>; fast path when there are none (99%+ of runs)
   if (text.indexOf('\t') < 0) return text ? `<w:t xml:space="preserve">${esc(text)}</w:t>` : '';
-  return text
-    .split('\t')
-    .map((t) => (t ? `<w:t xml:space="preserve">${esc(t)}</w:t>` : ''))
-    .join('<w:tab/>');
+  const parts = text.split('\t');
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) out += '<w:tab/>';
+    const t = parts[i];
+    if (t) out += `<w:t xml:space="preserve">${esc(t)}</w:t>`;
+  }
+  return out;
 }
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -115,19 +124,25 @@ class Part {
 const newPart = () => new Part(2, new Package());
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/bmp': 'bmp', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/tiff': 'tiff', 'image/x-emf': 'emf', 'image/x-wmf': 'wmf' };
+const EXT_TO_MIME: Record<string, string> = Object.fromEntries(Object.entries(EXT).map(([k, v]) => [v, k]));
 const EMU_PX = 9525; // 914400 EMU per inch, 96 px per inch
+const DATA_URL_RE = /^data:([\w/.+-]+)(?:;[^,;]*)*;base64,(.*)$/s;
+const WS_RE = /\s/;
+const WS_GLOBAL_RE = /\s/g;
 
 const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
 function bytesOf(dataUrl: string): { bytes: Uint8Array; ext: string } | null {
-  const m = dataUrl.match(/^data:([\w/.+-]+)(?:;[^,;]*)*;base64,(.*)$/s);
-  const ext = m && EXT[m[1].toLowerCase().replace(/^image\/jpg$/, 'image/jpeg')];
+  const m = DATA_URL_RE.exec(dataUrl);
+  const mime = m ? m[1].toLowerCase() : '';
+  const ext = EXT[mime === 'image/jpg' ? 'image/jpeg' : mime];
   if (!m || !ext) return null;
   const b64 = m[2];
   if (fromBase64) {
     try { return { bytes: fromBase64(b64), ext }; } catch { /* fall through */ }
   }
+  const cleanB64 = WS_RE.test(b64) ? b64.replace(WS_GLOBAL_RE, '') : b64;
   let bin: string;
-  try { bin = atob(b64.replace(/\s/g, '')); } catch { return null; } // bad data: that picture is left out, the save goes on
+  try { bin = atob(cleanB64); } catch { return null; } // bad data: that picture is left out, the save goes on
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return { bytes, ext };
@@ -149,7 +164,15 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
   return null;
 }
 
-const cropXml = (c: { l: number; t: number; r: number; b: number } | null) => (c ? `<a:srcRect${(['l', 't', 'r', 'b'] as const).map((k) => (c[k] ? ` ${k}="${Math.round(c[k] * 100000)}"` : '')).join('')}/>` : '');
+const cropXml = (c: { l: number; t: number; r: number; b: number } | null) => {
+  if (!c) return '';
+  let out = '<a:srcRect';
+  if (c.l) out += ` l="${Math.round(c.l * 100000)}"`;
+  if (c.t) out += ` t="${Math.round(c.t * 100000)}"`;
+  if (c.r) out += ` r="${Math.round(c.r * 100000)}"`;
+  if (c.b) out += ` b="${Math.round(c.b * 100000)}"`;
+  return `${out}/>`;
+};
 
 /** An in-line picture: embedded (word/media) for data URLs, a linked picture for a web address. */
 function pictureXml(node: PMNode, part: Part): string {
@@ -232,7 +255,9 @@ export function paragraphXml(para: PMNode, part: Part = newPart()): string {
 }
 
 const PAGE_TWIPS = 9360; // 6.5in of text width at 1in margins; 15 twips per CSS pixel
-const borders = (on: boolean) => ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => (on ? `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>` : `<w:${s} w:val="nil"/>`)).join('');
+const BORDERS_ON = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`).join('');
+const BORDERS_OFF = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => `<w:${s} w:val="nil"/>`).join('');
+const borders = (on: boolean) => (on ? BORDERS_ON : BORDERS_OFF);
 
 /** A table: column widths in tblGrid, gridSpan for column spans, vMerge for row spans, shading per cell. */
 function tableXml(table: PMNode, part: Part): string {
@@ -358,7 +383,7 @@ const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 const contentTypes = (exts: string[], notes: boolean) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${
-  exts.map((e) => `<Default Extension="${e}" ContentType="${Object.keys(EXT).find((k) => EXT[k] === e)}"/>`).join('')
+  exts.map((e) => `<Default Extension="${e}" ContentType="${EXT_TO_MIME[e]}"/>`).join('')
 }<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>${
   notes ? '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' : ''
 }</Types>`;

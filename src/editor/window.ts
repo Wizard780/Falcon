@@ -1,5 +1,6 @@
 import { Plugin, PluginKey, type EditorState, type Transaction } from 'prosemirror-state';
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
+import { AddMarkStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeViewConstructor } from 'prosemirror-view';
 import { GapCursor } from 'prosemirror-gapcursor';
 import { isReading, readKey, visibleRank } from './read';
@@ -24,6 +25,35 @@ const FIRST = 80; // drawn before the first measure: the top of a just-opened fi
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
+
+const offsetCache = new WeakMap<PMNode, Int32Array>();
+
+/** Cached starting document positions for every top-level child (`offsets[n] === doc.content.size`). */
+export function childOffsets(doc: PMNode): Int32Array {
+  let offsets = offsetCache.get(doc);
+  if (offsets) return offsets;
+  const n = doc.childCount;
+  offsets = new Int32Array(n + 1);
+  let pos = 0;
+  for (let i = 0; i < n; i++) {
+    offsets[i] = pos;
+    pos += doc.child(i).nodeSize;
+  }
+  offsets[n] = pos;
+  offsetCache.set(doc, offsets);
+  return offsets;
+}
+
+/** The visible top-level child index range [from, to) and its document positions [fromPos, toPos]. */
+export function windowRange(state: EditorState): { from: number; to: number; fromPos: number; toPos: number } {
+  const doc = state.doc;
+  const n = doc.childCount;
+  const cur = windowKey.getState(state);
+  const from = cur ? Math.max(0, Math.min(cur.from, n)) : 0;
+  const to = cur ? Math.max(from, Math.min(cur.to, n)) : n;
+  const offsets = childOffsets(doc);
+  return { from, to, fromPos: offsets[from], toPos: offsets[to] };
+}
 
 /** Spec of the decorations that make a paragraph drawn for real: f-near here, f-live (the selection's paragraphs) in editor.ts. */
 export const NEAR = { near: true };
@@ -378,6 +408,25 @@ export function topChildAt(view: EditorView, y: number): number | null {
 
 export const WINDOW_META = 'falcon-window';
 
+/** True when every step is an in-paragraph edit (marks or inline text replace), so mapped .f-near node decos stay intact. */
+function isInlineOnly(tr: Transaction, oldDoc: PMNode): boolean {
+  if (tr.doc.childCount !== oldDoc.childCount) return false;
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (step instanceof ReplaceStep) {
+      if (step.slice.openStart !== 0 || step.slice.openEnd !== 0) return false;
+      const before = tr.docs[i];
+      const $from = before.resolve(step.from);
+      const $to = before.resolve(step.to);
+      if ($from.depth < 1 || !$from.sameParent($to) || !$from.parent.isTextblock) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /** Each view's measure (the plugin's view below), for code that moves the page itself. */
 const measures = new WeakMap<EditorView, () => void>();
 /**
@@ -396,6 +445,8 @@ export const windowPlugin = new Plugin<Win>({
       if (w) return decorate(state, w.from, w.to);
       const before = readKey.getState(prev)?.visible, after = readKey.getState(state)?.visible;
       if (before === after && !tr.docChanged) return v;
+      // Fast path for ordinary in-paragraph typing/marking outside Read mode: mapped node decos remain intact
+      if (before === after && !after && isInlineOnly(tr, prev.doc)) return { ...v, decos: v.decos.map(tr.mapping, tr.doc) };
       const { from, to } = tr.docChanged ? remark(tr, v) : v;
       // Don't build a sparse Read window's entire contents when leaving Read.
       return decorate(state, from, before && !after ? Math.min(to, from + FIRST) : to);
@@ -406,11 +457,13 @@ export const windowPlugin = new Plugin<Win>({
     dirty.set(view, new Set());
     groupPlaceholders(view);
     let raf = 0;
+    let sc: HTMLElement | null = null;
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = 0;
-      const sc = view.dom.closest('.f-scroll') as HTMLElement | null;
-      if (!sc || !view.dom.isConnected) return;
+      if (view.isDestroyed || !view.dom.isConnected) return;
+      if (!sc || !sc.contains(view.dom)) sc = view.dom.closest('.f-scroll') as HTMLElement | null;
+      if (!sc) return;
       widths.set(view, view.dom.clientWidth);
       // real paragraphs drawn over estimates move the page, so the range is measured again until it holds, here
       // rather than on the next frame: a screen that came up short of drawn paragraphs fills in before it's shown blank

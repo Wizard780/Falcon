@@ -1,0 +1,204 @@
+/** Shared TypeScript contracts for the Tabroom & openCaselist bridge (`window.falcon.debate`). */
+
+export type DebateResult<T> = ({ ok: true } & T) | { ok: false; error: string; message?: string };
+
+export interface DebateAuthStatus {
+  loggedIn: boolean;
+  email?: string;
+  name?: string;
+  userId?: number | null;
+  expires?: string | null;
+  hasTabroomCookies?: boolean;
+  hasCaselistToken?: boolean;
+}
+
+export interface TabroomRound {
+  id: string | number;
+  tournament: string;
+  round: string;
+  side: string;
+  opponent: string;
+  judge: string;
+  judgeId?: string | null;
+  room?: string;
+  startTime?: string | null;
+  current?: boolean;
+  manual?: boolean;
+}
+
+export interface ParadigmTag {
+  label: string;
+  tone: 'neutral' | 'good' | 'warn';
+}
+
+export interface JudgeCandidate {
+  id: string;
+  first: string;
+  last: string;
+  name: string;
+  schools: string[];
+}
+
+export interface JudgeParadigm {
+  judgeId?: string | null;
+  name: string;
+  url?: string;
+  text: string;
+  blurb: string;
+  emails: string[];
+  tags: ParadigmTag[];
+  certifications?: string[];
+  cachedAt?: number;
+  multiple?: false;
+}
+
+export type ParadigmLookupResult = JudgeParadigm | { multiple: true; candidates: JudgeCandidate[] };
+
+export interface CaselistItem {
+  name: string;
+  label: string;
+  event?: string;
+  year?: number;
+  archived?: boolean;
+}
+
+export interface CaselistSchool {
+  name: string;
+  label: string;
+}
+
+export interface CaselistTeam {
+  school: string;
+  schoolLabel?: string;
+  team: string;
+  label: string;
+  debaters?: string[];
+  names?: string[];
+}
+
+export interface ParsedReport {
+  own: string[];
+  final: string[];
+  result: 'W' | 'L' | null;
+}
+
+export interface CaselistRound {
+  id: string | number;
+  side: string;
+  tournament: string;
+  round: string;
+  opponent: string;
+  judge: string;
+  report: string;
+  opensource: string | null;
+  video: string | null;
+  updated: string | null;
+  parsed: ParsedReport;
+}
+
+export interface CaselistCite {
+  id: string | number;
+  roundId: string | number | null;
+  title: string;
+  cites: string;
+  side: string;
+  tournament: string;
+  round: string;
+}
+
+export interface ScoutResult {
+  caselist: CaselistItem | null;
+  match: CaselistTeam | null;
+  candidates: CaselistTeam[];
+  teamData?: { rounds: CaselistRound[]; cites: CaselistCite[] } | null;
+}
+
+export interface WikiHit {
+  id: string;
+  type: 'file' | 'cite' | 'round' | 'recent' | 'openev';
+  source: 'live' | 'local';
+  caselist: string;
+  caselistLabel: string;
+  school: string;
+  team: string;
+  teamLabel: string;
+  title: string;
+  snippet: string;
+  path: string | null;
+  tournament?: string;
+  round?: string;
+  side?: string;
+  updatedAt?: string | null;
+}
+
+export interface RateLimitBucket {
+  limit: number;
+  remaining: number;
+  resetAt: number | null;
+  waitMs: number;
+}
+
+export interface RateLimitStatus {
+  search: RateLimitBucket;
+  api: RateLimitBucket;
+  localIndexed: number;
+}
+
+export interface WikiSearchProgress {
+  status: 'local' | 'waiting' | 'searching' | 'done' | 'stopped';
+  hits: WikiHit[];
+  localHits: WikiHit[];
+  rateLimit: RateLimitStatus;
+  done: number;
+  total: number;
+  waitingMs?: number;
+  fromCache?: boolean;
+  full?: boolean;
+  capped?: string[];
+}
+
+export interface UploadRoundPayload {
+  caselist: string;
+  school: string;
+  team: string;
+  tournament: string;
+  round: string;
+  side: string;
+  opponent: string;
+  judge: string;
+  report: string;
+  filename: string;
+  data: Uint8Array;
+}
+
+export interface CaselistTarget {
+  caselist: string;
+  school: string;
+  team: string;
+  caselistLabel?: string;
+  schoolLabel?: string;
+  teamLabel?: string;
+}
+
+export interface DebateBridge {
+  authStatus(): Promise<DebateResult<DebateAuthStatus>>;
+  login(creds: { email: string; password: string }): Promise<DebateResult<DebateAuthStatus>>;
+  loginWindow(): Promise<DebateResult<DebateAuthStatus & { cancelled?: boolean }>>;
+  logout(): Promise<DebateResult<{}>>;
+  getRounds(): Promise<DebateResult<{ current: boolean; rounds: TabroomRound[] }>>;
+  getParadigm(opts: { name?: string; judgeId?: string; refresh?: boolean }): Promise<DebateResult<{ paradigm: ParadigmLookupResult }>>;
+  listCaselists(opts?: { archived?: boolean }): Promise<DebateResult<{ caselists: CaselistItem[] }>>;
+  listSchools(caselist: string): Promise<DebateResult<{ schools: CaselistSchool[] }>>;
+  listTeams(caselist: string, school: string, detailed?: boolean): Promise<DebateResult<{ teams: CaselistTeam[] }>>;
+  scout(opts: { caselist?: string; opponent: string }): Promise<DebateResult<ScoutResult>>;
+  getTeam(opts: { caselist: string; school: string; team: string }): Promise<DebateResult<{ rounds: CaselistRound[]; cites: CaselistCite[] }>>;
+  searchTeams(opts: { caselist: string; query: string }): Promise<DebateResult<{ teams: CaselistTeam[] }>>;
+  searchLocal(opts: { query: string; caselists?: string[] }): Promise<DebateResult<{ hits: WikiHit[]; totalIndexed: number }>>;
+  syncIndex(opts: { caselist: string; year?: number }): Promise<DebateResult<{ recentCount: number; openevCount: number; totalIndexed: number }>>;
+  searchWiki(opts: { query: string; caselists: string[]; includeLocal?: boolean }): Promise<DebateResult<WikiSearchProgress>>;
+  cancelSearch(): Promise<DebateResult<{}>>;
+  rateLimitStatus(): Promise<DebateResult<{ rateLimit: RateLimitStatus }>>;
+  downloadOpenSource(opts: { caselist?: string; school?: string; team?: string; path: string }): Promise<DebateResult<{ filename: string; data: Uint8Array }>>;
+  uploadRound(payload: UploadRoundPayload): Promise<DebateResult<{ filename: string; teamUrl: string }>>;
+  onSearchProgress(fn: (p: WikiSearchProgress) => void): () => void;
+}

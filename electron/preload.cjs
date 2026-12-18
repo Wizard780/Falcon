@@ -119,6 +119,32 @@ contextBridge.exposeInMainWorld('falcon', {
     stats: () => ipcRenderer.invoke('falcon:history-stats'),
     clearAll: () => ipcRenderer.invoke('falcon:history-clear-all'),
   },
+  debate: {
+    authStatus: () => ipcRenderer.invoke('falcon:debate-auth-status'),
+    login: (creds) => ipcRenderer.invoke('falcon:debate-login', creds),
+    loginWindow: () => ipcRenderer.invoke('falcon:debate-login-window'),
+    logout: () => ipcRenderer.invoke('falcon:debate-logout'),
+    getRounds: () => ipcRenderer.invoke('falcon:debate-rounds'),
+    getParadigm: (opts) => ipcRenderer.invoke('falcon:debate-paradigm', opts),
+    listCaselists: (opts) => ipcRenderer.invoke('falcon:debate-caselists', opts),
+    listSchools: (caselist) => ipcRenderer.invoke('falcon:debate-schools', { caselist }),
+    listTeams: (caselist, school, detailed) => ipcRenderer.invoke('falcon:debate-teams', { caselist, school, detailed }),
+    scout: (opts) => ipcRenderer.invoke('falcon:debate-scout', opts),
+    getTeam: (opts) => ipcRenderer.invoke('falcon:debate-team', opts),
+    searchTeams: (opts) => ipcRenderer.invoke('falcon:debate-search-teams', opts),
+    searchLocal: (opts) => ipcRenderer.invoke('falcon:debate-search-local', opts),
+    syncIndex: (opts) => ipcRenderer.invoke('falcon:debate-sync-index', opts),
+    searchWiki: (opts) => ipcRenderer.invoke('falcon:debate-search-wiki', opts),
+    cancelSearch: () => ipcRenderer.invoke('falcon:debate-search-cancel'),
+    rateLimitStatus: () => ipcRenderer.invoke('falcon:debate-rate-limit'),
+    downloadOpenSource: (opts) => ipcRenderer.invoke('falcon:debate-download', opts),
+    uploadRound: (payload) => ipcRenderer.invoke('falcon:debate-upload', payload),
+    onSearchProgress: (fn) => {
+      const on = (_e, payload) => fn(payload);
+      ipcRenderer.on('falcon:debate-search-progress', on);
+      return () => ipcRenderer.removeListener('falcon:debate-search-progress', on);
+    },
+  },
   // the app's other windows (Settings > General > Open files in new windows)
   windowStart: () => ipcRenderer.sendSync('falcon:window-start'),
   openWindow: (req) => ipcRenderer.sendSync('falcon:window-open', req),

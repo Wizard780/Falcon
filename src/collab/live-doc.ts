@@ -24,6 +24,7 @@ import { EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-st
 import { schema } from '../editor/schema';
 import { repairNode } from '../editor/repair';
 import { liveHooks } from '../editor/live-hooks';
+import { READ_ALLOW_META } from '../editor/read';
 
 export type Peer = { name: string; color: string };
 /** One live doc on this peer: the CRDT, its undo stack (this peer's edits only) and everyone's carets. */
@@ -281,7 +282,7 @@ const settle = new Plugin({
         let ok = Mark.none;
         for (const m of n.marks) ok = m.addToSet(ok);
         if (Mark.sameSet(ok, n.marks)) return;
-        tr ??= state.tr;
+        tr ??= state.tr.setMeta(READ_ALLOW_META, true);
         for (const m of n.marks) if (!m.isInSet(ok)) tr.removeMark(pos, pos + n.nodeSize, m);
       });
     }
