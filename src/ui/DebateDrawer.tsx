@@ -2421,8 +2421,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                                   {rd.report && hasParsed && (
                                     <button
                                       type="button"
-                                      className="db-btn sm ghost"
-                                      style={{ height: 22, padding: '0 4px', fontSize: 11.5 }}
+                                      className="db-btn xs ghost"
                                       onClick={() => setExpandedReports((m) => ({ ...m, [rdKey]: !reportOpen }))}
                                     >
                                       {reportOpen ? 'Hide raw report' : 'Raw report'}
@@ -2508,8 +2507,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                             {filteredCites.length > 1 && (
                               <button
                                 type="button"
-                                className="db-btn sm ghost"
-                                style={{ height: 24, padding: '0 6px', fontSize: 11.5 }}
+                                className="db-btn xs ghost"
                                 onClick={() => {
                                   const nextOpen = !allVisibleCitesOpen;
                                   setExpandedCites((prev) => {
