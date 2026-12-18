@@ -148,7 +148,7 @@ function makeDebateBridgeMock(overrides: Partial<DebateBridge> = {}): DebateBrid
     listSchools: vi.fn(async () => ({ ok: true as const, schools: [] })),
     listTeams: vi.fn(async () => ({ ok: true as const, teams: [] })),
     scout: vi.fn(async () => ({ ok: true as const, caselist: null, match: null, candidates: [], teamData: null })),
-    getTeam: vi.fn(async () => ({ ok: true as const, rounds: [], cites: [] })),
+    getTeam: vi.fn(async () => ({ ok: true as const, notes: '', rounds: [], cites: [] })),
     searchTeams: vi.fn(async () => ({ ok: true as const, teams: [] })),
     searchLocal: vi.fn(async () => ({ ok: true as const, hits: [], totalIndexed: 0 })),
     syncIndex: vi.fn(async () => ({ ok: true as const, recentCount: 0, openevCount: 0, totalIndexed: 0 })),
@@ -306,6 +306,7 @@ describe('DebateDrawer and ParadigmStrip decision badges', () => {
         match: { school: 'Cranbrook', schoolLabel: 'Cranbrook', team: 'FoZh', label: 'Cranbrook FoZh', debaters: ['Fong', 'Zhou'] },
         candidates: [],
         teamData: {
+          notes: '',
           rounds: [
             {
               id: 'sr1',

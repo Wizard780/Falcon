@@ -17,6 +17,7 @@ const MAX_LOCAL_ENTRIES = 5000;
 const BUCKET_DEFAULTS = {
   schools: { ttlMs: 12 * 60 * 60 * 1000, maxEntries: 100 },
   teams: { ttlMs: 30 * 60 * 1000, maxEntries: 400 },
+  team: { ttlMs: 5 * 60 * 1000, maxEntries: 200 },
   search: { ttlMs: 30 * 60 * 1000, maxEntries: 120 },
   paradigm: { ttlMs: 7 * 24 * 60 * 60 * 1000, maxEntries: 200 },
   decisions: { ttlMs: 15 * 60 * 1000, maxEntries: 300 },
