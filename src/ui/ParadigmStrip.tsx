@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { JudgeCandidate, JudgeParadigm, ParadigmLookupResult, TabroomRound } from '../debate/types';
 import { defaultSpeechForSide, formatSpeechDocName, normalizeSideLabel, speechPresetsForSide } from '../debate/naming';
+import { formatDecisionBadge } from '../debate/decisions';
 import { P, onPrefs, pref } from '../editor/prefs';
 import { SvgIcon } from './icons';
 import './debate.css';
@@ -103,6 +104,11 @@ export const ParadigmStrip = memo(function ParadigmStrip({
   const loaded: JudgeParadigm | null = paradigm && !multi ? paradigm : null;
   const judgeLabel = loaded?.name || round.judge?.trim() || '';
   const roundSummary = useMemo(() => formatRoundChip(round), [round]);
+  const showStripDecision = Boolean(round.decision || !round.current);
+  const stripDecision = useMemo(
+    () => (showStripDecision ? formatDecisionBadge(round.decision, { isCurrent: round.current }) : null),
+    [showStripDecision, round.decision, round.current],
+  );
   const speechPreview = speechOpen
     ? formatSpeechDocName(round, {
         speech: chosenSpeech,
@@ -125,11 +131,19 @@ export const ParadigmStrip = memo(function ParadigmStrip({
         <div className="jp-left">
           <button
             className="jp-round"
-            title={`${round.tournament ? `${round.tournament} — ` : ''}Open round details`}
+            title={`${round.tournament ? `${round.tournament} — ` : ''}${stripDecision ? `${stripDecision.title} — ` : ''}Open round details`}
             onMouseDown={keepFocus}
             onClick={() => onOpenDrawer('round')}
           >
             {round.current && <i className="jp-live" aria-hidden="true" />}
+            {stripDecision && (
+              <span
+                className={`db-badge ${stripDecision.tone}`}
+                aria-label={stripDecision.ariaLabel}
+              >
+                {stripDecision.label}
+              </span>
+            )}
             <span>{roundSummary}</span>
           </button>
 

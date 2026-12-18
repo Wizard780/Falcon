@@ -100,6 +100,7 @@ export function getDemoRound(): TabroomRound {
     startTime: new Date().toISOString(),
     current: true,
     manual: true,
+    decision: null,
   };
 }
 
