@@ -1,16 +1,29 @@
 import type { Node as PMNode } from 'prosemirror-model';
-import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState } from 'prosemirror-state';
+import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAround } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
+import { childOffsets, windowKey, windowRange } from './window';
 
 /**
  * Read mode: only what gets read aloud stays visible (headings, tags, analytics, cites, highlighted
  * text, and red reading markers), and the keyboard is locked so nothing can be edited by accident.
  */
-export const readKey = new PluginKey<{ on: boolean; decos: DecorationSet }>('read');
+type ReadState = {
+  on: boolean;
+  decos: DecorationSet;
+  nodeDecos?: DecorationSet;
+  winFrom?: number;
+  winTo?: number;
+  extraIdx?: number;
+};
+export const readKey = new PluginKey<ReadState>('read');
+export const READ_ALLOW_META = 'falcon-read-allow';
+
+const LARGE_DOC = 250;
+const WIN_PAD = 64;
 
 // markers are red unless Settings picks another color; red ones still count after a change
 export const isMarker = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]) =>
@@ -20,11 +33,11 @@ export const isMarker = (marks: readonly { type: { name: string }; attrs: Record
     return c === '#FF0000' || c === pref(P.markerColor).toUpperCase();
   });
 const MARKER_TEXT = /^ ?Marked( \d{1,2}:\d{2})? ?$/;
-/** Read mode shows red text (as it always has) and markers in the color Settings picks, but not other text in that color. */
-const shownMarker = (n: PMNode) => n.marks.some((m) => m.type.name === 'color' && String(m.attrs.color).toUpperCase() === '#FF0000') || (isMarker(n.marks) && MARKER_TEXT.test(n.text ?? ''));
 
 /** What read mode shows of one paragraph: a flag per child node, and whether it runs into the shown paragraph above. */
 export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean };
+
+const readViewCache = new WeakMap<PMNode, { key: string; view: ReadPara[] }>();
 
 /**
  * The read-mode view of the doc, one entry per paragraph. Headings show whole. In a card, cites,
@@ -34,9 +47,26 @@ export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean };
  * The on-screen read mode and the Read Doc export both come from this, so they never disagree.
  */
 export function readView(doc: PMNode): ReadPara[] {
+  const keepParas = pref(P.readParas), wholeCite = pref(P.readWholeCite), undertags = pref(P.readUndertags), shading = pref(P.readShading), markerCol = pref(P.markerColor).toUpperCase();
+  const key = `${keepParas ? 1 : 0}${wholeCite ? 1 : 0}${undertags ? 1 : 0}${shading ? 1 : 0}:${markerCol}`;
+  const hit = readViewCache.get(doc);
+  if (hit && hit.key === key) return hit.view;
+
   const out: ReadPara[] = [];
-  const keepParas = pref(P.readParas), wholeCite = pref(P.readWholeCite), undertags = pref(P.readUndertags), shading = pref(P.readShading);
-  const isRead = (n: PMNode) => n.marks.some((m) => m.type.name === 'highlight' || m.type.name === 'cite' || (shading && m.type.name === 'shading')) || shownMarker(n);
+  const isRead = (n: PMNode) => {
+    let hasMarkerColor = false;
+    for (let i = 0; i < n.marks.length; i++) {
+      const m = n.marks[i];
+      const name = m.type.name;
+      if (name === 'highlight' || name === 'cite' || (shading && name === 'shading')) return true;
+      if (name === 'color') {
+        const c = String(m.attrs.color).toUpperCase();
+        if (c === '#FF0000') return true;
+        if (c === markerCol) hasMarkerColor = true;
+      }
+    }
+    return hasMarkerColor && MARKER_TEXT.test(n.text ?? '');
+  };
   let inCard = false, cardHasShown = false;
   doc.forEach((para) => {
     // a table shows whole, like a heading, and doesn't change which card the text after it belongs to
@@ -52,6 +82,7 @@ export function readView(doc: PMNode): ReadPara[] {
     out.push({ heading: false, shown, flow: any && cardHasShown && !keepParas });
     if (any && !under) cardHasShown = true;
   });
+  readViewCache.set(doc, { key, view: out });
   return out;
 }
 
@@ -77,15 +108,69 @@ function hideUnread(doc: PMNode): DecorationSet {
   return DecorationSet.create(doc, decos);
 }
 
-export const readPlugin = new Plugin<{ on: boolean; decos: DecorationSet }>({
+function buildWindowDecos(doc: PMNode, view: ReadPara[], from: number, to: number, extraIdx: number): DecorationSet {
+  const offsets = childOffsets(doc);
+  const decos: Decoration[] = [];
+  const addPara = (idx: number) => {
+    const { heading, shown, flow } = view[idx];
+    if (heading) return;
+    const pos = offsets[idx];
+    const end = offsets[idx + 1];
+    if (!shown.some(Boolean)) {
+      decos.push(Decoration.node(pos, end, { class: 'f-read-hidden' }));
+      return;
+    }
+    if (flow) decos.push(Decoration.node(pos, end, { class: 'f-read-flow' }));
+    const para = doc.child(idx);
+    const lastShown = shown.lastIndexOf(true);
+    para.forEach((n, off, i) => {
+      const a = pos + 1 + off, b = a + n.nodeSize;
+      if (shown[i]) decos.push(Decoration.inline(a, b, { class: 'f-read-shown' }));
+      else decos.push(Decoration.inline(a, b, { class: i > 0 && shown[i - 1] && i < lastShown ? 'f-read-hidden f-read-gap' : 'f-read-hidden' }));
+    });
+  };
+  for (let idx = from; idx < to; idx++) addPara(idx);
+  if (extraIdx >= 0 && extraIdx < doc.childCount && (extraIdx < from || extraIdx >= to)) addPara(extraIdx);
+  return DecorationSet.create(doc, decos);
+}
+
+function activeWindow(tr: Transaction, oldState: EditorState): { winFrom: number; winTo: number; extraIdx: number } {
+  const doc = tr.doc;
+  const n = doc.childCount;
+  // readPlugin runs before windowPlugin in createState, so read the incoming window meta directly when present
+  const w = tr.getMeta(windowKey) as { from: number; to: number } | undefined;
+  const base = w ?? windowRange(oldState);
+  const winFrom = Math.max(0, Math.min(base.from, n) - WIN_PAD);
+  const winTo = Math.min(n, Math.max(0, Math.min(base.to, n)) + WIN_PAD);
+  const selIdx = Math.min(tr.selection.$head.index(0), n - 1);
+  const extraIdx = selIdx < winFrom || selIdx >= winTo ? selIdx : -1;
+  return { winFrom, winTo, extraIdx };
+}
+
+export const readPlugin = new Plugin<ReadState>({
   key: readKey,
+  filterTransaction(tr, state) {
+    if (isReading(state) && tr.docChanged && !tr.getMeta(READ_ALLOW_META)) return false;
+    return true;
+  },
   state: {
     init: () => ({ on: false, decos: DecorationSet.empty }),
-    apply(tr, prev) {
+    apply(tr, prev, oldState) {
       const meta = tr.getMeta(readKey) as boolean | undefined;
       const on = meta ?? prev.on;
-      if (!on) return { on, decos: DecorationSet.empty };
-      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) return { on, decos: hideUnread(tr.doc) };
+      if (!on) return prev.on ? { on: false, decos: DecorationSet.empty } : prev;
+      const doc = tr.doc;
+      if (meta !== undefined || tr.docChanged || tr.getMeta(PREFS_META)) {
+        if (doc.childCount <= LARGE_DOC) return { on: true, decos: hideUnread(doc) };
+        const view = readView(doc);
+        const { winFrom, winTo, extraIdx } = activeWindow(tr, oldState);
+        return { on: true, decos: buildWindowDecos(doc, view, winFrom, winTo, extraIdx), winFrom, winTo, extraIdx };
+      }
+      if (doc.childCount > LARGE_DOC && (tr.getMeta(windowKey) || tr.selectionSet)) {
+        const { winFrom, winTo, extraIdx } = activeWindow(tr, oldState);
+        if (winFrom === prev.winFrom && winTo === prev.winTo && extraIdx === prev.extraIdx) return prev;
+        return { on: true, decos: buildWindowDecos(doc, readView(doc), winFrom, winTo, extraIdx), winFrom, winTo, extraIdx };
+      }
       return prev;
     },
   },
@@ -133,9 +218,9 @@ export const toggleMarker: Command = (state, dispatch) => {
   const card = cardAround(doc, $c.pos);
   let from = $c.before(1), to = $c.after(1);
   if (card) {
-    let p = 0;
-    for (let i = 0; i < card.end; i++) { if (i === card.head) from = p; p += doc.child(i).nodeSize; }
-    to = p;
+    const offsets = childOffsets(doc);
+    from = offsets[card.head];
+    to = offsets[card.end];
   }
   const markers: { from: number; to: number }[] = [];
   doc.nodesBetween(from, to, (n, pos) => {
@@ -153,6 +238,6 @@ export const toggleMarker: Command = (state, dispatch) => {
     tr.insert(at, schema.text(text, [schema.marks.color.create({ color: pref(P.markerColor) })]));
     tr.setSelection(TextSelection.create(tr.doc, at + text.length)).setStoredMarks([]);
   }
-  dispatch(tr.scrollIntoView());
+  dispatch(tr.setMeta(READ_ALLOW_META, true).scrollIntoView());
   return true;
 };

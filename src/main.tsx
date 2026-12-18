@@ -11,6 +11,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/figtree';
 import './ui/fonts/fonts.css';
 import './styles.css';
+import './ui/debate.css';
 import { bridge } from './editor/host';
 
 if (bridge.platform) document.documentElement.classList.add('desktop', bridge.platform === 'darwin' ? 'mac' : 'win');

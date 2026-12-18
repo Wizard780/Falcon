@@ -1,4 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
+import type { DebateBridge } from '../debate/types';
 import { insertPlainText } from './commands';
 
 /** The active pens for the highlight and background-color buttons (null = the "no color" pen). */
@@ -14,6 +15,78 @@ export function setActiveColor(kind: 'highlight' | 'shading', color: string | nu
 
 export type IndexFolder = { path: string; count: number | null; missing: boolean };
 export type IndexedFile = { path: string; root: string; mtime: number };
+export type HistoryVersionKind = 'open' | 'auto' | 'save' | 'named' | 'restore' | 'crash';
+export type HistoryVersionMeta = {
+  id: string;
+  ts: number;
+  kind: HistoryVersionKind;
+  name?: string;
+  hash: string;
+  words: number;
+  paras: number;
+  deltaWords: number;
+  summary: string;
+  size: number;
+};
+export type HistoryJournalMeta = {
+  baseId: string | null;
+  updatedAt: number;
+  steps: number;
+  dirty: boolean;
+};
+export type HistoryListResult = {
+  docKey: string;
+  name: string;
+  path?: string;
+  updatedAt?: number;
+  versions: HistoryVersionMeta[];
+  journal: HistoryJournalMeta | null;
+  totalBytes: number;
+};
+export type HistorySnapshotReq = {
+  docKey: string;
+  docName?: string;
+  filePath?: string;
+  kind: HistoryVersionKind;
+  name?: string;
+  ts?: number;
+  words: number;
+  paras: number;
+  summary?: string;
+  doc: unknown;
+  mediaRefs: string[];
+  media?: Record<string, string>;
+  clearJournal?: boolean;
+};
+export type HistoryLoadResult = {
+  version: HistoryVersionMeta;
+  doc: unknown;
+  media: Record<string, string>;
+} | null;
+export type HistoryJournalLoadResult = {
+  baseId: string;
+  baseDoc: unknown;
+  baseMedia: Record<string, string>;
+  baseVersion: HistoryVersionMeta;
+  batches: { ts: number; steps: unknown[] }[];
+  updatedAt: number;
+  dirty: boolean;
+} | null;
+export type HistoryStats = { docCount: number; versionCount: number; totalBytes: number };
+export type HistoryBridge = {
+  appendJournal: (docKey: string, payload: { baseId: string | null; steps: unknown[]; ts: number; name?: string; path?: string }) => void;
+  clearJournal: (docKey: string) => void;
+  snapshot: (req: HistorySnapshotReq) => Promise<{ version: HistoryVersionMeta; skipped: boolean; promoted?: boolean }>;
+  list: (docKey: string) => Promise<HistoryListResult>;
+  load: (docKey: string, versionId: string) => Promise<HistoryLoadResult>;
+  loadJournal: (docKey: string) => Promise<HistoryJournalLoadResult>;
+  rename: (docKey: string, versionId: string, name: string) => Promise<HistoryVersionMeta | null>;
+  deleteVersion: (docKey: string, versionId: string) => Promise<{ ok: boolean; remaining?: number }>;
+  deleteDoc: (docKey: string) => Promise<{ ok: boolean }>;
+  rekey: (fromKey: string, toKey: string, info?: { name?: string; path?: string }) => Promise<{ ok: boolean; merged?: number }>;
+  stats: () => Promise<HistoryStats>;
+  clearAll: () => Promise<{ ok: boolean }>;
+};
 type FalconBridge = {
   readClipboardText?: () => Promise<string>;
   openFile?: () => Promise<{ name: string; path: string; data: Uint8Array } | null>;
@@ -49,6 +122,10 @@ type FalconBridge = {
   installUpdate?: () => Promise<void>;
   /** Anonymous usage count (electron/telemetry.cjs drops unknown events and any non-word value). */
   track?: (event: string, props?: Record<string, string | number | boolean>) => void;
+  /** Tabroom & openCaselist integration bridge. */
+  debate?: DebateBridge;
+  /** Per-file version history + keystroke journaling on disk. */
+  history?: HistoryBridge;
   platform?: string;
 };
 export type UpdateInfo = { version: string; date: string; notes: string; url: string; state: 'ready' | 'installing' | 'error'; manual: boolean; error?: string };

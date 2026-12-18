@@ -76,8 +76,8 @@ svg { flex: none; }
 /* the files panel: hovering the file icons slides it out beside the rail, every row level with its icon */
 .files { position: fixed; z-index: 1; top: 8px; bottom: 8px; left: calc(var(--strip-w) + 4px); width: 280px; border-radius: 20px; background: var(--u-deep);
   box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px;
-  opacity: 0; transform: translateX(-8px); pointer-events: none; transition: opacity 150ms ease-out, transform 220ms var(--u-ease); }
-.files[data-open] { opacity: 1; transform: none; pointer-events: auto; }
+  opacity: 0; transform: translateX(-8px); pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s 220ms; }
+.files[data-open] { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s; }
 .files-h { position: absolute; left: 22px; right: 22px; height: 36px; display: flex; align-items: center; justify-content: space-between; }
 .files-h b { font-size: 16px; font-weight: 500; }
 .files-h span { font: 12px var(--mono); color: var(--u-mut); }
@@ -108,8 +108,8 @@ svg { flex: none; }
 .upd[data-state="error"] .upd-dot { background: var(--ink-ui); }
 .upd-card { position: fixed; z-index: 1; left: calc(var(--strip-w) + 4px); width: 340px; padding: 18px 20px; border-radius: 20px; background: var(--u-deep);
   box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px; line-height: 1.45;
-  opacity: 0; transform: translateX(-8px); pointer-events: none; transition: opacity 150ms ease-out, transform 220ms var(--u-ease); }
-.upd-card[data-open] { opacity: 1; transform: none; pointer-events: auto; }
+  opacity: 0; transform: translateX(-8px); pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s 220ms; }
+.upd-card[data-open] { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, transform 220ms var(--u-ease), visibility 0s; }
 .upd-card b { display: block; font-size: 16px; font-weight: 500; }
 .upd-v { display: block; margin-top: 4px; font: 12px var(--mono); color: var(--u-mut); }
 .upd-card ul { margin: 14px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: var(--u-tx2); }
@@ -162,8 +162,10 @@ svg { flex: none; }
 
 /* the outline: attached to the document, docked on the page's left edge */
 .olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: 280px; z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); user-select: none;
-  transform: translateX(-100%); opacity: 0; pointer-events: none; transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease); }
-.olp.shown { transform: none; opacity: 1; pointer-events: auto; }
+  transform: translateX(-100%); opacity: 0; pointer-events: none; visibility: hidden; content-visibility: hidden;
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s 220ms, content-visibility 0s 220ms allow-discrete; }
+.olp.shown { transform: none; opacity: 1; pointer-events: auto; visibility: visible; content-visibility: visible;
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s, content-visibility 0s allow-discrete; }
 .ol-head { display: flex; align-items: center; gap: 6px; padding: 4px 0 8px; }
 .ol-head .sb-label { flex: 1; padding: 0 0 0 10px; }
 .ol-head .sb-ico { width: 26px; height: 26px; }
@@ -249,7 +251,8 @@ button.b:active { transform: scale(.97); }
 .pop .sw.none::before { content: ''; position: absolute; left: 1px; right: 1px; top: 9px; height: 2px; background: #e11d48; transform: rotate(-45deg); }
 
 /* page */
-.f-scroll { grid-column: 3; grid-row: 2; overflow: auto; background: var(--page); min-height: 0; }
+.editor-col { grid-column: 3; grid-row: 2; position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.f-scroll { flex: 1; overflow: auto; background: var(--page); min-height: 0; }
 
 /* status bar */
 .status { grid-column: 3; grid-row: 3; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 20px; font-size: 12px; color: var(--u-mut); background: var(--u-deep); white-space: nowrap; overflow: hidden; user-select: none; }
@@ -280,8 +283,10 @@ button.b:active { transform: scale(.97); }
    in the pen color under the file you point at, drawn as a page in Verbatim's styles */
 .home { position: absolute; top: 0; bottom: 0; left: var(--strip-w); right: 0; z-index: 260; overflow: hidden; background: var(--u-deep); color: var(--u-tx); font: 14px/1.4 var(--ui-font); user-select: none;
   --texture-ink: var(--u-texture); --texture-hot: var(--ink-ui);
-  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms; }
-.home.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s; }
+  opacity: 0; transform: translateY(8px); pointer-events: none; visibility: hidden; content-visibility: hidden;
+  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s 300ms, content-visibility 0s 300ms allow-discrete; }
+.home.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; content-visibility: visible;
+  transition: opacity 200ms var(--u-ease), transform 300ms var(--u-ease), visibility 0s, content-visibility 0s allow-discrete; }
 .hm-bg { position: absolute; inset: 0; pointer-events: none;
   -webkit-mask-image: radial-gradient(ellipse 80% 90% at 70% 25%, #000 0, rgba(0, 0, 0, .45) 50%, transparent 90%); mask-image: radial-gradient(ellipse 80% 90% at 70% 25%, #000 0, rgba(0, 0, 0, .45) 50%, transparent 90%); }
 .hm-glow { position: absolute; inset: 0; pointer-events: none;
@@ -338,7 +343,9 @@ button.b:active { transform: scale(.97); }
 /* as tall as the window leaves room for, so the caption stays on screen */
 .hm-desk { position: relative; isolation: isolate; height: clamp(400px, calc(100vh - 340px), 640px); margin-top: 36px; }
 .hm-desk::before { content: ''; position: absolute; z-index: -1; inset: -100px -40px -40px; pointer-events: none;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--ink-ui) 15%, transparent), transparent); animation: hm-breathe 9s ease-in-out infinite alternate; }
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--ink-ui) 15%, transparent), transparent); }
+.home.open .hm-desk::before { animation: hm-breathe 9s ease-in-out infinite alternate; }
+.home:not(.open) .hm-desk::before, .home:not(.open) .hm-glow, .home:not(.open) .hm-page { animation: none; }
 @keyframes hm-breathe { from { opacity: .65; } to { opacity: 1; } }
 .hm-sheet { position: absolute; top: 0; bottom: 56px; left: 50%; width: min(100%, 480px); translate: -50% 0; border-radius: 3px; background: var(--page); }
 .hm-under { transform: rotate(2.6deg) translate(16px, 8px); opacity: .5; box-shadow: 0 24px 60px rgba(0, 0, 0, calc(.4 * var(--u-sh))); }
@@ -374,9 +381,10 @@ button.b:active { transform: scale(.97); }
 .cap-go:active { transform: scale(.97); }
 .home .cap-go kbd { background: color-mix(in srgb, var(--u-deep) 14%, transparent); color: inherit; }
 .hm-undo { position: absolute; z-index: 6; left: 50%; bottom: 72px; display: flex; align-items: center; gap: 16px; height: 40px; padding: 0 8px 0 16px; border-radius: 10px; background: var(--u-raised);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); overflow: hidden; font-size: 13px; color: var(--u-tx); opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
-  transition: opacity 160ms var(--u-ease), transform 220ms var(--u-ease); }
-.hm-undo.open { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(.32 * var(--u-sh))); overflow: hidden; font-size: 13px; color: var(--u-tx); opacity: 0; transform: translate(-50%, 8px); pointer-events: none; visibility: hidden;
+  transition: opacity 160ms var(--u-ease), transform 220ms var(--u-ease), visibility 0s 220ms; }
+.hm-undo.open { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; visibility: visible;
+  transition: opacity 160ms var(--u-ease), transform 220ms var(--u-ease), visibility 0s; }
 .hm-undo button { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--u-tx); font: 500 13px var(--ui-font); cursor: pointer; transition: background 150ms var(--u-ease); }
 .hm-undo button:hover { background: var(--u-hover); }
 .hm-undo i { position: absolute; left: 0; bottom: 0; height: 100%; width: 100%; background: color-mix(in srgb, var(--u-tx) 4%, transparent); transform-origin: 0 50%; pointer-events: none; }
@@ -384,10 +392,10 @@ button.b:active { transform: scale(.97); }
 @container (max-width: 640px) { .hm-head { grid-template-columns: 1fr; } .hm-clock { display: none; } .hm-hi { font-size: 34px; } .hm-in { padding: 48px 24px; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .olp, .lv-hl, .sb-list[data-ready] .sb-act, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo { transition: none !important; }
-  .hm-page, .hm-desk::before { animation: none !important; }
+  .olp, .olp.shown, .lv-hl, .sb-list[data-ready] .sb-act, .sb-row.ol .tw svg, .b, .b::before, .b::after, .pop, .pop *, .toast, .home, .home.open, .hm-act, .hm-row, .hm-row .ic, .cap-go, .hm-undo, .hm-undo.open { transition: none !important; }
+  .hm-page, .hm-desk::before, .home.open .hm-desk::before, .hm-glow, .st-back, .st, .cf-back, .cf { animation: none !important; }
   .tip { animation: none !important; }
-  .files { transition: none !important; }
+  .files, .files[data-open], .upd-card, .upd-card[data-open] { transition: none !important; }
   button.b:active { transform: none; }
 }
 
@@ -395,8 +403,9 @@ button.b:active { transform: scale(.97); }
 .desktop .toolbar, .desktop .fstrip, .desktop .tools, .desktop .status { -webkit-app-region: drag; }
 .desktop button, .desktop .pop, .desktop input, .desktop .files[data-open], .desktop .rail-grip { -webkit-app-region: no-drag; }
 /* Electron cuts drag areas in page order, so the toolbar (later in the page) would turn the open files
-   panel's rows over it back into window drags; it gives up dragging while the panel is open */
-.desktop .app:has(.files[data-open]) .toolbar { -webkit-app-region: no-drag; }
+   panel's rows over it back into window drags; it gives up dragging while the panel is open.
+   Scoped to the rail wrapper so .app (wrapping the editor) is never tainted by :has() invalidation. */
+.desktop .app > .covered:has(> .fstrip > .files[data-open]) + .covered .toolbar { -webkit-app-region: no-drag; }
 /* page */
 .page { zoom: var(--zoom); padding: 36px 20px 50vh 30px; color: var(--doc-ink); }
 .ProseMirror { outline: none; font-family: var(--doc-font); font-size: 11pt; line-height: 1.2; white-space: pre-wrap; word-wrap: break-word; caret-color: #000; min-height: 60vh; text-decoration-skip-ink: none; }
@@ -426,7 +435,7 @@ button.b:active { transform: scale(.97); }
    paint may spill a little past the box, the same as when the caret's paragraph turns it off. */
 /* only paragraphs near the screen are drawn (src/editor/window.ts picks them); the rest keep their last height.
    The page's editor only: the footnote editor is a ProseMirror too, and a hidden paragraph there takes no caret. */
-.f-page-text > * { content-visibility: hidden; contain-intrinsic-size: auto 1.3em; overflow-clip-margin: 0.5em; }
+.f-page-text > * { content-visibility: hidden; contain: style; contain-intrinsic-size: auto 1.3em; overflow-clip-margin: 0.5em; }
 .f-page-text > .f-near, .f-page-text > .f-live, .f-page-text > .ProseMirror-widget { content-visibility: visible; }
 
 /* the card the cursor is in gets a thin bar on its left */
@@ -442,8 +451,12 @@ button.b:active { transform: scale(.97); }
 .f-read .f-read-gap::after { content: ' '; font-size: 11pt; }
 .f-read p.f-read-flow { display: inline; }
 .f-read p.f-read-flow::after { content: ' '; }
-/* a styled run whose text is all hidden must not leave an empty box or underline behind */
-.f-read :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }
+/* a styled run whose text is all hidden must not leave an empty box, underline, or font-size strut behind:
+   scoped with > to top-level paragraphs so tables (which show whole without .f-read-shown) keep marks intact;
+   display: contents drops non-border wrapper boxes without :has(), while .f-emphasis keeps a single unified border */
+.f-read > :is(p.f-normal, p.f-undertag) :is(.f-underline, .f-cite, .f-size, strong, em) { display: contents; }
+.f-read > :is(p.f-normal, p.f-undertag) .f-underline .f-read-shown { text-decoration: underline; }
+.f-read > :is(p.f-normal, p.f-undertag) .f-emphasis:not(:has(.f-read-shown, .f-read-gap)) { display: none; }
 .f-read { caret-color: transparent; }
 
 .f-find { background: rgba(255, 170, 0, 0.35); border-radius: 2px; }
@@ -453,6 +466,7 @@ button.b:active { transform: scale(.97); }
 
 /* settings: a section list on the left, cards of rows on the right (the prototype's layout) */
 .st-back { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; }
+.st-back[hidden], .st-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 @keyframes st-fade { from { opacity: 0; } }
 @keyframes st-in { from { opacity: 0; transform: scale(.98) translateY(4px); } }
 .st { width: min(1040px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px)); display: grid; grid-template-columns: 232px 1fr; border-radius: 16px; overflow: hidden; background: var(--u-panel); color: var(--u-tx);
@@ -541,6 +555,7 @@ button.b:active { transform: scale(.97); }
 
 /* warnings: Falcon's own confirm dialog, in place of the OS alert */
 .cf-back { position: fixed; inset: 0; z-index: 3100; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; -webkit-app-region: no-drag; }
+.cf-back[hidden], .cf-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .cf { width: min(380px, calc(100vw - 48px)); padding: 22px 22px 18px; border-radius: 16px; background: var(--u-card); color: var(--u-tx);
   box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 200ms var(--u-ease); user-select: none; }
 .cf h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; line-height: 20px; }

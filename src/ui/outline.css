@@ -12,6 +12,7 @@
 .ol-tg::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; vertical-align: 1px; box-shadow: inset 0 0 0 1px var(--u-mut); }
 .ol-tg[aria-pressed="true"]::before { background: var(--ink); box-shadow: none; }
 .ol-count { padding: 0 10px 8px; font: 11.5px var(--ui-font); color: var(--u-mut); }
+.sb-row.ol { contain: layout style; }
 .sb-row.ol[aria-selected="true"] { background: var(--u-raised); }
 .sb-row.ol[data-hit] .nm { color: var(--u-tx); font-weight: 600; }
 .sb-row.ol .num { flex: none; font: 12px var(--mono); color: var(--u-mut); font-variant-numeric: tabular-nums; }

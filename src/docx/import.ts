@@ -8,6 +8,25 @@ type Element = XEl;
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const M = schema.marks;
+const EMPTY_MARKS: readonly Mark[] = [];
+const OFF_VALS = new Set(['0', 'false', 'off', 'none']);
+const NO_BORDER_VALS = new Set(['none', 'nil']);
+const HEADING_STYLES = ['pocket', 'hat', 'block', 'tag'] as const;
+const HEX6 = /^[0-9a-f]{6}$/i;
+const HYPERLINK_TYPE_RE = /\/hyperlink$/;
+const IMAGE_TYPE_RE = /\/image$/;
+const HTTP_RE = /^https?:\/\//i;
+const VML_WIDTH_RE = /(?:^|;)\s*width:\s*([\d.]+)(pt|px|in)/;
+const VML_HEIGHT_RE = /(?:^|;)\s*height:\s*([\d.]+)(pt|px|in)/;
+const MARK_EMPHASIS = M.emphasis.create();
+const MARK_UNDERLINE = M.underline.create();
+const MARK_CITE = M.cite.create();
+const MARK_BOLD = M.bold.create();
+const MARK_UNBOLD = M.unbold.create();
+const MARK_ITALIC = M.italic.create();
+const MARK_STRIKE = M.strike.create();
+const MARK_SUP = M.sup.create();
+const MARK_SUB = M.sub.create();
 
 type StyleInfo = { name: string; alias: string; basedOn?: string; type: string; outline?: number; rpr?: Element };
 
@@ -15,11 +34,18 @@ const NONE: Element[] = [];
 const kids = (el: Element | null | undefined, name?: string): Element[] =>
   !el ? NONE : !name ? el.children : el.children.filter((c) => c.localName === name);
 const kid = (el: Element | null | undefined, name: string): Element | undefined => {
-  if (el) for (const c of el.children) if (c.localName === name) return c;
+  if (el) {
+    const ch = el.children;
+    for (let i = 0; i < ch.length; i++) if (ch[i].localName === name) return ch[i];
+  }
   return undefined;
 };
 const val = (el: Element | undefined) => el?.getAttributeNS(W, 'val') ?? el?.getAttribute('w:val') ?? null;
-const on = (el: Element | undefined) => !!el && !['0', 'false', 'off', 'none'].includes(val(el) ?? 'true');
+const on = (el: Element | undefined) => {
+  if (!el) return false;
+  const v = val(el);
+  return v === null || !OFF_VALS.has(v);
+};
 
 function readStyles(xml: string | undefined): Map<string, StyleInfo> {
   const map = new Map<string, StyleInfo>();
@@ -65,14 +91,14 @@ function paraByName(n: string): ParaStyle | null {
   return null;
 }
 
-function paraStyleOf(styles: Map<string, StyleInfo>, id: string | null, ppr: Element | undefined): ParaStyle {
+function paraStyleOf(styles: Map<string, StyleInfo>, id: string | null, olEl: Element | undefined): ParaStyle {
   for (const [sid, s] of chain(styles, id)) {
     const hit = PARA_BY_ID[sid.toLowerCase()] ?? paraByName(s.name) ?? paraByName(s.alias);
     if (hit) return hit;
-    if (s.outline != null && s.outline <= 3) return (['pocket', 'hat', 'block', 'tag'] as const)[s.outline];
+    if (s.outline != null && s.outline <= 3) return HEADING_STYLES[s.outline];
   }
-  const ol = val(kid(ppr, 'outlineLvl'));
-  if (ol != null && Number(ol) <= 3) return (['pocket', 'hat', 'block', 'tag'] as const)[Number(ol)];
+  const ol = val(olEl);
+  if (ol != null && Number(ol) <= 3) return HEADING_STYLES[Number(ol)];
   return 'normal';
 }
 
@@ -104,60 +130,6 @@ function charStyleOf(styles: Map<string, StyleInfo>, id: string | null): CharKin
 }
 
 const HL_NAMES = new Set(Object.keys(HIGHLIGHTS));
-
-/** Relationship id → URL for the document's external hyperlinks. */
-function readLinks(xml: string | undefined): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!xml) return map;
-  for (const r of parseXml(xml).documentElement.children) {
-    const id = r.getAttribute('Id'), target = r.getAttribute('Target');
-    if (id && target && r.getAttribute('TargetMode') === 'External' && /\/hyperlink$/.test(r.getAttribute('Type') ?? '')) map.set(id, target);
-  }
-  return map;
-}
-
-function runMarks(styles: Map<string, StyleInfo>, rpr: Element | undefined, paraStyle: ParaStyle, cache: Map<string, CharKind>): Mark[] {
-  const marks: Mark[] = [];
-  if (!rpr) return marks;
-  const rs = val(kid(rpr, 'rStyle'));
-  let kind: CharKind = null;
-  if (rs) {
-    if (!cache.has(rs)) cache.set(rs, charStyleOf(styles, rs));
-    kind = cache.get(rs)!;
-  }
-  const u = kid(rpr, 'u');
-  const uOn = !!u && val(u) !== 'none' && val(u) !== '0';
-  const emph = kind === 'emphasis' || (!!kid(rpr, 'bdr') && uOn && kind !== 'underline');
-  if (emph) marks.push(M.emphasis.create());
-  else if (kind === 'underline' || uOn) marks.push(M.underline.create());
-  if (kind === 'cite') marks.push(M.cite.create());
-  const b = kid(rpr, 'b');
-  if (b) {
-    const boldDefault = (paraStyle !== 'normal' && paraStyle !== 'undertag') || kind === 'cite' || emph;
-    if (on(b) && !boldDefault) marks.push(M.bold.create());
-    else if (!on(b) && boldDefault) marks.push(M.unbold.create());
-  }
-  if (on(kid(rpr, 'i'))) marks.push(M.italic.create());
-  if (on(kid(rpr, 'strike'))) marks.push(M.strike.create());
-  const hl = val(kid(rpr, 'highlight'));
-  if (hl && hl !== 'none' && HL_NAMES.has(hl)) marks.push(M.highlight.create({ color: hl }));
-  const shd = kid(rpr, 'shd');
-  const fill = shd?.getAttributeNS(W, 'fill') ?? shd?.getAttribute('w:fill');
-  if (fill && /^[0-9a-f]{6}$/i.test(fill) && fill.toUpperCase() !== 'FFFFFF') marks.push(M.shading.create({ color: `#${fill.toUpperCase()}` }));
-  const color = val(kid(rpr, 'color'));
-  if (color && /^[0-9a-f]{6}$/i.test(color) && color !== '000000') marks.push(M.color.create({ color: `#${color.toUpperCase()}` }));
-  const sz = Number(val(kid(rpr, 'sz')));
-  if (sz) {
-    const pt = sz / 2;
-    const natural = kind === 'cite' ? 13 : STYLE_PT[paraStyle]; // cite text is 13pt in any paragraph
-    if (pt !== natural) marks.push(M.size.create({ pt }));
-  }
-  const va = val(kid(rpr, 'vertAlign'));
-  if (va === 'superscript') marks.push(M.sup.create());
-  else if (va === 'subscript') marks.push(M.sub.create());
-  return marks;
-}
-
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', tif: 'image/tiff', tiff: 'image/tiff', emf: 'image/x-emf', wmf: 'image/x-wmf' };
 const EMU_PX = 9525; // 914400 EMU per inch, 96 px per inch
 
@@ -167,27 +139,154 @@ function dataUrl(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${btoa(bin)}`;
 }
 
-/** Relationship id → target, for images (embedded file under word/, or an external link). */
-function readImageRels(xml: string | undefined, files: Record<string, Uint8Array>): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!xml) return map;
-  for (const r of parseXml(xml).documentElement.children) {
-    const id = r.getAttribute('Id'), target = r.getAttribute('Target');
-    if (!id || !target || !/\/image$/.test(r.getAttribute('Type') ?? '')) continue;
-    if (r.getAttribute('TargetMode') === 'External') { if (/^https?:\/\//i.test(target)) map.set(id, target); continue; }
-    // a target is relative to word/ (or absolute from the package root), and can step up with ../
-    const parts: string[] = [];
-    for (const seg of (target.startsWith('/') ? target.slice(1) : `word/${target}`).split('/')) { if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg); }
-    const path = parts.join('/');
-    const bytes = files[path];
-    const mime = MIME[path.split('.').pop()!.toLowerCase()];
-    if (bytes && mime) map.set(id, dataUrl(bytes, mime));
+type Rels = { links: Map<string, string>; pics: Map<string, string> };
+
+/** Parse a part's .rels XML once to collect both external hyperlinks and image targets. */
+function readPartRels(xml: string | undefined, files: Record<string, Uint8Array>): Rels {
+  const links = new Map<string, string>();
+  const pics = new Map<string, string>();
+  if (!xml) return { links, pics };
+  const ch = parseXml(xml).documentElement.children;
+  for (let i = 0; i < ch.length; i++) {
+    const r = ch[i];
+    const id = r.getAttribute('Id');
+    const target = r.getAttribute('Target');
+    if (!id || !target) continue;
+    const type = r.getAttribute('Type') ?? '';
+    if (HYPERLINK_TYPE_RE.test(type)) {
+      if (r.getAttribute('TargetMode') === 'External') links.set(id, target);
+    } else if (IMAGE_TYPE_RE.test(type)) {
+      if (r.getAttribute('TargetMode') === 'External') {
+        if (HTTP_RE.test(target)) pics.set(id, target);
+        continue;
+      }
+      // a target is relative to word/ (or absolute from the package root), and can step up with ../
+      const parts: string[] = [];
+      for (const seg of (target.startsWith('/') ? target.slice(1) : `word/${target}`).split('/')) {
+        if (seg === '..') parts.pop();
+        else if (seg && seg !== '.') parts.push(seg);
+      }
+      const path = parts.join('/');
+      const bytes = files[path];
+      const mime = MIME[path.split('.').pop()!.toLowerCase()];
+      if (bytes && mime) pics.set(id, dataUrl(bytes, mime));
+    }
   }
-  return map;
+  return { links, pics };
 }
 
-const descendant = (el: Element, name: string) => el.getElementsByTagNameNS('*', name)[0] as Element | undefined;
+function runMarks(
+  styles: Map<string, StyleInfo>,
+  rpr: Element | undefined,
+  paraStyle: ParaStyle,
+  cache: Map<string, CharKind>,
+  link: Mark | null
+): readonly Mark[] {
+  if (!rpr || !rpr.children.length) return link ? [link] : EMPTY_MARKS;
+  let rStyleEl: Element | undefined;
+  let uEl: Element | undefined;
+  let bdrEl: Element | undefined;
+  let bEl: Element | undefined;
+  let iEl: Element | undefined;
+  let strikeEl: Element | undefined;
+  let hlEl: Element | undefined;
+  let shdEl: Element | undefined;
+  let colorEl: Element | undefined;
+  let szEl: Element | undefined;
+  let vaEl: Element | undefined;
+  const ch = rpr.children;
+  for (let idx = 0; idx < ch.length; idx++) {
+    const c = ch[idx];
+    switch (c.localName) {
+      case 'rStyle': if (!rStyleEl) rStyleEl = c; break;
+      case 'u': if (!uEl) uEl = c; break;
+      case 'bdr': if (!bdrEl) bdrEl = c; break;
+      case 'b': if (!bEl) bEl = c; break;
+      case 'i': if (!iEl) iEl = c; break;
+      case 'strike': if (!strikeEl) strikeEl = c; break;
+      case 'highlight': if (!hlEl) hlEl = c; break;
+      case 'shd': if (!shdEl) shdEl = c; break;
+      case 'color': if (!colorEl) colorEl = c; break;
+      case 'sz': if (!szEl) szEl = c; break;
+      case 'vertAlign': if (!vaEl) vaEl = c; break;
+    }
+  }
+  let marks: Mark[] | null = null;
+  const push = (m: Mark) => { (marks ??= []).push(m); };
+
+  const rs = rStyleEl ? val(rStyleEl) : null;
+  let kind: CharKind = null;
+  if (rs) {
+    const cached = cache.get(rs);
+    if (cached !== undefined) kind = cached;
+    else {
+      kind = charStyleOf(styles, rs);
+      cache.set(rs, kind);
+    }
+  }
+  const uVal = uEl ? val(uEl) : null;
+  const uOn = !!uEl && uVal !== 'none' && uVal !== '0';
+  const emph = kind === 'emphasis' || (!!bdrEl && uOn && kind !== 'underline');
+  if (emph) push(MARK_EMPHASIS);
+  else if (kind === 'underline' || uOn) push(MARK_UNDERLINE);
+  if (kind === 'cite') push(MARK_CITE);
+  if (bEl) {
+    const boldDefault = (paraStyle !== 'normal' && paraStyle !== 'undertag') || kind === 'cite' || emph;
+    const bOn = on(bEl);
+    if (bOn && !boldDefault) push(MARK_BOLD);
+    else if (!bOn && boldDefault) push(MARK_UNBOLD);
+  }
+  if (iEl && on(iEl)) push(MARK_ITALIC);
+  if (strikeEl && on(strikeEl)) push(MARK_STRIKE);
+  if (hlEl) {
+    const hl = val(hlEl);
+    if (hl && hl !== 'none' && HL_NAMES.has(hl)) push(M.highlight.create({ color: hl }));
+  }
+  if (shdEl) {
+    const fill = shdEl.getAttributeNS(W, 'fill') ?? shdEl.getAttribute('w:fill');
+    if (fill && HEX6.test(fill)) {
+      const upper = fill.toUpperCase();
+      if (upper !== 'FFFFFF') push(M.shading.create({ color: `#${upper}` }));
+    }
+  }
+  if (colorEl) {
+    const color = val(colorEl);
+    if (color && HEX6.test(color) && color !== '000000') push(M.color.create({ color: `#${color.toUpperCase()}` }));
+  }
+  if (szEl) {
+    const sz = Number(val(szEl));
+    if (sz) {
+      const pt = sz / 2;
+      const natural = kind === 'cite' ? 13 : STYLE_PT[paraStyle]; // cite text is 13pt in any paragraph
+      if (pt !== natural) push(M.size.create({ pt }));
+    }
+  }
+  if (vaEl) {
+    const va = val(vaEl);
+    if (va === 'superscript') push(MARK_SUP);
+    else if (va === 'subscript') push(MARK_SUB);
+  }
+  if (link) push(link);
+  return marks ?? EMPTY_MARKS;
+}
+
+function descendant(el: Element, name: string): Element | undefined {
+  const ch = el.children;
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i];
+    if (c.localName === name) return c;
+    if (c.children.length) {
+      const hit = descendant(c, name);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
 const rAttr = (el: Element | undefined, name: string) => el?.getAttributeNS(R, name) ?? el?.getAttribute(`r:${name}`) ?? null;
+const vmlLen = (style: string, re: RegExp) => {
+  const m = re.exec(style);
+  return m ? Math.round(Number(m[1]) * (m[2] === 'pt' ? 96 / 72 : m[2] === 'in' ? 96 : 1)) : null;
+};
 
 /** A picture from a <w:drawing> (DrawingML, inline or floating) or a <w:pict> (older VML). Null for shapes and charts. */
 function readPicture(el: Element, images: Map<string, string>): PMNode | null {
@@ -200,19 +299,21 @@ function readPicture(el: Element, images: Map<string, string>): PMNode | null {
     const alt = descendant(el, 'docPr')?.getAttribute('descr') ?? '';
     // Word's crop, in thousandths of a percent cut from each side
     const rect = descendant(el, 'srcRect');
-    const cut = (k: string) => Math.max(0, Math.min(0.99, Number(rect?.getAttribute(k) ?? 0) / 100000)) || 0;
-    const crop = rect && ['l', 't', 'r', 'b'].some((k) => cut(k) > 0) && cut('l') + cut('r') < 1 && cut('t') + cut('b') < 1 ? { l: cut('l'), t: cut('t'), r: cut('r'), b: cut('b') } : null;
+    let crop: { l: number; t: number; r: number; b: number } | null = null;
+    if (rect) {
+      const l = Math.max(0, Math.min(0.99, Number(rect.getAttribute('l') ?? 0) / 100000)) || 0;
+      const t = Math.max(0, Math.min(0.99, Number(rect.getAttribute('t') ?? 0) / 100000)) || 0;
+      const r = Math.max(0, Math.min(0.99, Number(rect.getAttribute('r') ?? 0) / 100000)) || 0;
+      const b = Math.max(0, Math.min(0.99, Number(rect.getAttribute('b') ?? 0) / 100000)) || 0;
+      if ((l > 0 || t > 0 || r > 0 || b > 0) && l + r < 1 && t + b < 1) crop = { l, t, r, b };
+    }
     return schema.nodes.image.create({ src, alt, crop, width: cx > 0 ? Math.round(cx / EMU_PX) : null, height: cy > 0 ? Math.round(cy / EMU_PX) : null });
   }
   const data = descendant(el, 'imagedata');
   const src = images.get(rAttr(data, 'id') ?? '');
   if (!src) return null;
   const style = descendant(el, 'shape')?.getAttribute('style') ?? '';
-  const len = (k: string) => {
-    const m = style.match(new RegExp(`(?:^|;)\\s*${k}:\\s*([\\d.]+)(pt|px|in)`));
-    return m ? Math.round(Number(m[1]) * (m[2] === 'pt' ? 96 / 72 : m[2] === 'in' ? 96 : 1)) : null;
-  };
-  return schema.nodes.image.create({ src, width: len('width'), height: len('height') });
+  return schema.nodes.image.create({ src, width: vmlLen(style, VML_WIDTH_RE), height: vmlLen(style, VML_HEIGHT_RE) });
 }
 
 type Footnotes = Map<string, Element>;
@@ -236,8 +337,7 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
   const str = (name: string) => (files[name] ? strFromU8(files[name]) : undefined);
   const styles = readStyles(str('word/styles.xml'));
   // each part numbers its own relationships: the body's, the footnotes' and the endnotes' links differ
-  type Rels = { links: Map<string, string>; pics: Map<string, string> };
-  const relsOf = (part: string): Rels => ({ links: readLinks(str(`word/_rels/${part}.xml.rels`)), pics: readImageRels(str(`word/_rels/${part}.xml.rels`), files) });
+  const relsOf = (part: string): Rels => readPartRels(str(`word/_rels/${part}.xml.rels`), files);
   const bodyRels = relsOf('document');
   // endnotes come in as footnotes (Falcon has one kind of note), so their text is kept
   const noteSets = { footnoteReference: { notes: readFootnotes(str('word/footnotes.xml')), rels: relsOf('footnotes') }, endnoteReference: { notes: readFootnotes(str('word/endnotes.xml'), 'endnote'), rels: relsOf('endnotes') } };
@@ -245,65 +345,78 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
   const cache = new Map<string, CharKind>();
   const pstyleCache = new Map<string, ParaStyle>();
 
-  const styleOf = (ppr: Element | undefined): ParaStyle => {
-    const ps = val(kid(ppr, 'pStyle'));
-    const key = ps ?? '';
-    let style = pstyleCache.get(key);
-    if (!style || kid(ppr, 'outlineLvl')) {
-      style = paraStyleOf(styles, ps, ppr);
-      if (!kid(ppr, 'outlineLvl')) pstyleCache.set(key, style);
+  const styleOf = (psEl: Element | undefined, olEl: Element | undefined): ParaStyle => {
+    const ps = psEl ? val(psEl) : null;
+    if (!olEl) {
+      const key = ps ?? '';
+      let style = pstyleCache.get(key);
+      if (!style) {
+        style = paraStyleOf(styles, ps, undefined);
+        pstyleCache.set(key, style);
+      }
+      return style;
     }
-    return style;
+    return paraStyleOf(styles, ps, olEl);
   };
 
   /** A paragraph's inline content: text runs, breaks, links, pictures and footnote references. */
   const readInline = (p: Element, style: ParaStyle, rels: Rels, inNote: boolean, boxes?: PMNode[]): PMNode[] => {
     const pics = rels.pics;
     const inline: PMNode[] = [];
+    const runState = { text: '' };
+    const readRun = (run: Element, marks: readonly Mark[], link: Mark | null) => {
+      const rkids = run.children;
+      for (let j = 0; j < rkids.length; j++) {
+        const t = rkids[j];
+        const tl = t.localName;
+        if (tl === 't') runState.text += t.textContent ?? '';
+        else if (tl === 'rPr') continue;
+        else if (tl === 'tab') runState.text += '\t';
+        else if (tl === 'noBreakHyphen') runState.text += '‑';
+        else if (tl === 'sym') runState.text += String.fromCharCode(parseInt(t.getAttributeNS(W, 'char') ?? '20', 16));
+        else if (tl === 'br' || tl === 'cr') {
+          const type = t.getAttributeNS(W, 'type');
+          if (type === 'page' || type === 'column') continue;
+          if (runState.text) { inline.push(schema.text(runState.text, marks)); runState.text = ''; }
+          inline.push(schema.nodes.hard_break.create());
+        } else if (tl === 'drawing' || tl === 'pict') {
+          const pic = readPicture(t, pics);
+          if (pic) {
+            if (runState.text) { inline.push(schema.text(runState.text, marks)); runState.text = ''; }
+            inline.push(link ? pic.mark([link]) : pic);
+          } else if (boxes) {
+            // a text box: Falcon has no floating boxes, so its text comes out as paragraphs after this one
+            const box = descendant(t, 'txbxContent');
+            if (box) readBlocks(box, boxes, true);
+          }
+        } else if (tl === 'AlternateContent') {
+          // Word writes a modern picture and an older fallback: read the first one that gives anything
+          const alts = t.children;
+          for (let a = 0; a < alts.length; a++) {
+            const before = inline.length + (boxes?.length ?? 0);
+            readRun(alts[a], marks, link);
+            if (inline.length + (boxes?.length ?? 0) > before) break;
+          }
+        } else if ((tl === 'footnoteReference' || tl === 'endnoteReference') && !inNote) {
+          const set = noteSets[tl];
+          const note = set.notes.get(t.getAttributeNS(W, 'id') ?? t.getAttribute('w:id') ?? '');
+          if (note) {
+            if (runState.text) { inline.push(schema.text(runState.text, marks)); runState.text = ''; }
+            inline.push(schema.nodes.footnote.create({ content: noteContent(note, set.rels) }));
+          }
+        }
+      }
+    };
     const readRuns = (parent: Element, link: Mark | null) => {
-      for (const c of kids(parent)) {
+      const ch = parent.children;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
         const ln = c.localName;
         if (ln === 'r') {
-          const marks = runMarks(styles, kid(c, 'rPr'), style, cache);
-          if (link) marks.push(link);
-          let text = '';
-          const flush = () => { if (text) { inline.push(schema.text(text, marks)); text = ''; } };
-          const readRun = (run: Element) => {
-            for (const t of kids(run)) {
-              const tl = t.localName;
-              if (tl === 't') text += t.textContent ?? '';
-              else if (tl === 'tab') text += '\t';
-              else if (tl === 'noBreakHyphen') text += '‑';
-              else if (tl === 'sym') text += String.fromCharCode(parseInt(t.getAttributeNS(W, 'char') ?? '20', 16));
-              else if (tl === 'br' || tl === 'cr') {
-                const type = t.getAttributeNS(W, 'type');
-                if (type === 'page' || type === 'column') continue;
-                flush();
-                inline.push(schema.nodes.hard_break.create());
-              } else if (tl === 'drawing' || tl === 'pict') {
-                const pic = readPicture(t, pics);
-                if (pic) { flush(); inline.push(link ? pic.mark([link]) : pic); }
-                else if (boxes) {
-                  // a text box: Falcon has no floating boxes, so its text comes out as paragraphs after this one
-                  const box = descendant(t, 'txbxContent');
-                  if (box) readBlocks(box, boxes, true);
-                }
-              } else if (tl === 'AlternateContent') {
-                // Word writes a modern picture and an older fallback: read the first one that gives anything
-                for (const alt of kids(t)) {
-                  const before = inline.length + (boxes?.length ?? 0);
-                  readRun(alt);
-                  if (inline.length + (boxes?.length ?? 0) > before) break;
-                }
-              } else if ((tl === 'footnoteReference' || tl === 'endnoteReference') && !inNote) {
-                const set = noteSets[tl];
-                const note = set.notes.get(t.getAttributeNS(W, 'id') ?? t.getAttribute('w:id') ?? '');
-                if (note) { flush(); inline.push(schema.nodes.footnote.create({ content: noteContent(note, set.rels) })); }
-              }
-            }
-          };
-          readRun(c);
-          flush();
+          const marks = runMarks(styles, kid(c, 'rPr'), style, cache, link);
+          runState.text = '';
+          readRun(c, marks, link);
+          if (runState.text) { inline.push(schema.text(runState.text, marks)); runState.text = ''; }
         } else if (ln === 'hyperlink') {
           // links to a web address (through the relationships file); links to a bookmark in the file stay plain text
           const href = rels.links.get(c.getAttributeNS(R, 'id') ?? c.getAttribute('r:id') ?? '');
@@ -333,12 +446,25 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
 
   const readPara = (p: Element, out: PMNode[]) => {
     const ppr = kid(p, 'pPr');
-    const style = styleOf(ppr);
-    const ind = kid(ppr, 'ind');
+    let psEl: Element | undefined;
+    let olEl: Element | undefined;
+    let ind: Element | undefined;
+    if (ppr) {
+      const ch = ppr.children;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
+        const ln = c.localName;
+        if (ln === 'pStyle' && !psEl) psEl = c;
+        else if (ln === 'outlineLvl' && !olEl) olEl = c;
+        else if (ln === 'ind' && !ind) ind = c;
+      }
+    }
+    const style = styleOf(psEl, olEl);
     const left = Number(ind?.getAttributeNS(W, 'left') ?? ind?.getAttributeNS(W, 'start') ?? ind?.getAttribute('w:left') ?? 0);
     const indent = left > 0 ? Math.min(8, Math.round(left / 720)) : 0;
     const boxes: PMNode[] = [];
-    out.push(schema.nodes.paragraph.create({ style, indent }, readInline(p, style, bodyRels, false, boxes)), ...boxes);
+    out.push(schema.nodes.paragraph.create({ style, indent }, readInline(p, style, bodyRels, false, boxes)));
+    for (let i = 0; i < boxes.length; i++) out.push(boxes[i]);
   };
 
   /** Block content: paragraphs, with content controls opened up and (inside a cell) nested tables flattened. */
@@ -363,10 +489,11 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
     const collectRows = (el: Element) => { for (const c of kids(el)) { if (c.localName === 'tr') rowEls.push(c); else if (c.localName === 'sdt' || c.localName === 'customXml') collectRows(kid(c, 'sdtContent') ?? c); } };
     collectRows(tbl);
     for (const tr of rowEls) {
-      const header = !!kid(kid(tr, 'trPr'), 'tblHeader');
+      const trPr = kid(tr, 'trPr');
+      const header = !!kid(trPr, 'tblHeader');
       const row: Cell[] = [];
       let covered = false; // a row made only of merged-down cells has no cells of its own, but it is still a row
-      let col = Number(val(kid(kid(tr, 'trPr'), 'gridBefore')) ?? 0) || 0;
+      let col = Number(val(kid(trPr, 'gridBefore')) ?? 0) || 0;
       const cellEls: Element[] = [];
       const collectCells = (el: Element) => { for (const c of kids(el)) { if (c.localName === 'tc') cellEls.push(c); else if (c.localName === 'sdt' || c.localName === 'customXml') collectCells(kid(c, 'sdtContent') ?? c); } };
       collectCells(tr);
@@ -384,11 +511,13 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
         const paras: PMNode[] = [];
         readBlocks(tc, paras, true);
         if (!paras.length) paras.push(schema.nodes.paragraph.create());
-        const fill = kid(pr, 'shd')?.getAttributeNS(W, 'fill') ?? kid(pr, 'shd')?.getAttribute('w:fill');
+        const shdEl = kid(pr, 'shd');
+        const fill = shdEl?.getAttributeNS(W, 'fill') ?? shdEl?.getAttribute('w:fill');
+        const fillUpper = fill && HEX6.test(fill) ? fill.toUpperCase() : null;
         const widths = grid.slice(col, col + span);
         const cell: Cell = {
           header, paras,
-          attrs: { colspan: span, rowspan: 1, colwidth: widths.length === span && widths.every((w) => w > 0) ? widths : null, background: fill && /^[0-9a-f]{6}$/i.test(fill) && fill.toUpperCase() !== 'FFFFFF' ? `#${fill.toUpperCase()}` : null },
+          attrs: { colspan: span, rowspan: 1, colwidth: widths.length === span && widths.every((w) => w > 0) ? widths : null, background: fillUpper && fillUpper !== 'FFFFFF' ? `#${fillUpper}` : null },
         };
         for (let k = 0; k < span; k++) open[col + k] = vmVal === 'restart' ? cell : null;
         row.push(cell);
@@ -400,9 +529,25 @@ export async function docxToDoc(data: Uint8Array): Promise<PMNode> {
     const T = schema.nodes;
     // borders: the table's own border lines, or (with none set) whether a table style gives it some
     const tblPr = kid(tbl, 'tblPr'), lines = kid(tblPr, 'tblBorders');
-    const drawn = (el: Element | undefined) => kids(el).some((b) => !['none', 'nil'].includes(val(b) ?? 'none'));
+    const drawn = (el: Element | undefined) => {
+      if (!el) return false;
+      const ch = el.children;
+      for (let i = 0; i < ch.length; i++) {
+        if (!NO_BORDER_VALS.has(val(ch[i]) ?? 'none')) return true;
+      }
+      return false;
+    };
+    const hasDrawnCellBorder = (el: Element): boolean => {
+      const ch = el.children;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
+        if (c.localName === 'tcBorders' && c.ns[c.prefix] === W && drawn(c)) return true;
+        if (c.children.length && hasDrawnCellBorder(c)) return true;
+      }
+      return false;
+    };
     // lines set on the cells themselves count too
-    const borders = (lines ? drawn(lines) : !!val(kid(tblPr, 'tblStyle'))) || tbl.getElementsByTagNameNS(W, 'tcBorders').some(drawn);
+    const borders = (lines ? drawn(lines) : !!val(kid(tblPr, 'tblStyle'))) || hasDrawnCellBorder(tbl);
     return T.table.create({ borders }, rows.map((r) => T.table_row.create(null, r.map((c) => (c.header ? T.table_header : T.table_cell).create(c.attrs, c.paras)))));
   };
 

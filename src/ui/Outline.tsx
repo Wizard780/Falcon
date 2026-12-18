@@ -6,6 +6,7 @@ import { searchOutline, type OutlineItem } from '../editor/outline';
 import { alphabetize, canDrop, deleteSections, moveSections, sectionsSlice, selectSections, topSections } from '../editor/nav/sections';
 import { copySlice } from '../editor/nav/clipboard';
 import { numberMarks, setNavScope, toggleRestart, toggleRole } from '../editor/nav/numbering';
+import { READ_ALLOW_META } from '../editor/read';
 import { copyModifier } from '../editor/nav/page-drag';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { onPrefs } from '../editor/prefs';
@@ -38,7 +39,7 @@ type Props = {
 
 // ---------- the outline: attached to the document, docked on the page's left edge ----------
 
-export function OutlinePane(props: Props) {
+export const OutlinePane = memo(function OutlinePane(props: Props) {
   const { shown, items, cur } = props;
   const [query, setQuery] = useState<string | null>(null);
   const [level, setLevel] = useState(() => readSetting(outlineLevelSetting) as string);
@@ -53,6 +54,7 @@ export function OutlinePane(props: Props) {
   const hlRef = useRef<HTMLSpanElement>(null);
   // the 1-4 highlight slides to the chosen level
   useLayoutEffect(() => {
+    if (!shown) return;
     const b = lvRef.current?.querySelector<HTMLElement>(`[data-lv="${props.depth}"]`);
     if (b && hlRef.current) hlRef.current.style.transform = `translateX(${b.offsetLeft - 2}px)`;
   }, [props.depth, shown]);
@@ -117,13 +119,24 @@ export function OutlinePane(props: Props) {
       </div>
     </aside>
   );
-}
+});
 
 type RowsProps = {
   items: OutlineItem[]; depth: number; cur: number; hits: number[] | null; hide: boolean; step: number; numbers: string[];
   getView: () => EditorView | null; onJump: (item: OutlineItem, index: number) => void; flash: (msg: string) => void; visible: boolean;
 };
 type Drag = { heads: number[]; x: number; y: number; on: boolean; gap: number | null; raf: number; end?: (ok: boolean) => void };
+
+const keyOf = (item: OutlineItem) => `${item.level}:${item.text}`;
+
+function sameHeadings(a: OutlineItem[], b: OutlineItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].level !== b[i].level || a[i].text !== b[i].text) return false;
+  }
+  return true;
+}
 
 const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, step, numbers, getView, onJump, flash, visible }: RowsProps) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
@@ -137,10 +150,17 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
   const menuRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   // folds follow the heading (level + text), so typing above it doesn't move them to another heading
-  const keyOf = (item: OutlineItem) => `${item.level}:${item.text}`;
   useEffect(() => { setFolded(new Set()); setOpened(new Set()); }, [depth]);
-  // the doc changed: row numbers point elsewhere now
-  useEffect(() => { setSel(new Set()); setMenu(null); }, [items]);
+  // only clear selection when headings were added, removed, renamed, or reordered (not when typing in card bodies)
+  const prevItemsRef = useRef(items);
+  useEffect(() => {
+    const prev = prevItemsRef.current;
+    prevItemsRef.current = items;
+    if (!sameHeadings(prev, items)) {
+      setSel((s) => (s.size ? new Set() : s));
+      setMenu(null);
+    }
+  }, [items]);
 
   // the numbering keys act on a multi-selection here
   const selRef = useRef(sel);
@@ -171,23 +191,26 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
   }, [items, hits]);
   const hitSet = useMemo(() => new Set(hits ?? []), [hits]);
 
-  const rows: { item: OutlineItem; i: number; open: boolean }[] = [];
-  let hideBelow = Infinity;
-  const parents: { level: number; byHand: boolean }[] = [];
-  items.forEach((item, i) => {
-    if (keep && hide) { if (keep[i]) rows.push({ item, i, open: item.hasKids }); return; }
-    const forced = !!keep?.[i];
-    if (item.level > hideBelow && !forced) return;
-    if (item.level <= hideBelow) hideBelow = Infinity;
-    while (parents.length && parents[parents.length - 1].level >= item.level) parents.pop();
-    // past the depth, a heading shows only under one you opened by hand (or when it's a search match)
-    if (!forced && item.level > depth && !parents[parents.length - 1]?.byHand) { hideBelow = item.level; return; }
-    const byHand = opened.has(keyOf(item));
-    const open = item.hasKids && (folded.has(keyOf(item)) ? false : item.level < depth || byHand);
-    rows.push({ item, i, open });
-    parents.push({ level: item.level, byHand: open && item.level >= depth });
-    if (!open && hideBelow === Infinity) hideBelow = item.level;
-  });
+  const rows = useMemo(() => {
+    const out: { item: OutlineItem; i: number; open: boolean }[] = [];
+    let hideBelow = Infinity;
+    const parents: { level: number; byHand: boolean }[] = [];
+    items.forEach((item, i) => {
+      if (keep && hide) { if (keep[i]) out.push({ item, i, open: item.hasKids }); return; }
+      const forced = !!keep?.[i];
+      if (item.level > hideBelow && !forced) return;
+      if (item.level <= hideBelow) hideBelow = Infinity;
+      while (parents.length && parents[parents.length - 1].level >= item.level) parents.pop();
+      // past the depth, a heading shows only under one you opened by hand (or when it's a search match)
+      if (!forced && item.level > depth && !parents[parents.length - 1]?.byHand) { hideBelow = item.level; return; }
+      const byHand = opened.has(keyOf(item));
+      const open = item.hasKids && (folded.has(keyOf(item)) ? false : item.level < depth || byHand);
+      out.push({ item, i, open });
+      parents.push({ level: item.level, byHand: open && item.level >= depth });
+      if (!open && hideBelow === Infinity) hideBelow = item.level;
+    });
+    return out;
+  }, [items, depth, folded, opened, keep, hide]);
   const toggle = (item: OutlineItem, open: boolean) => {
     const k = keyOf(item);
     if (open) { setFolded((s) => new Set(s).add(k)); setOpened((s) => { const n = new Set(s); n.delete(k); return n; }); }
@@ -210,6 +233,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
 
   // one lit pill slides to the active row; the list scrolls to keep it in view
   useLayoutEffect(() => {
+    if (!visible) return;
     const list = listRef.current, act = actRef.current;
     if (!list || !act) return;
     const row = list.querySelector<HTMLElement>(`[data-i="${lit}"]`);
@@ -217,12 +241,12 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
     act.style.height = `${row.offsetHeight}px`;
     act.style.transform = `translateY(${row.offsetTop}px)`;
     act.style.opacity = '1';
-    if (!visible || dragRef.current?.on) return;
+    if (dragRef.current?.on) return;
     const s = list.closest('.sb-scroll') as HTMLElement | null;
     if (!s) return;
     const rt = row.getBoundingClientRect(), st = s.getBoundingClientRect();
     if (rt.top < st.top + 40 || rt.bottom > st.bottom - 40) s.scrollTo({ top: s.scrollTop + rt.top - st.top - st.height / 3, behavior: reducedMotion() ? 'auto' : 'smooth' });
-  });
+  }, [visible, lit, rows, numbers]);
   // the pill only animates after the first placement
   useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true))); return () => cancelAnimationFrame(r); }, []);
 
@@ -237,7 +261,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
     const fresh = heads.every((p, k) => p !== undefined && p < v.state.doc.content.size && v.state.doc.nodeAt(p)?.textContent.trim() === items[rowsIdx[k]].text);
     return fresh ? { v, heads: heads as number[] } : null;
   };
-  const apply = (v: EditorView, tr: Transaction | null) => { if (tr) v.dispatch(tr); v.focus(); };
+  const apply = (v: EditorView, tr: Transaction | null) => { if (tr) v.dispatch(tr.setMeta(READ_ALLOW_META, true)); v.focus(); };
   const runOn = (rowsIdx: number[], cmd: Command) => {
     const h = headsOf(rowsIdx);
     if (!h) return;
@@ -346,7 +370,7 @@ const OutlineRows = memo(function OutlineRows({ items, depth, cur, hits, hide, s
       if (!d.on && rowsIdx.length > 1) setSel(new Set()); // a plain click on a selected row selects just it
       if (!ok || !d.on || d.gap === null || !v) return;
       const tr = moveSections(v.state, d.heads, d.gap, !!ev && copyModifier(ev));
-      if (tr) { v.dispatch(tr); setSel(new Set()); }
+      if (tr) { v.dispatch(tr.setMeta(READ_ALLOW_META, true)); setSel(new Set()); }
       v.focus();
     };
     d.end = end;

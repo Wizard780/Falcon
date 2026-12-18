@@ -1,9 +1,11 @@
 // Falcon main process: one window, native file dialogs, and the clipboard bridge.
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createIndex } = require('./indexer.cjs');
+const { registerDebateIpc } = require('./debate/ipc.cjs');
+const { registerHistoryIpc } = require('./history.cjs');
 const updater = require('./updater.cjs');
 const telemetry = require('./telemetry.cjs');
 
@@ -32,6 +34,7 @@ function lastTheme() {
 // System leaves the native theme on the OS setting: forcing it would also fix the page's prefers-color-scheme
 const themeSource = (dark, system) => (system ? 'system' : dark ? 'dark' : 'light');
 
+let mainWin = null;
 function createWindow() {
   const theme = lastTheme();
   nativeTheme.themeSource = themeSource(theme.dark, theme.system);
@@ -75,13 +78,23 @@ function createWindow() {
     const items = contextMenu(win.webContents, p);
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
-  // a reload or crash drops the page's listener: hold OS opens until the new page asks again
-  const unlisten = () => { if (openTarget === win.webContents) openTarget = null; };
-  win.webContents.on('did-start-loading', unlisten);
-  win.webContents.on('render-process-gone', unlisten);
+  // a reload, navigation, crash, or close drops the page's listener: hold OS opens until the new page asks again
+  const wc = win.webContents;
+  const unlisten = () => { if (openTarget === wc) openTarget = null; };
+  wc.on('did-start-loading', unlisten);
+  wc.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) unlisten();
+  });
+  wc.on('render-process-gone', unlisten);
+  wc.on('destroyed', unlisten);
   // the app is one page: block every navigation away from it
   win.webContents.on('will-navigate', (e, url) => {
     if (url !== win.webContents.getURL()) e.preventDefault();
+  });
+  mainWin = win;
+  win.on('closed', () => {
+    unlisten();
+    if (mainWin === win) mainWin = null;
   });
   return win;
 }
@@ -131,27 +144,48 @@ async function rememberPath(p) {
 // a recent, which is what lets the page's openPath read it.
 const pendingOpens = [];
 let openTarget = null; // the page listening for them
+function isOpenTargetAlive(wc) {
+  if (!wc || wc.isDestroyed()) return false;
+  if (typeof wc.isCrashed === 'function' && wc.isCrashed()) return false;
+  const win = BrowserWindow.fromWebContents(wc);
+  return Boolean(win && !win.isDestroyed());
+}
 async function requestOpen(paths) {
   const docx = paths.filter((p) => typeof p === 'string' && p.toLowerCase().endsWith('.docx')).map((p) => path.resolve(p));
+  if (!docx.length) return;
   for (const p of docx) await rememberPath(p);
-  pendingOpens.push(...docx);
+  for (const p of docx) {
+    if (!pendingOpens.includes(p)) pendingOpens.push(p);
+  }
   flushOpens();
 }
 function flushOpens() {
   if (!app.isReady()) return; // whenReady makes the window, and its page asks for these
-  if (!openTarget || openTarget.isDestroyed()) {
+  if (!isOpenTargetAlive(openTarget)) {
     openTarget = null;
     if (pendingOpens.length && BrowserWindow.getAllWindows().length === 0) createWindow(); // Mac: app open, no window
     return;
   }
   const win = BrowserWindow.fromWebContents(openTarget);
   if (win && !HEADLESS) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
-  if (pendingOpens.length) openTarget.send('falcon:open-paths', pendingOpens.splice(0));
+  if (pendingOpens.length) {
+    const batch = pendingOpens.slice();
+    try {
+      openTarget.send('falcon:open-paths', batch);
+      pendingOpens.splice(0, batch.length);
+    } catch {
+      openTarget = null;
+    }
+  }
 }
 if (primary) {
   app.on('open-file', (e, p) => { e.preventDefault(); void requestOpen([p]); });
   app.on('second-instance', (_e, argv) => { void requestOpen(argv.slice(1)); flushOpens(); });
-  ipcMain.on('falcon:open-paths-ready', (e) => { openTarget = e.sender; flushOpens(); });
+  ipcMain.on('falcon:open-paths-ready', (e) => {
+    if (!e.sender || e.sender.isDestroyed()) return;
+    openTarget = e.sender;
+    flushOpens();
+  });
   void requestOpen(process.argv.slice(1));
 }
 
@@ -159,8 +193,21 @@ if (primary) {
 let fileIndex = null;
 const index = () => (fileIndex ??= createIndex(path.join(app.getPath('userData'), 'index-folders.json')));
 
+let debateStore = null;
+let debateFlushing = null;
+let debateFlushed = false;
 let quitting = false; // the window is closing because the app is quitting (Cmd-Q), not just the window
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => {
+  quitting = true;
+  if (debateStore?.flush) debateFlushing = debateStore.flush().catch(() => {});
+});
+app.on('will-quit', (e) => {
+  if (debateFlushed || !debateStore?.flush) return;
+  e.preventDefault();
+  debateFlushed = true;
+  const p = debateFlushing ?? debateStore.flush().catch(() => {});
+  void p.finally(() => app.quit());
+});
 ipcMain.on('falcon:force-close', (e, quit) => {
   const win = BrowserWindow.fromWebContents(e.sender);
   if (!win) return;
@@ -291,6 +338,17 @@ ipcMain.on('falcon:menu-keys', (_e, keys) => {
 ipcMain.on('falcon:track', (_e, event, props) => {
   if (telemetry.enabled({ dev: DEV, headless: HEADLESS })) telemetry.track(event, props);
 });
+
+// Tabroom + openCaselist integration (electron/debate/*)
+debateStore = registerDebateIpc(ipcMain, {
+  getWin: () => (mainWin && !mainWin.isDestroyed() ? mainWin : BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) || null),
+  userDataDir: app.getPath('userData'),
+  session,
+  BrowserWindow,
+}).store;
+
+// Per-file version history + keystroke journaling on disk (electron/history.cjs)
+registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });
 
 if (primary) app.whenReady().then(() => {
   buildMenu();

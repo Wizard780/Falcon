@@ -77,7 +77,30 @@ export function clock(el: HTMLElement): () => void {
     });
     prev = t;
   };
+  let timer = 0;
+  let stopped = false;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (stopped) return;
+    const delay = 60_000 - (Date.now() % 60_000) + 20;
+    timer = window.setTimeout(() => {
+      if (stopped) return;
+      tick();
+      schedule();
+    }, delay);
+  };
+  const onVis = () => {
+    if (!stopped && !document.hidden) {
+      tick();
+      schedule();
+    }
+  };
   tick();
-  const t = window.setInterval(tick, 1000);
-  return () => clearInterval(t);
+  schedule();
+  document.addEventListener('visibilitychange', onVis);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVis);
+  };
 }

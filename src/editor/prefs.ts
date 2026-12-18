@@ -19,6 +19,7 @@ export const P = {
   reopen: def('reopen', false),
   confirmClose: def('confirmClose', true),
   crashRecovery: def('crashRecovery', true),
+  versionHistory: def('versionHistory', true),
   recentCount: def('recentCount', 12),
   usageStats: def('usageStats', true), // anonymous feature counts to PostHog (src/ui/analytics.ts)
   newName: def<'untitled' | 'speech' | 'date'>('newName', 'untitled'),
@@ -81,6 +82,8 @@ export const P = {
   markerColor: def('markerColor', '#FF0000'),
   markerTime: def('markerTime', true),
   // Speech and timers
+  autoNameSpeech: def('autoNameSpeech', true),
+  speechNameTemplate: def('speechNameTemplate', '{round} {side} vs {opponent} - {speech}'),
   showPrep: def('showPrep', false),
   showSend: def('showSend', false), // the Send button beside Read; the send key works either way
   prepMin: def('prepMin', 8),

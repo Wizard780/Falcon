@@ -1,12 +1,14 @@
 /* Mod-Shift-Space: CardMirror's Search Everything layout (low over the page, results above the box, a hint
    strip under it, the page left in view so a peeked heading shows) in Falcon's own look */
 .cc-back { position: fixed; inset: 0; z-index: 3050; -webkit-app-region: no-drag; }
+.cc-back[hidden], .cc-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; }
 .cc { position: fixed; bottom: 124px; left: 50%; width: min(640px, 92vw); transform: translateX(-50%); display: flex; flex-direction: column;
   border-radius: 14px; overflow: hidden; background: var(--u-pop); color: var(--u-tx); font-family: var(--ui-font); user-select: none;
   box-shadow: var(--u-top), 0 0 0 1px var(--u-line), 0 2px 6px rgba(0, 0, 0, calc(.2 * var(--u-sh))), 0 22px 56px rgba(0, 0, 0, calc(.5 * var(--u-sh)));
-  animation: cc-in 180ms var(--u-ease); }
-@keyframes cc-in { from { opacity: 0; transform: translate(-50%, 10px) scale(.985); } }
+  animation: cc-in 110ms var(--u-ease); }
+@keyframes cc-in { from { opacity: 0; transform: translate(-50%, 6px) scale(.99); } }
 .reduce-motion .cc { animation: none; }
+@media (prefers-reduced-motion: reduce) { .cc { animation: none !important; } .cc-act { transition: none !important; } }
 .cc svg { flex: none; }
 .cc kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px;
   background: var(--u-ctl); box-shadow: inset 0 -1px 0 rgba(0, 0, 0, calc(.3 * var(--u-sh))), inset 0 0 0 1px var(--u-line);
@@ -19,7 +21,7 @@
 .cc-list[data-ready] .cc-act { transition: transform 160ms var(--u-ease), height 160ms var(--u-ease), opacity 120ms ease-out; }
 .reduce-motion .cc-act { transition: none !important; }
 .cc-head { position: relative; padding: 10px 10px 4px; font: 11px/14px var(--mono); color: var(--u-mut); }
-.cc-row { position: relative; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 9px; color: var(--u-tx2); font-size: 13.5px; cursor: pointer; }
+.cc-row { position: relative; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 9px; color: var(--u-tx2); font-size: 13.5px; cursor: pointer; contain: layout style; }
 .cc-row[data-on] { color: var(--u-tx); }
 .cc-row[data-dim] .cc-nm, .cc-row[data-dim] .cc-badge { opacity: .4; }
 .cc-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

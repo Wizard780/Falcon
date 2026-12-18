@@ -168,6 +168,7 @@ bind('App', [
 bind('Files', [
   { id: 'new', label: 'New document', key: 'Mod-n' }, { id: 'open', label: 'Open', key: 'Mod-o' },
   { id: 'save', label: 'Save', key: 'Mod-s' }, { id: 'saveAs', label: 'Save As', key: 'Mod-Shift-s' }, { id: 'close', label: 'Close document', key: 'Mod-w' },
+  { id: 'versionHistory', label: 'Version history', key: '' },
   { id: 'nextDoc', label: 'Next open document', key: 'Ctrl-Tab' }, { id: 'prevDoc', label: 'Previous open document', key: 'Ctrl-Shift-Tab' },
 ]);
 // a plain key on purpose: the page can't type it while it's bound (text boxes still can)

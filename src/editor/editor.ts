@@ -5,7 +5,7 @@ import { fixTables } from 'prosemirror-tables';
 import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { DOMParser as PMDOMParser, Slice, type Node as PMNode } from 'prosemirror-model';
-import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { cardAround, paintColorMark, pastedText } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
@@ -24,7 +24,7 @@ import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
 import { footnotePlugin } from './footnotes';
-import { WINDOW_META, windowPlugin } from './window';
+import { WINDOW_META, childOffsets, windowPlugin } from './window';
 
 /** Paintbrush: while armed, every mouse selection gets painted with the active color. */
 export const brushKey = new PluginKey<{ kind: 'highlight' | 'shading' | null }>('brush');
@@ -43,8 +43,10 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
       mouseup: (view, ev) => {
         const kind = brushKey.getState(view.state)?.kind;
         if (!kind || isReading(view.state)) return false;
+        const docAtDown = view.state.doc;
         // let the selection settle, then paint it
         setTimeout(() => {
+          if (view.isDestroyed || view.state.doc !== docAtDown || isReading(view.state)) return;
           const { from, to, empty } = view.state.selection;
           if (empty) return;
           const strip = (ev as MouseEvent).altKey || (IS_MAC && (ev as MouseEvent).ctrlKey);
@@ -71,26 +73,46 @@ const brush = new Plugin<{ kind: 'highlight' | 'shading' | null }>({
  *   layout skip in styles.css would otherwise misplace the caret in a just-created paragraph);
  * - f-cur-card on the card (tag/analytic and its body) that holds the cursor, for the left bar.
  */
-const selectionClasses = new Plugin({
-  props: {
-    decorations(state) {
-      const doc = state.doc;
-      const decos: Decoration[] = [];
-      const live = new Set<number>();
-      for (const $p of [state.selection.$anchor, state.selection.$head]) if ($p.depth >= 1) live.add($p.before(1));
-      for (const pos of live) decos.push(Decoration.node(pos, pos + doc.nodeAt(pos)!.nodeSize, { class: 'f-live' }));
-      const c = cardAround(doc, state.selection.head);
-      const head = c && doc.child(c.head);
-      if (c && head && (head.attrs.style === 'tag' || head.attrs.style === 'analytic')) {
-        let pos = 0;
-        for (let i = 0; i < c.end; i++) {
-          const n = doc.child(i);
-          if (i >= c.head) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
-          pos += n.nodeSize;
-        }
-      }
-      return DecorationSet.create(doc, decos);
+function buildSelectionClasses(state: EditorState): DecorationSet {
+  const doc = state.doc;
+  const decos: Decoration[] = [];
+  const live = new Set<number>();
+  for (const $p of [state.selection.$anchor, state.selection.$head]) if ($p.depth >= 1) live.add($p.before(1));
+  for (const pos of live) decos.push(Decoration.node(pos, pos + doc.nodeAt(pos)!.nodeSize, { class: 'f-live' }));
+  const c = cardAround(doc, state.selection.head);
+  const head = c && doc.child(c.head);
+  if (c && head && (head.attrs.style === 'tag' || head.attrs.style === 'analytic')) {
+    const $head = state.selection.$head;
+    let pos = 0;
+    if ($head.depth >= 1) {
+      let idx = $head.index(0);
+      pos = $head.before(1);
+      while (idx > c.head) { idx--; pos -= doc.child(idx).nodeSize; }
+      while (idx < c.head) { pos += doc.child(idx).nodeSize; idx++; }
+    } else {
+      pos = childOffsets(doc)[c.head];
+    }
+    for (let i = c.head; i < c.end; i++) {
+      const n = doc.child(i);
+      decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-cur-card' }));
+      pos += n.nodeSize;
+    }
+  }
+  return DecorationSet.create(doc, decos);
+}
+
+const selectionClassesKey = new PluginKey<DecorationSet>('selectionClasses');
+const selectionClasses = new Plugin<DecorationSet>({
+  key: selectionClassesKey,
+  state: {
+    init: (_, state) => buildSelectionClasses(state),
+    apply(tr, prev, _old, newState) {
+      if (!tr.docChanged && !tr.selectionSet) return prev;
+      return buildSelectionClasses(newState);
     },
+  },
+  props: {
+    decorations: (state) => selectionClassesKey.getState(state),
   },
 });
 
@@ -161,14 +183,17 @@ export function docFromHTML(html: string): PMNode {
   return PMDOMParser.fromSchema(schema).parse(body);
 }
 
-export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode) {
+export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
     state: createState(doc),
     dispatchTransaction(tr) {
       const next = view.state.apply(tr);
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
-      if (!tr.getMeta(WINDOW_META)) onChange(view);
+      if (!tr.getMeta(WINDOW_META)) {
+        onTransaction?.(tr, view);
+        onChange(view);
+      }
     },
     // read again on every update, so the Check spelling setting applies at once; read mode is never
     // checked (no underlines while reading, and no guesses to click that would edit the locked doc)

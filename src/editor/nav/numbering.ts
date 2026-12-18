@@ -1,8 +1,9 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin, PluginKey, type Command, type EditorState, type Transaction } from 'prosemirror-state';
-import { ReplaceStep } from 'prosemirror-transform';
+import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
+import { WINDOW_META } from '../window';
 
 /**
  * Card numbering, display only: the numbers are drawn next to the tags (and in the outline) and never
@@ -107,10 +108,41 @@ function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
       const m = ghosts.get(n);
       if (!m) return;
       const p = after.map(step.from + o, 1);
-      if (tr.doc.nodeAt(p) === n && !out.has(p)) { out.set(p, m); found = true; }
+      if (tr.doc.nodeAt(p) === n && !out.has(p)) { out.set(p, m); ghosts.delete(n); found = true; }
     });
   });
   return found;
+}
+
+/** Whether every touched top-level block kept the same outline level (and no ReplaceAroundStep/structural split happened). */
+function levelsUnchanged(tr: Transaction): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    const prevDoc = tr.docs[i];
+    const nextDoc = i + 1 < tr.docs.length ? tr.docs[i + 1] : tr.doc;
+    if (step instanceof AttrStep) {
+      const $p = prevDoc.resolve(step.pos);
+      if ($p.depth === 0) {
+        const a = prevDoc.nodeAt(step.pos), b = nextDoc.nodeAt(step.pos);
+        if (!a || !b || levelOf(a) !== levelOf(b)) return false;
+      }
+      continue;
+    }
+    if (!(step instanceof ReplaceStep) || prevDoc.childCount !== nextDoc.childCount) return false;
+    let same = true;
+    step.getMap().forEach((oldFrom, oldTo, newFrom, newTo) => {
+      if (!same) return;
+      const n = prevDoc.childCount;
+      const lo = Math.min(prevDoc.resolve(oldFrom).index(0), nextDoc.resolve(newFrom).index(0));
+      const hi = Math.min(n - 1, Math.max(prevDoc.resolve(oldTo).index(0), nextDoc.resolve(newTo).index(0)));
+      for (let k = lo; k <= hi; k++) {
+        if (levelOf(prevDoc.child(k)) !== levelOf(nextDoc.child(k))) { same = false; return; }
+      }
+    });
+    if (!same) return false;
+  }
+  return true;
 }
 
 export const numberingPlugin = new Plugin<NumState>({
@@ -127,6 +159,7 @@ export const numberingPlugin = new Plugin<NumState>({
       const { marks, shifted } = remap(prev.marks, tr, oldState.doc);
       // the old decorations still fit when no paragraph was added or removed and every heading only shifted
       const fits = shifted && tr.doc.childCount === oldState.doc.childCount;
+      if (fits && levelsUnchanged(tr)) return { marks, decos: prev.decos.map(tr.mapping, tr.doc), outline: prev.outline, win };
       return compute(tr.doc, marks, prev.outline, win, fits ? prev.decos.map(tr.mapping, tr.doc) : undefined);
     },
   },
@@ -145,7 +178,7 @@ export const numberingPlugin = new Plugin<NumState>({
       const span = Math.max(b - a, 25000); // positions: a few dozen cards either side
       const w = st.win;
       if (w && a - span / 2 >= w[0] && b + span / 2 <= w[1]) return;
-      view.dispatch(view.state.tr.setMeta(numberingKey, { win: [a - 2 * span, b + 2 * span] }).setMeta('addToHistory', false));
+      view.dispatch(view.state.tr.setMeta(numberingKey, { win: [a - 2 * span, b + 2 * span] }).setMeta(WINDOW_META, true).setMeta('addToHistory', false));
     };
     const soon = () => { if (!raf) raf = requestAnimationFrame(check); };
     sc?.addEventListener('scroll', soon, { passive: true });

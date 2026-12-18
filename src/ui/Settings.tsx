@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { version } from '../../package.json';
 import { HIGHLIGHTS } from '../editor/schema';
 import { SvgIcon } from './icons';
@@ -12,7 +12,8 @@ import { safeSet } from './storage';
 import { readSetting, type SettingSpec } from '../editor/tools';
 import { P, onPrefs, pref, resetPrefs, setPref, type Pref } from '../editor/prefs';
 import { newFileName } from './files';
-import { bridge, setActiveColor, type IndexFolder } from '../editor/host';
+import { bridge, setActiveColor, type HistoryStats, type IndexFolder } from '../editor/host';
+import { formatBytes, historyManager } from '../editor/version-history';
 import { downloadSettings, importSettings } from './settings-file';
 import { PRESETS, SYSTEM, addCustomTheme, customThemes, deleteCustomTheme, isDark, resolveTheme, updateCustomTheme, type Theme } from './theme';
 
@@ -54,7 +55,7 @@ function ThemeLook({ t }: { t: Theme }) {
 }
 
 /** Settings, laid out like the prototype's: a section list on the left, cards of rows on the right. */
-export function Settings(props: Props) {
+export const Settings = memo(function Settings(props: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pageId, setPageId] = useState('general');
   const [query, setQuery] = useState('');
@@ -75,7 +76,59 @@ export function Settings(props: Props) {
   // the spelling dictionary lives in the desktop app's session too
   const [words, setWords] = useState<string[]>([]);
   useEffect(() => { if (props.open && bridge.dictionaryWords) bridge.dictionaryWords().then(setWords, () => {}); }, [props.open]);
-  useEffect(() => onPrefs(() => setSpecTick((t) => t + 1)), []);
+  const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  useEffect(() => {
+    if (!props.open) return;
+    let live = true;
+    void historyManager.stats().then((s) => { if (live) setHistoryStats(s); }, () => {});
+    return () => { live = false; };
+  }, [props.open]);
+  useEffect(() => {
+    if (!props.open) return;
+    return onPrefs(() => setSpecTick((t) => t + 1));
+  }, [props.open]);
+  // Batch continuous <input type="color"> drags to at most 1 pref emit per frame (leading edge is immediate for clicks/tests)
+  const colorRaf = useRef(0);
+  const colorEmitted = useRef(new Set<string>());
+  const colorPending = useRef(new Map<string, () => void>());
+  useEffect(() => () => {
+    if (colorRaf.current) {
+      cancelAnimationFrame(colorRaf.current);
+      colorRaf.current = 0;
+      colorEmitted.current.clear();
+      const pending = colorPending.current;
+      if (pending.size) {
+        const fns = [...pending.values()];
+        pending.clear();
+        fns.forEach((fn) => fn());
+      }
+    }
+  }, []);
+  const flushColors = () => {
+    colorEmitted.current.clear();
+    const pending = colorPending.current;
+    if (pending.size) {
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [k, fn] of entries) {
+        colorEmitted.current.add(k);
+        fn();
+      }
+      colorRaf.current = requestAnimationFrame(flushColors);
+    } else {
+      colorRaf.current = 0;
+    }
+  };
+  const batchColor = (key: string, apply: () => void) => {
+    if (!colorEmitted.current.has(key)) {
+      colorEmitted.current.add(key);
+      apply();
+      if (!colorRaf.current) colorRaf.current = requestAnimationFrame(flushColors);
+    } else {
+      colorPending.current.set(key, apply);
+    }
+  };
   if (!props.open) return null;
 
   const zoomTo = (z: number) => props.onZoom(Math.max(0.5, Math.min(3, +z.toFixed(2))));
@@ -123,7 +176,7 @@ export function Settings(props: Props) {
   /** A style shown in its own look, beside the control that changes it. */
   const styled = (label: string, cls: string, sample: ReactNode, control: ReactNode, hint?: string): Row => ({ label, hint, control, preview: <span className={`st-pv ${cls}`}><span className="s">{sample}</span></span> });
   const color = (p: Pref<string>, label: string, hint: string, fallback: string): Row => ({
-    label, hint, control: <input type="color" className="st-color" aria-label={label} value={pref(p) || fallback} onChange={(e) => setPref(p, e.target.value)} />,
+    label, hint, control: <input type="color" className="st-color" aria-label={label} value={pref(p) || fallback} onChange={(e) => { const v = e.target.value; batchColor(p.key, () => setPref(p, v)); }} />,
   });
 
   const prefixRow = (p: Pref<string>, kind: string): Row => ({
@@ -163,7 +216,7 @@ export function Settings(props: Props) {
     ...[...PRESETS, ...customThemes()].map((t): [string, string, ReactNode] => [t.id, t.name, <span className="st-thp"><ThemeLook t={t} /></span>]),
   ];
   const themeColor = (t: Theme, k: 'bg' | 'text' | 'paper' | 'paperInk', label: string, hint: string): Row => ({
-    label, hint, control: <input type="color" className="st-color" aria-label={label} value={t[k]} onChange={(e) => updateCustomTheme(t.id, { [k]: e.target.value })} />,
+    label, hint, control: <input type="color" className="st-color" aria-label={label} value={t[k]} onChange={(e) => { const v = e.target.value; batchColor(`${t.id}:${k}`, () => updateCustomTheme(t.id, { [k]: v })); }} />,
   });
   const customRows = (t: Theme): Row[] => [
     { label: 'Theme name', control: <input className="st-text" aria-label="Theme name" spellCheck={false} value={t.name} maxLength={40}
@@ -191,6 +244,17 @@ export function Settings(props: Props) {
       ['Files', [
         tog(P.confirmClose, 'Unsaved changes confirmation', 'Ask before closing a file or quitting with unsaved changes.'),
         tog(P.crashRecovery, 'Crash recovery', 'Keep a copy of open files, brought back if Falcon closes unexpectedly.'),
+        tog(P.versionHistory, 'Version history', `Save a per-file timeline and keystroke crash journal on disk. Open from ${keyLabel('commands')} (“history”).`),
+        ...(historyStats && historyStats.versionCount > 0 ? [{
+          label: 'Version history storage',
+          hint: `${historyStats.versionCount.toLocaleString('en-US')} ${historyStats.versionCount === 1 ? 'version' : 'versions'} across ${historyStats.docCount} ${historyStats.docCount === 1 ? 'file' : 'files'} · ${formatBytes(historyStats.totalBytes)} on disk.`,
+          control: (
+            <button className="st-btn" disabled={clearingHistory} onClick={() => {
+              setClearingHistory(true);
+              void historyManager.clearAll().then(() => historyManager.stats()).then((s) => { setHistoryStats(s); }).finally(() => setClearingHistory(false));
+            }}>{clearingHistory ? 'Clearing…' : 'Clear history'}</button>
+          ),
+        }] : []),
         pickNum(P.recentCount, 'Recent files', 'How many files Home lists.', [[6, '6'], [12, '12'], [24, '24']]),
         { label: 'Name new files', hint: 'What an Untitled document is called when you first save it.', control:
           select('Name new files', pref(P.newName), (['untitled', 'speech', 'date'] as const).map((h) => [h, newFileName(h)]), (h) => setPref(P.newName, h as 'untitled')) },
@@ -350,6 +414,13 @@ export function Settings(props: Props) {
         pickNum(P.wpm1, 'Reader 1', 'Words per minute for the first read time in the status bar.', WPM),
         pickNum(P.wpm2, 'Reader 2', 'Words per minute for the second read time.', WPM),
       ]],
+      ['Tabroom & Caselist', [
+        tog(P.autoNameSpeech, 'Auto-name speech docs from Tabroom round', 'Automatically name new speech docs using your active round\'s side, opponent, and round number.'),
+        { label: 'Speech doc name template', hint: 'Placeholders: {round}, {side}, {opponent}, {speech}, {tournament}, {judge}, {room}.',
+          control: <input className="st-text" style={{ width: 248 }} aria-label="Speech doc name template" spellCheck={false} maxLength={120}
+            value={pref(P.speechNameTemplate)} disabled={!pref(P.autoNameSpeech)}
+            onChange={(e) => setPref(P.speechNameTemplate, e.target.value)} /> },
+      ]],
     ] },
   ];
 
@@ -361,6 +432,9 @@ export function Settings(props: Props) {
       .filter(([, rows]) => rows.length)
     : page.sections;
   const restore = () => {
+    if (colorRaf.current) { cancelAnimationFrame(colorRaf.current); colorRaf.current = 0; }
+    colorPending.current.clear();
+    colorEmitted.current.clear();
     props.onZoom(DEFAULTS.zoom); props.onSpeechMin(DEFAULTS.speechMin); props.onShowOutline(DEFAULTS.showOutline);
     props.onDepth(DEFAULTS.depth); props.onHighlight(DEFAULTS.highlight);
     FEATURE_SETTINGS.forEach((x) => localStorage.removeItem(x.key));
@@ -448,4 +522,4 @@ export function Settings(props: Props) {
       </div>
     </div>
   );
-}
+});

@@ -1,0 +1,2088 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Node as PMNode } from 'prosemirror-model';
+import { bridge } from '../editor/host';
+import type { SaveMode } from '../editor/save-modes';
+import { P, onPrefs, pref } from '../editor/prefs';
+import type {
+  CaselistCite,
+  CaselistItem,
+  CaselistRound,
+  CaselistSchool,
+  CaselistTarget,
+  CaselistTeam,
+  DebateAuthStatus,
+  JudgeCandidate,
+  JudgeParadigm,
+  ParadigmLookupResult,
+  RateLimitStatus,
+  TabroomRound,
+  WikiHit,
+  WikiSearchProgress,
+} from '../debate/types';
+import {
+  defaultSpeechForSide,
+  draftRoundReportFromDoc,
+  exportDocForCaselist,
+  formatSpeechDocName,
+  normalizeSideCode,
+  normalizeSideLabel,
+  sanitizeFilename,
+  speechPresetsForSide,
+} from '../debate/naming';
+import {
+  friendlyDebateError,
+  getCaselistTarget,
+  getDemoRound,
+  getScoutCaselist,
+  setCaselistTarget,
+  setScoutCaselist,
+} from '../debate/state';
+import { SvgIcon } from './icons';
+import './debate.css';
+
+export type DebateTab = 'round' | 'scout' | 'wiki' | 'disclose';
+
+export interface OpenDocSummary {
+  id: number;
+  name: string;
+  path?: string;
+  dirty: boolean;
+  speech: boolean;
+}
+
+export interface DebateDrawerProps {
+  open: boolean;
+  tab: DebateTab;
+  onTab: (tab: DebateTab) => void;
+  onClose: () => void;
+  activeRound: TabroomRound | null;
+  onSetActiveRound: (round: TabroomRound | null) => void;
+  paradigm: ParadigmLookupResult | null;
+  paradigmLoading: boolean;
+  paradigmError: string | null;
+  onSelectJudge: (judge: JudgeCandidate) => void;
+  onRefreshParadigm: () => void;
+  stripHidden: boolean;
+  onToggleStrip: (hidden: boolean) => void;
+  loggedIn: boolean;
+  onAuthChange: (status: DebateAuthStatus) => void;
+  scoutRequest: { opponent: string; nonce: number } | null;
+  docs: OpenDocSummary[];
+  activeDocId: number;
+  speechDocId: number | null;
+  getDocNode: (docId: number) => PMNode | null;
+  onOpenBytes: (bytes: Uint8Array, filename: string) => Promise<void>;
+  onNewSpeechDoc: (speech: string) => void;
+  onRenameSpeechDoc: (speech: string) => void;
+  flash: (msg: string) => void;
+}
+
+const FALLBACK_CASELISTS: CaselistItem[] = [
+  { name: 'hspf26', label: 'HS Public Forum 25–26' },
+  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26' },
+  { name: 'hspolicy26', label: 'HS Policy 25–26' },
+  { name: 'ndtceda26', label: 'NDT/CEDA 25–26' },
+  { name: 'nfald26', label: 'NFA LD 25–26' },
+];
+
+const DEFAULT_RATE_LIMIT: RateLimitStatus = {
+  search: { limit: 4, remaining: 4, resetAt: null, waitMs: 0 },
+  api: { limit: 1500, remaining: 1500, resetAt: null, waitMs: 0 },
+  localIndexed: 0,
+};
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+const EXPORT_MODES: { id: SaveMode; label: string; hint: string }[] = [
+  { id: 'send', label: 'Send', hint: 'Strips analytics and undertags (recommended for disclosure).' },
+  { id: 'asis', label: 'As-Is', hint: 'Uploads the full document exactly as edited.' },
+  { id: 'marked', label: 'Marked', hint: 'Only cards marked with red text.' },
+  { id: 'read', label: 'Read', hint: 'Only underlined and highlighted text read aloud.' },
+];
+
+function isMultiple(p: ParadigmLookupResult | null): p is { multiple: true; candidates: JudgeCandidate[] } {
+  return !!p && 'multiple' in p && p.multiple === true;
+}
+
+function ensureDocx(name: string): string {
+  const clean = sanitizeFilename(name.replace(/\.docx$/i, '')) || 'Speech';
+  return `${clean}.docx`;
+}
+
+function sideLabelsForReport(side: string): [string, string] {
+  const code = normalizeSideCode(side);
+  if (code === 'A') return ['1AC', '2AR'];
+  if (code === 'N') return ['1NC', '2NR'];
+  return ['Args', 'Final'];
+}
+
+export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps) {
+  const {
+    open, tab, onTab, onClose,
+    activeRound, onSetActiveRound,
+    paradigm, paradigmLoading, paradigmError, onSelectJudge, onRefreshParadigm,
+    stripHidden, onToggleStrip,
+    onAuthChange, scoutRequest,
+    docs, activeDocId, speechDocId, getDocNode, onOpenBytes,
+    onNewSpeechDoc, onRenameSpeechDoc, flash,
+  } = props;
+
+  const debate = bridge.debate;
+  const hasBridge = !!debate;
+
+  // ---------- Auth & Rate Limit ----------
+  const [auth, setAuth] = useState<DebateAuthStatus>({ loggedIn: props.loggedIn });
+  useEffect(() => {
+    setAuth((a) => (a.loggedIn === props.loggedIn ? a : { ...a, loggedIn: props.loggedIn }));
+  }, [props.loggedIn]);
+  const [showSignIn, setShowSignIn] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+
+  const [rateLimit, setRateLimit] = useState<RateLimitStatus>(DEFAULT_RATE_LIMIT);
+  const [rlDeadline, setRlDeadline] = useState<number>(0);
+  const [wikiWaitDeadline, setWikiWaitDeadline] = useState<number>(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const [speechTemplate, setSpeechTemplate] = useState(() => pref(P.speechNameTemplate));
+  useEffect(() => onPrefs(() => setSpeechTemplate(pref(P.speechNameTemplate))), []);
+
+  const applyRateLimit = useCallback((rl: RateLimitStatus) => {
+    setRateLimit(rl);
+    const now = Date.now();
+    let deadline = 0;
+    if (rl.search.remaining <= 0) {
+      const serverDeadline = rl.search.resetAt && rl.search.resetAt > now ? rl.search.resetAt : 0;
+      const waitDeadline = rl.search.waitMs > 0 ? now + rl.search.waitMs : 0;
+      deadline = Math.max(serverDeadline, waitDeadline);
+    }
+    setRlDeadline(deadline);
+    if (deadline > now) setNowTick(now);
+  }, []);
+
+  const [caselists, setCaselists] = useState<CaselistItem[]>(FALLBACK_CASELISTS);
+  const caselistsLoadedRef = useRef(false);
+
+  // ---------- Tab 1: Round ----------
+  const [rounds, setRounds] = useState<TabroomRound[]>([]);
+  const [roundsLoading, setRoundsLoading] = useState(false);
+  const [roundsError, setRoundsError] = useState<string | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [draftRound, setDraftRound] = useState<{
+    tournament: string; round: string; side: string; opponent: string; judge: string; room: string;
+  }>({ tournament: '', round: '', side: 'Aff', opponent: '', judge: '', room: '' });
+
+  const presets = useMemo(() => speechPresetsForSide(activeRound?.side ?? ''), [activeRound?.side]);
+  const [chosenSpeech, setChosenSpeech] = useState(() => defaultSpeechForSide(activeRound?.side ?? ''));
+  useEffect(() => {
+    setChosenSpeech((cur) => (presets.includes(cur) ? cur : defaultSpeechForSide(activeRound?.side ?? '')));
+  }, [activeRound?.side, presets]);
+
+  // ---------- Tab 2: Scout ----------
+  const [scoutCaselist, setScoutCaselistState] = useState<string>(getScoutCaselist);
+  const [scoutInput, setScoutInput] = useState('');
+  const [teamSuggestions, setTeamSuggestions] = useState<CaselistTeam[]>([]);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [scoutLoading, setScoutLoading] = useState(false);
+  const [scoutError, setScoutError] = useState<string | null>(null);
+  const [scoutMatch, setScoutMatch] = useState<CaselistTeam | null>(null);
+  const [scoutCandidates, setScoutCandidates] = useState<CaselistTeam[]>([]);
+  const [scoutRounds, setScoutRounds] = useState<CaselistRound[]>([]);
+  const [scoutCites, setScoutCites] = useState<CaselistCite[]>([]);
+  const [citesExpanded, setCitesExpanded] = useState(false);
+  const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+
+  // ---------- Tab 3: Wiki Search ----------
+  const [wikiQuery, setWikiQuery] = useState('');
+  const [wikiScope, setWikiScope] = useState<string[]>(() => [getScoutCaselist()]);
+  const [wikiFilter, setWikiFilter] = useState('');
+  const [localHits, setLocalHits] = useState<WikiHit[]>([]);
+  const [liveHits, setLiveHits] = useState<WikiHit[]>([]);
+  const [wikiStatus, setWikiStatus] = useState<WikiSearchProgress['status'] | 'idle'>('idle');
+  const [wikiProgress, setWikiProgress] = useState<{ done: number; total: number; waitingMs?: number; fromCache?: boolean }>({ done: 0, total: 0 });
+  const [wikiError, setWikiError] = useState<string | null>(null);
+  const [syncingIndex, setSyncingIndex] = useState(false);
+
+  // ---------- Tab 4: Disclose ----------
+  const [target, setTarget] = useState<CaselistTarget>(() => getCaselistTarget() ?? { caselist: getScoutCaselist(), school: '', team: '' });
+  const [schools, setSchools] = useState<CaselistSchool[]>([]);
+  const [schoolFilter, setSchoolFilter] = useState('');
+  const [schoolsLoading, setSchoolsLoading] = useState(false);
+  const [teams, setTeams] = useState<CaselistTeam[]>([]);
+  const [teamsLoading, setTeamsLoading] = useState(false);
+
+  const [discloseDocId, setDiscloseDocId] = useState<number>(() => speechDocId ?? activeDocId);
+  const [exportMode, setExportMode] = useState<SaveMode>('send');
+  const [uploadFilename, setUploadFilename] = useState('');
+  const [filenameTouched, setFilenameTouched] = useState(false);
+  const [discloseRound, setDiscloseRound] = useState({
+    tournament: activeRound?.tournament ?? '',
+    round: activeRound?.round ?? '',
+    side: normalizeSideLabel(activeRound?.side ?? '') || 'Aff',
+    opponent: activeRound?.opponent ?? '',
+    judge: activeRound?.judge ?? '',
+    report: '',
+  });
+  const [uploading, setUploading] = useState(false);
+  const uploadingRef = useRef(false);
+  const scoutSeqRef = useRef(0);
+  const wikiSearchSeqRef = useRef(0);
+  const wikiSearchActiveRef = useRef(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<{ filename: string; teamUrl: string } | null>(null);
+
+  // Sync discloseDocId when open docs change
+  useEffect(() => {
+    if (!docs.some((d) => d.id === discloseDocId)) {
+      setDiscloseDocId(speechDocId ?? activeDocId);
+    }
+  }, [docs, discloseDocId, speechDocId, activeDocId]);
+
+  const selectedDoc = useMemo(
+    () => docs.find((d) => d.id === discloseDocId) ?? docs.find((d) => d.id === activeDocId) ?? docs[0],
+    [docs, discloseDocId, activeDocId],
+  );
+
+  // Auto-populate upload filename unless user manually edited it
+  useEffect(() => {
+    if (filenameTouched) return;
+    const base = selectedDoc?.name && selectedDoc.name !== 'Untitled'
+      ? selectedDoc.name
+      : activeRound
+        ? formatSpeechDocName(activeRound, { speech: defaultSpeechForSide(activeRound.side), template: speechTemplate })
+        : 'Speech';
+    setUploadFilename(ensureDocx(base));
+  }, [selectedDoc?.name, activeRound, filenameTouched, speechTemplate]);
+
+  // Sync draft editor when opening editor or switching to a different round (never clobber in-progress edits)
+  const syncDraftFromRound = useCallback((r: TabroomRound | null) => {
+    if (!r) return;
+    setDraftRound({
+      tournament: r.tournament ?? '',
+      round: r.round ?? '',
+      side: normalizeSideLabel(r.side) || r.side || 'Aff',
+      opponent: r.opponent ?? '',
+      judge: r.judge ?? '',
+      room: r.room ?? '',
+    });
+  }, []);
+
+  const editOpenRef = useRef(editOpen);
+  editOpenRef.current = editOpen;
+  const lastDraftRoundIdRef = useRef<string | number | null>(activeRound?.id ?? null);
+
+  useEffect(() => {
+    const nextId = activeRound?.id ?? null;
+    const roundChanged = nextId !== lastDraftRoundIdRef.current;
+    lastDraftRoundIdRef.current = nextId;
+    if (activeRound && (!editOpenRef.current || roundChanged)) {
+      syncDraftFromRound(activeRound);
+    }
+  }, [activeRound, syncDraftFromRound]);
+
+  // Pre-fill Disclose round details when activeRound changes (if fields are empty or user clicks fill)
+  const fillDiscloseFromActive = useCallback((r: TabroomRound | null) => {
+    if (!r) return;
+    setDiscloseRound((prev) => ({
+      ...prev,
+      tournament: r.tournament || prev.tournament,
+      round: r.round || prev.round,
+      side: normalizeSideLabel(r.side) === 'Neg' || normalizeSideLabel(r.side) === 'Con' ? 'Neg' : 'Aff',
+      opponent: r.opponent || prev.opponent,
+      judge: r.judge || prev.judge,
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (activeRound) fillDiscloseFromActive(activeRound);
+  }, [activeRound, fillDiscloseFromActive]);
+
+  // Refresh rate limit & auth when drawer opens
+  const refreshRateLimit = useCallback(async () => {
+    if (!debate) return;
+    try {
+      const r = await debate.rateLimitStatus();
+      if (r.ok) applyRateLimit(r.rateLimit);
+    } catch { /* ignore */ }
+  }, [debate, applyRateLimit]);
+
+  const loadCaselists = useCallback(async () => {
+    if (!debate || caselistsLoadedRef.current) return;
+    try {
+      const r = await debate.listCaselists();
+      if (r.ok && r.caselists.length) {
+        caselistsLoadedRef.current = true;
+        setCaselists(r.caselists);
+      }
+    } catch { /* keep fallbacks */ }
+  }, [debate]);
+
+  useEffect(() => {
+    if (!open || !debate) return;
+    void debate.authStatus().then((r) => {
+      if (r.ok) {
+        setAuth(r);
+        onAuthChange(r);
+        if (r.loggedIn) void loadCaselists();
+      }
+    }).catch(() => {});
+    void refreshRateLimit();
+  }, [open, debate, onAuthChange, refreshRateLimit, loadCaselists]);
+
+  // Live 1s countdown ticker ONLY while open and an active deadline is in the future
+  const rlWaitSec = rlDeadline > nowTick ? Math.ceil((rlDeadline - nowTick) / 1000) : 0;
+  const wikiWaitSec = wikiStatus === 'waiting' && wikiWaitDeadline > nowTick
+    ? Math.ceil((wikiWaitDeadline - nowTick) / 1000)
+    : 0;
+  const activeDeadline = Math.max(rlDeadline, wikiStatus === 'waiting' ? wikiWaitDeadline : 0);
+
+  useEffect(() => {
+    if (!open) return;
+    const now = Date.now();
+    if (rlDeadline > 0 && now >= rlDeadline) {
+      setRlDeadline(0);
+      setNowTick(now);
+      void refreshRateLimit();
+    }
+    if (activeDeadline <= now) {
+      setNowTick((prev) => (prev < activeDeadline ? now : prev));
+      return;
+    }
+    setNowTick(now);
+    const t = window.setInterval(() => {
+      const cur = Date.now();
+      setNowTick(cur);
+      if (rlDeadline > 0 && cur >= rlDeadline) {
+        setRlDeadline(0);
+        void refreshRateLimit();
+      }
+      if (cur >= activeDeadline) {
+        window.clearInterval(t);
+      }
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [open, activeDeadline, rlDeadline, refreshRateLimit]);
+
+  // Focus email input imperatively (Preact autoFocus caveat)
+  const showingSignInForm = hasBridge && (showSignIn || (!auth.loggedIn && tab !== 'round'));
+  useEffect(() => {
+    if (open && showingSignInForm) {
+      requestAnimationFrame(() => emailRef.current?.focus());
+    }
+  }, [open, showingSignInForm]);
+
+  // Subscribe to wiki search progress (ignore stale/cancelled search events)
+  useEffect(() => {
+    if (!debate) return;
+    return debate.onSearchProgress((p) => {
+      if (!wikiSearchActiveRef.current) return;
+      setWikiStatus(p.status);
+      setWikiProgress({ done: p.done, total: p.total, waitingMs: p.waitingMs, fromCache: p.fromCache });
+      if (p.status === 'waiting' && (p.waitingMs ?? 0) > 0) {
+        const now = Date.now();
+        setWikiWaitDeadline(now + (p.waitingMs ?? 0));
+        setNowTick(now);
+      } else {
+        setWikiWaitDeadline(0);
+      }
+      if (p.rateLimit) applyRateLimit(p.rateLimit);
+      if (p.localHits) setLocalHits(p.localHits);
+      if (p.hits) setLiveHits(p.hits);
+    });
+  }, [debate, applyRateLimit]);
+
+  // ---------- Auth Actions ----------
+  const pullRounds = useCallback(async () => {
+    if (!debate) return;
+    setRoundsLoading(true);
+    setRoundsError(null);
+    try {
+      const r = await debate.getRounds();
+      if (!r.ok) {
+        setRoundsError(friendlyDebateError(r.error, r.message));
+        if (r.error === 'not_logged_in' || r.error === 'login_expired') {
+          setAuth({ loggedIn: false });
+          onAuthChange({ loggedIn: false });
+          setShowSignIn(true);
+        }
+        return;
+      }
+      setRounds(r.rounds);
+      if (r.rounds.length && !activeRound) {
+        const firstCurrent = r.rounds.find((x) => x.current) ?? r.rounds[0];
+        onSetActiveRound(firstCurrent);
+        onToggleStrip(false);
+      }
+      if (!r.rounds.length) {
+        flash('No active or recent Tabroom rounds found.');
+      }
+    } catch (e) {
+      setRoundsError((e as Error).message || 'Could not fetch rounds.');
+    } finally {
+      setRoundsLoading(false);
+    }
+  }, [debate, activeRound, onSetActiveRound, onToggleStrip, onAuthChange, flash]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!debate) return;
+    if (!email.trim() || !password) {
+      setAuthError('Enter your Tabroom email and password.');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const r = await debate.login({ email: email.trim(), password });
+      if (!r.ok) {
+        setAuthError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setPassword('');
+      setAuth(r);
+      onAuthChange(r);
+      setShowSignIn(false);
+      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      void loadCaselists();
+      void refreshRateLimit();
+      if (tab === 'round') void pullRounds();
+    } catch (err) {
+      setAuthError((err as Error).message || 'Sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLoginWindow = async () => {
+    if (!debate) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const r = await debate.loginWindow();
+      if (!r.ok) {
+        setAuthError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      if (r.cancelled) return;
+      setAuth(r);
+      onAuthChange(r);
+      setShowSignIn(false);
+      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      void loadCaselists();
+      void refreshRateLimit();
+      if (tab === 'round') void pullRounds();
+    } catch (err) {
+      setAuthError((err as Error).message || 'Browser sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (!debate) return;
+    wikiSearchSeqRef.current++;
+    wikiSearchActiveRef.current = false;
+    scoutSeqRef.current++;
+    setScoutLoading(false);
+    setWikiStatus('idle');
+    setWikiWaitDeadline(0);
+    try {
+      await debate.logout();
+      setAuth({ loggedIn: false });
+      onAuthChange({ loggedIn: false });
+      setRounds([]);
+      flash('Signed out of Tabroom & openCaselist');
+    } catch { /* ignore */ }
+  };
+
+  // ---------- Scout Actions ----------
+  const loadTeamDirect = useCallback(async (cl: string, team: CaselistTeam) => {
+    if (!debate) return;
+    const seq = ++scoutSeqRef.current;
+    setScoutLoading(true);
+    setScoutError(null);
+    setScoutMatch(team);
+    setTeamSuggestions([]);
+    try {
+      const r = await debate.getTeam({ caselist: cl, school: team.school, team: team.team });
+      if (scoutSeqRef.current !== seq) return;
+      if (!r.ok) {
+        setScoutError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setScoutRounds(r.rounds);
+      setScoutCites(r.cites);
+      setCitesExpanded(false);
+      void refreshRateLimit();
+    } catch (e) {
+      if (scoutSeqRef.current !== seq) return;
+      setScoutError((e as Error).message || 'Could not load team.');
+    } finally {
+      if (scoutSeqRef.current === seq) setScoutLoading(false);
+    }
+  }, [debate, refreshRateLimit]);
+
+  const runScout = useCallback(async (opp: string, clOverride?: string) => {
+    if (!debate) return;
+    const query = opp.trim();
+    if (!query) {
+      scoutSeqRef.current++;
+      setScoutLoading(false);
+      setScoutError('Enter an opponent team name to scout.');
+      return;
+    }
+    const seq = ++scoutSeqRef.current;
+    const cl = clOverride || scoutCaselist;
+    setScoutLoading(true);
+    setScoutError(null);
+    setTeamSuggestions([]);
+    try {
+      const r = await debate.scout({ caselist: cl, opponent: query });
+      if (scoutSeqRef.current !== seq) return;
+      if (!r.ok) {
+        setScoutError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setScoutCandidates(r.candidates);
+      if (r.match) {
+        setScoutMatch(r.match);
+        setScoutRounds(r.teamData?.rounds ?? []);
+        setScoutCites(r.teamData?.cites ?? []);
+        setCitesExpanded(false);
+      } else {
+        setScoutMatch(null);
+        setScoutRounds([]);
+        setScoutCites([]);
+        if (!r.candidates.length) setScoutError(`No team matching “${query}” found in ${cl}.`);
+      }
+      void refreshRateLimit();
+    } catch (e) {
+      if (scoutSeqRef.current !== seq) return;
+      setScoutError((e as Error).message || 'Scouting failed.');
+    } finally {
+      if (scoutSeqRef.current === seq) setScoutLoading(false);
+    }
+  }, [debate, scoutCaselist, refreshRateLimit]);
+
+  // Respond to external scout request from ParadigmStrip
+  const lastScoutNonce = useRef<number>(0);
+  useEffect(() => {
+    if (!scoutRequest || scoutRequest.nonce === lastScoutNonce.current) return;
+    lastScoutNonce.current = scoutRequest.nonce;
+    if (scoutRequest.opponent) {
+      setScoutInput(scoutRequest.opponent);
+      if (hasBridge && auth.loggedIn) {
+        void runScout(scoutRequest.opponent);
+      }
+    }
+  }, [scoutRequest, hasBridge, auth.loggedIn, runScout]);
+
+  // Debounced zero-quota team search as user types in Scout tab
+  useEffect(() => {
+    if (!open || tab !== 'scout' || !debate || !auth.loggedIn) {
+      setSuggestionsLoading(false);
+      return;
+    }
+    const q = scoutInput.trim();
+    if (q.length < 2) {
+      setTeamSuggestions([]);
+      setSuggestionsLoading(false);
+      return;
+    }
+    let live = true;
+    const t = window.setTimeout(async () => {
+      if (!live) return;
+      setSuggestionsLoading(true);
+      try {
+        const r = await debate.searchTeams({ caselist: scoutCaselist, query: q });
+        if (live && r.ok) setTeamSuggestions(r.teams.slice(0, 8));
+      } catch { /* ignore */ }
+      finally {
+        if (live) setSuggestionsLoading(false);
+      }
+    }, 200);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+      setSuggestionsLoading(false);
+    };
+  }, [open, tab, debate, auth.loggedIn, scoutInput, scoutCaselist]);
+
+  // Open a Caselist .docx directly in Falcon
+  const openCaselistDocx = useCallback(async (opts: { caselist?: string; school?: string; team?: string; path: string }, key: string) => {
+    if (!debate) return;
+    setDownloadingKey(key);
+    try {
+      const r = await debate.downloadOpenSource(opts);
+      if (!r.ok) {
+        flash(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      await onOpenBytes(r.data, r.filename);
+    } catch (e) {
+      flash(`Couldn't open file: ${(e as Error).message}`);
+    } finally {
+      setDownloadingKey(null);
+    }
+  }, [debate, onOpenBytes, flash]);
+
+  // ---------- Wiki Search Actions ----------
+  // Debounced instant local search (0 quota)
+  useEffect(() => {
+    if (!open || tab !== 'wiki' || !debate) return;
+    const q = wikiQuery.trim();
+    if (q.length < 2) { setLocalHits([]); return; }
+    let live = true;
+    const t = window.setTimeout(async () => {
+      try {
+        const r = await debate.searchLocal({ query: q, caselists: wikiScope.length ? wikiScope : undefined });
+        if (live && r.ok) {
+          setLocalHits(r.hits);
+          setRateLimit((prev) => ({ ...prev, localIndexed: r.totalIndexed }));
+        }
+      } catch { /* ignore */ }
+    }, 150);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [open, tab, debate, wikiQuery, wikiScope]);
+
+  const runLiveWikiSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!debate) return;
+    const q = wikiQuery.trim();
+    if (!q) return;
+    const seq = ++wikiSearchSeqRef.current;
+    wikiSearchActiveRef.current = true;
+    setWikiError(null);
+    setWikiWaitDeadline(0);
+    setWikiStatus('searching');
+    try {
+      const r = await debate.searchWiki({
+        query: q,
+        caselists: wikiScope.length ? wikiScope : [scoutCaselist],
+        includeLocal: true,
+      });
+      if (wikiSearchSeqRef.current !== seq) return;
+      wikiSearchActiveRef.current = false;
+      setWikiWaitDeadline(0);
+      if (!r.ok) {
+        setWikiStatus('idle');
+        setWikiError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setWikiStatus(r.status);
+      setLocalHits(r.localHits ?? []);
+      setLiveHits(r.hits ?? []);
+      if (r.rateLimit) applyRateLimit(r.rateLimit);
+      setWikiProgress({ done: r.done, total: r.total, waitingMs: r.waitingMs, fromCache: r.fromCache });
+    } catch (err) {
+      if (wikiSearchSeqRef.current !== seq) return;
+      wikiSearchActiveRef.current = false;
+      setWikiWaitDeadline(0);
+      setWikiStatus('idle');
+      setWikiError((err as Error).message || 'Wiki search failed.');
+    }
+  };
+
+  const cancelWikiSearch = async () => {
+    if (!debate) return;
+    wikiSearchSeqRef.current++;
+    wikiSearchActiveRef.current = false;
+    setWikiWaitDeadline(0);
+    setWikiStatus('stopped');
+    try {
+      await debate.cancelSearch();
+    } catch { /* ignore */ }
+  };
+
+  const syncLocalIndex = async () => {
+    if (!debate) return;
+    const cl = wikiScope[0] || scoutCaselist;
+    setSyncingIndex(true);
+    setWikiError(null);
+    try {
+      const r = await debate.syncIndex({ caselist: cl });
+      if (!r.ok) {
+        flash(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setRateLimit((prev) => ({ ...prev, localIndexed: r.totalIndexed }));
+      flash(`Synced ${r.recentCount} recent + ${r.openevCount} OpenEv (${r.totalIndexed} local)`);
+      // Re-run local query if user has one typed
+      if (wikiQuery.trim().length >= 2) {
+        const loc = await debate.searchLocal({ query: wikiQuery.trim(), caselists: wikiScope });
+        if (loc.ok) setLocalHits(loc.hits);
+      }
+    } catch (e) {
+      flash(`Sync failed: ${(e as Error).message}`);
+    } finally {
+      setSyncingIndex(false);
+    }
+  };
+
+  const toggleWikiShard = (name: string) => {
+    setWikiScope((prev) => {
+      if (prev.includes(name)) {
+        return prev.length > 1 ? prev.filter((x) => x !== name) : prev;
+      }
+      return [...prev, name];
+    });
+  };
+
+  // Merge local + live hits (deduped by id) and apply client-side filter (0 quota)
+  const displayedWikiHits = useMemo(() => {
+    const map = new Map<string, WikiHit>();
+    for (const h of liveHits) map.set(h.id, h);
+    for (const h of localHits) if (!map.has(h.id)) map.set(h.id, h);
+    const merged = Array.from(map.values());
+    const f = wikiFilter.trim().toLowerCase();
+    if (!f) return merged;
+    return merged.filter((h) =>
+      `${h.title} ${h.teamLabel} ${h.school} ${h.snippet} ${h.tournament ?? ''} ${h.caselistLabel}`.toLowerCase().includes(f),
+    );
+  }, [liveHits, localHits, wikiFilter]);
+
+  // ---------- Disclose Target Cascading Pickers ----------
+  useEffect(() => {
+    if (!open || tab !== 'disclose' || !debate || !auth.loggedIn || !target.caselist) {
+      setSchoolsLoading(false);
+      return;
+    }
+    let live = true;
+    setSchoolsLoading(true);
+    void debate.listSchools(target.caselist).then((r) => {
+      if (live && r.ok) setSchools(r.schools);
+    }).catch(() => {}).finally(() => { if (live) setSchoolsLoading(false); });
+    return () => { live = false; setSchoolsLoading(false); };
+  }, [open, tab, debate, auth.loggedIn, target.caselist]);
+
+  useEffect(() => {
+    if (!open || tab !== 'disclose' || !debate || !auth.loggedIn || !target.caselist || !target.school) {
+      setTeams([]);
+      setTeamsLoading(false);
+      return;
+    }
+    let live = true;
+    setTeamsLoading(true);
+    void debate.listTeams(target.caselist, target.school).then((r) => {
+      if (live && r.ok) setTeams(r.teams);
+    }).catch(() => {}).finally(() => { if (live) setTeamsLoading(false); });
+    return () => { live = false; setTeamsLoading(false); };
+  }, [open, tab, debate, auth.loggedIn, target.caselist, target.school]);
+
+  const updateTarget = (next: CaselistTarget) => {
+    setTarget(next);
+    setCaselistTarget(next);
+  };
+
+  const filteredSchools = useMemo(() => {
+    const q = schoolFilter.trim().toLowerCase();
+    if (!q) return schools;
+    return schools.filter((s) => s.label.toLowerCase().includes(q) || s.name.toLowerCase().includes(q));
+  }, [schools, schoolFilter]);
+
+  const handleAutoDraftReport = () => {
+    const doc = getDocNode(selectedDoc?.id ?? activeDocId);
+    if (!doc) {
+      flash('Selected document is empty or unavailable.');
+      return;
+    }
+    const drafted = draftRoundReportFromDoc(doc, selectedDoc?.name);
+    if (!drafted) {
+      flash('No Pocket, Hat, or Block headings found to draft a report.');
+      return;
+    }
+    setDiscloseRound((prev) => ({ ...prev, report: drafted }));
+    flash('Drafted round report from document headings');
+  };
+
+  const handleUpload = async () => {
+    if (!debate || uploadingRef.current) return;
+    setUploadError(null);
+    setUploadSuccess(null);
+    if (!target.caselist || !target.school || !target.team) {
+      setUploadError(friendlyDebateError('no_team'));
+      return;
+    }
+    if (!discloseRound.tournament.trim() || !discloseRound.round.trim() || !discloseRound.side.trim()) {
+      setUploadError(friendlyDebateError('bad_round'));
+      return;
+    }
+    const pmDoc = getDocNode(selectedDoc?.id ?? activeDocId);
+    if (!pmDoc) {
+      setUploadError('Could not read the selected Falcon document.');
+      return;
+    }
+    uploadingRef.current = true;
+    setUploading(true);
+    try {
+      const { bytes, size } = await exportDocForCaselist(pmDoc, exportMode);
+      if (size > MAX_UPLOAD_BYTES) {
+        setUploadError(friendlyDebateError('too_large'));
+        return;
+      }
+      const filename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+      const r = await debate.uploadRound({
+        caselist: target.caselist,
+        school: target.school,
+        team: target.team,
+        tournament: discloseRound.tournament.trim(),
+        round: discloseRound.round.trim(),
+        side: normalizeSideCode(discloseRound.side) || discloseRound.side.trim(),
+        opponent: discloseRound.opponent.trim(),
+        judge: discloseRound.judge.trim(),
+        report: discloseRound.report.trim(),
+        filename,
+        data: bytes,
+      });
+      if (!r.ok) {
+        setUploadError(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setUploadSuccess({ filename: r.filename, teamUrl: r.teamUrl });
+      flash(`Uploaded ${r.filename} to openCaselist`);
+      void refreshRateLimit();
+    } catch (e) {
+      setUploadError((e as Error).message || 'Upload failed.');
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
+    }
+  };
+
+  // ---------- Derived Values ----------
+  const multiParadigm = isMultiple(paradigm);
+  const loadedParadigm: JudgeParadigm | null = paradigm && !multiParadigm ? paradigm : null;
+  const speechPreview = activeRound
+    ? formatSpeechDocName(activeRound, { speech: chosenSpeech, template: speechTemplate })
+    : 'Speech';
+
+  const finalFilename = ensureDocx(uploadFilename || selectedDoc?.name || 'Speech');
+  const exportModeMeta = EXPORT_MODES.find((m) => m.id === exportMode) ?? EXPORT_MODES[0];
+  const destLabel = target.caselist && target.school && target.team
+    ? `${target.caselist} / ${target.schoolLabel || target.school} / ${target.teamLabel || target.team}`
+    : 'Select caselist, school & team';
+
+  const canUpload = hasBridge && auth.loggedIn && !uploading
+    && !!target.caselist && !!target.school && !!target.team
+    && !!discloseRound.tournament.trim() && !!discloseRound.round.trim() && !!discloseRound.side.trim();
+
+  const jumpToScoutFromHit = (hit: WikiHit) => {
+    if (!hit.caselist || !hit.school || !hit.team) return;
+    setScoutCaselistState(hit.caselist);
+    setScoutCaselist(hit.caselist);
+    setScoutInput(hit.teamLabel || hit.team);
+    onTab('scout');
+    void loadTeamDirect(hit.caselist, {
+      school: hit.school,
+      team: hit.team,
+      label: hit.teamLabel || `${hit.school} ${hit.team}`,
+    });
+  };
+
+  return (
+    <aside
+      className="db-drawer"
+      data-open={open || undefined}
+      inert={!open}
+      role="complementary"
+      aria-label="Tabroom and openCaselist"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      {/* Header */}
+      <div className="db-head">
+        <div className="db-head-top">
+          <span className="db-title">Tabroom &amp; Caselist</span>
+          <div className="db-head-meta">
+            {hasBridge && (
+              <span
+                className="db-rl-mini"
+                data-warn={(rlWaitSec > 0 || rateLimit.search.remaining === 0) || undefined}
+                title="Live openCaselist /v1/search quota (local index & team scouting use 0 search quota)"
+              >
+                {rlWaitSec > 0 ? `Wait ${rlWaitSec}s` : `Search ${rateLimit.search.remaining}/${rateLimit.search.limit}`}
+              </span>
+            )}
+            {hasBridge && (
+              auth.loggedIn ? (
+                <button
+                  className="db-auth-pill"
+                  title={`Signed in as ${auth.email || auth.name || 'Tabroom user'} — click to sign out`}
+                  onClick={() => void handleLogout()}
+                >
+                  <i className="db-auth-dot" aria-hidden="true" />
+                  <span>{auth.email || auth.name || 'Signed in'}</span>
+                </button>
+              ) : (
+                <button
+                  className="db-auth-pill"
+                  onClick={() => setShowSignIn((v) => !v)}
+                >
+                  <span>{showSignIn ? 'Cancel' : 'Sign in'}</span>
+                </button>
+              )
+            )}
+            <button className="sb-ico" aria-label="Close Tabroom drawer" title="Close (Esc)" onClick={onClose}>
+              <SvgIcon name="x" />
+            </button>
+          </div>
+        </div>
+
+        <div className="db-tabs" role="tablist" aria-label="Tabroom and Caselist views">
+          {([
+            ['round', 'Round'],
+            ['scout', 'Scout'],
+            ['wiki', 'Wiki'],
+            ['disclose', 'Disclose'],
+          ] as [DebateTab, string][]).map(([id, label]) => (
+            <button
+              key={id}
+              className="db-tab"
+              role="tab"
+              aria-selected={tab === id}
+              data-on={tab === id || undefined}
+              onClick={() => { setShowSignIn(false); onTab(id); }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="db-body">
+        {!hasBridge && (
+          <div className="db-banner">
+            <strong>Desktop app required for live sign-in</strong>
+            <span>
+              Tabroom &amp; openCaselist cookie auth requires the Falcon desktop app. You can still load a Demo Round and preview speech auto-naming below.
+            </span>
+          </div>
+        )}
+
+        {/* Inline Sign-In View */}
+        {showingSignInForm && (
+          <form className="db-card" onSubmit={(e) => void handleLogin(e)}>
+            <div className="db-sec-head">
+              <span className="db-sec-title">Sign in to Tabroom</span>
+              {tab === 'round' && showSignIn && (
+                <button type="button" className="db-btn sm ghost" onClick={() => setShowSignIn(false)}>Back</button>
+              )}
+            </div>
+            <div className="db-muted">
+              One sign-in unlocks Tabroom rounds, judge paradigms, openCaselist scouting, wiki search, and disclosure. Cookies stay in Electron&apos;s main process and your password is never stored.
+            </div>
+            {authError && <div className="db-banner err">{authError}</div>}
+            <div className="db-field">
+              <label htmlFor="db-email">Tabroom email</label>
+              <input
+                id="db-email"
+                ref={emailRef}
+                className="db-input"
+                type="email"
+                autoComplete="username"
+                placeholder="you@school.edu"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                disabled={authBusy}
+              />
+            </div>
+            <div className="db-field">
+              <label htmlFor="db-pass">Password</label>
+              <input
+                id="db-pass"
+                className="db-input"
+                type="password"
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={authBusy}
+              />
+            </div>
+            <button type="submit" className="db-btn primary full" disabled={authBusy}>
+              {authBusy ? 'Signing in…' : 'Sign in to Tabroom & Caselist'}
+            </button>
+            <button type="button" className="db-btn full" disabled={authBusy} onClick={() => void handleLoginWindow()}>
+              Sign in via Tabroom Window…
+            </button>
+          </form>
+        )}
+
+        {/* ==================== TAB 1: ROUND ==================== */}
+        {tab === 'round' && !showSignIn && (
+          <>
+            <div className="db-row">
+              {hasBridge && (
+                <button
+                  className="db-btn primary sm"
+                  disabled={roundsLoading}
+                  onClick={() => {
+                    if (!auth.loggedIn) { setShowSignIn(true); return; }
+                    void pullRounds();
+                  }}
+                >
+                  <span className={roundsLoading ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
+                  <span>{auth.loggedIn ? 'Pull Tabroom Rounds' : 'Sign in to Pull'}</span>
+                </button>
+              )}
+              <button
+                className="db-btn sm"
+                data-on={editOpen || undefined}
+                onClick={() => {
+                  setEditOpen((v) => {
+                    const next = !v;
+                    if (next && activeRound) syncDraftFromRound(activeRound);
+                    return next;
+                  });
+                }}
+              >
+                {editOpen ? 'Close Editor' : 'Manual / Edit'}
+              </button>
+              <button
+                className="db-btn sm ghost"
+                onClick={() => {
+                  const demo = getDemoRound();
+                  onSetActiveRound(demo);
+                  onToggleStrip(false);
+                  flash(`Loaded demo round (${demo.tournament} Rd ${demo.round})`);
+                }}
+              >
+                Load Demo Round
+              </button>
+            </div>
+
+            {roundsError && <div className="db-banner err">{roundsError}</div>}
+
+            {activeRound && stripHidden && (
+              <div className="db-banner">
+                <div className="db-row-between">
+                  <span>Judge paradigm strip is hidden.</span>
+                  <button className="db-btn sm" onClick={() => onToggleStrip(false)}>Show Strip</button>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Manual / Active Round Editor */}
+            {editOpen && (
+              <div className="db-card">
+                <div className="db-sec-head">
+                  <span className="db-sec-title">Edit Active Round</span>
+                  {activeRound && (
+                    <button
+                      className="db-btn sm ghost"
+                      onClick={() => { onSetActiveRound(null); setEditOpen(false); }}
+                    >
+                      Clear Round
+                    </button>
+                  )}
+                </div>
+
+                <div className="db-grid2">
+                  <div className="db-field">
+                    <label htmlFor="db-ed-tourn">Tournament</label>
+                    <input
+                      id="db-ed-tourn"
+                      className="db-input"
+                      placeholder="TOC 2026"
+                      value={draftRound.tournament}
+                      onChange={(e) => setDraftRound((d) => ({ ...d, tournament: e.target.value }))}
+                    />
+                  </div>
+                  <div className="db-field">
+                    <label htmlFor="db-ed-rd">Round</label>
+                    <input
+                      id="db-ed-rd"
+                      className="db-input"
+                      placeholder="4 or Octas"
+                      value={draftRound.round}
+                      onChange={(e) => setDraftRound((d) => ({ ...d, round: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label>Side</label>
+                  <div className="db-seg" role="group" aria-label="Side">
+                    {['Aff', 'Neg', 'Pro', 'Con'].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        data-on={draftRound.side === s || undefined}
+                        onClick={() => setDraftRound((d) => ({ ...d, side: s }))}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-ed-opp">Opponent</label>
+                  <input
+                    id="db-ed-opp"
+                    className="db-input"
+                    placeholder="Horace Mann ErCh"
+                    value={draftRound.opponent}
+                    onChange={(e) => setDraftRound((d) => ({ ...d, opponent: e.target.value }))}
+                  />
+                </div>
+
+                <div className="db-grid2">
+                  <div className="db-field">
+                    <label htmlFor="db-ed-judge">Judge</label>
+                    <input
+                      id="db-ed-judge"
+                      className="db-input"
+                      placeholder="First Last"
+                      value={draftRound.judge}
+                      onChange={(e) => setDraftRound((d) => ({ ...d, judge: e.target.value }))}
+                    />
+                  </div>
+                  <div className="db-field">
+                    <label htmlFor="db-ed-room">Room</label>
+                    <input
+                      id="db-ed-room"
+                      className="db-input"
+                      placeholder="Rm 204"
+                      value={draftRound.room}
+                      onChange={(e) => setDraftRound((d) => ({ ...d, room: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="db-row">
+                  <button
+                    className="db-btn primary sm"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      const sameJudge = activeRound && activeRound.judge.trim().toLowerCase() === draftRound.judge.trim().toLowerCase();
+                      onSetActiveRound({
+                        id: activeRound?.id ?? `manual-${Date.now()}`,
+                        tournament: draftRound.tournament.trim(),
+                        round: draftRound.round.trim(),
+                        side: draftRound.side,
+                        opponent: draftRound.opponent.trim(),
+                        judge: draftRound.judge.trim(),
+                        judgeId: sameJudge ? activeRound?.judgeId : null,
+                        room: draftRound.room.trim(),
+                        current: activeRound?.current ?? true,
+                        manual: true,
+                      });
+                      onToggleStrip(false);
+                      setEditOpen(false);
+                    }}
+                  >
+                    Apply Round
+                  </button>
+                  <button className="db-btn sm" onClick={() => setEditOpen(false)}>Cancel</button>
+                </div>
+              </div>
+            )}
+
+            {/* Fetched Tabroom Rounds */}
+            {rounds.length > 0 && (
+              <div className="db-card">
+                <div className="db-sec-head">
+                  <span className="db-sec-title">Tabroom Rounds ({rounds.length})</span>
+                </div>
+                <div className="db-list">
+                  {rounds.map((r) => {
+                    const isActive = activeRound && String(activeRound.id) === String(r.id);
+                    const rdLabel = /^\d+$/.test((r.round ?? '').trim()) ? `Rd ${r.round.trim()}` : r.round;
+                    return (
+                      <button
+                        key={String(r.id)}
+                        className="db-item"
+                        data-on={isActive || undefined}
+                        onClick={() => {
+                          onSetActiveRound(r);
+                          onToggleStrip(false);
+                        }}
+                      >
+                        <div className="db-item-top">
+                          {r.current && <span className="db-badge live">Live</span>}
+                          <span className="db-item-title">
+                            {[rdLabel, normalizeSideLabel(r.side) || r.side, r.opponent ? `vs ${r.opponent}` : ''].filter(Boolean).join(' · ') || 'Round'}
+                          </span>
+                          {r.room && <span className="db-item-mut">{r.room}</span>}
+                        </div>
+                        <div className="db-item-sub">
+                          {r.tournament && <span>{r.tournament}</span>}
+                          {r.judge && <span>Judge: {r.judge}</span>}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Active Round Speech Auto-Naming */}
+            {activeRound ? (
+              <>
+                <div className="db-card">
+                  <div className="db-sec-head">
+                    <span className="db-sec-title">Speech Doc Auto-Naming</span>
+                    <span className="db-item-mut">
+                      {activeRound.tournament || 'Active Round'}
+                    </span>
+                  </div>
+
+                  <div className="db-chips" role="group" aria-label="Speech preset">
+                    {presets.map((s) => (
+                      <button
+                        key={s}
+                        className="db-chip"
+                        data-on={chosenSpeech === s || undefined}
+                        onClick={() => setChosenSpeech(s)}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="db-preview">{speechPreview}</div>
+
+                  <div className="db-row">
+                    <button
+                      className="db-btn primary sm"
+                      style={{ flex: 1 }}
+                      onClick={() => onNewSpeechDoc(chosenSpeech)}
+                    >
+                      New Speech Doc
+                    </button>
+                    <button
+                      className="db-btn sm"
+                      style={{ flex: 1 }}
+                      onClick={() => onRenameSpeechDoc(chosenSpeech)}
+                    >
+                      Rename Speech Doc
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Judge Paradigm Preview */}
+                {activeRound.judge?.trim() && (
+                  <div className="db-card">
+                    <div className="db-sec-head">
+                      <span className="db-sec-title">Judge Paradigm</span>
+                      <div className="db-row">
+                        <button
+                          className="db-btn sm ghost"
+                          disabled={paradigmLoading}
+                          onClick={onRefreshParadigm}
+                          title="Refresh paradigm from Tabroom"
+                        >
+                          <span className={paradigmLoading ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
+                        </button>
+                        <button
+                          className="db-btn sm"
+                          onClick={() => onToggleStrip(!stripHidden)}
+                        >
+                          {stripHidden ? 'Show Strip' : 'Hide Strip'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="db-row-between">
+                      <strong>{loadedParadigm?.name || activeRound.judge}</strong>
+                      {loadedParadigm?.url && (
+                        <a className="jp-ext" href={loadedParadigm.url} target="_blank" rel="noreferrer">
+                          Tabroom <SvgIcon name="ext" />
+                        </a>
+                      )}
+                    </div>
+
+                    {paradigmLoading && <div className="db-muted">Loading paradigm…</div>}
+                    {!paradigmLoading && paradigmError && !loadedParadigm && !multiParadigm && (
+                      <div className="db-banner err">{paradigmError}</div>
+                    )}
+
+                    {!paradigmLoading && multiParadigm && (
+                      <div className="jp-cands">
+                        {paradigm.candidates.map((c) => (
+                          <button key={c.id} className="jp-cand" onClick={() => onSelectJudge(c)}>
+                            <b>{c.name}</b>
+                            <span>{c.schools.join(', ') || `Judge #${c.id}`}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {!paradigmLoading && loadedParadigm && (
+                      <>
+                        {loadedParadigm.tags.length > 0 && (
+                          <div className="jp-pop-tags">
+                            {loadedParadigm.tags.map((t) => (
+                              <span key={t.label} className={`jp-pill ${t.tone}`}>{t.label}</span>
+                            ))}
+                          </div>
+                        )}
+                        {loadedParadigm.emails[0] && (
+                          <div className="db-row">
+                            {loadedParadigm.emails.map((em) => (
+                              <button
+                                key={em}
+                                className="jp-email"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(em).then(
+                                    () => flash(`Copied ${em}`),
+                                    () => flash('Could not copy email'),
+                                  );
+                                }}
+                              >
+                                <SvgIcon name="copy" />
+                                <span>{em}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {loadedParadigm.blurb && <p className="db-blurb-preview">{loadedParadigm.blurb}</p>}
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              !editOpen && !rounds.length && (
+                <div className="db-empty">
+                  No active round loaded yet.<br />
+                  Pull your current rounds from Tabroom, enter one manually, or click <strong>Load Demo Round</strong> to try the Judge Paradigm Strip and speech auto-naming.
+                </div>
+              )
+            )}
+          </>
+        )}
+
+        {/* ==================== TAB 2: SCOUT ==================== */}
+        {tab === 'scout' && !showingSignInForm && (
+          !hasBridge ? (
+            <div className="db-empty">Opponent scouting requires the Falcon desktop app.</div>
+          ) : (
+            <>
+              <form
+                className="db-card"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runScout(scoutInput);
+                }}
+              >
+                <div className="db-sec-head">
+                  <span className="db-sec-title">Zero-Quota Opponent Scouting</span>
+                  <span className="db-item-mut">0 search quota</span>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-scout-cl">Caselist</label>
+                  <div className="db-sel-wrap">
+                    <select
+                      id="db-scout-cl"
+                      className="db-select"
+                      value={scoutCaselist}
+                      onChange={(e) => {
+                        scoutSeqRef.current++;
+                        setScoutLoading(false);
+                        setScoutCaselistState(e.target.value);
+                        setScoutCaselist(e.target.value);
+                        setTeamSuggestions([]);
+                      }}
+                    >
+                      {caselists.map((c) => (
+                        <option key={c.name} value={c.name}>{c.label || c.name} ({c.name})</option>
+                      ))}
+                    </select>
+                    <SvgIcon name="chev" />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-scout-opp">School or team code</label>
+                  <div className="db-row" style={{ flexWrap: 'nowrap' }}>
+                    <input
+                      id="db-scout-opp"
+                      className="db-input"
+                      placeholder="e.g. Horace Mann ErCh"
+                      value={scoutInput}
+                      onChange={(e) => setScoutInput(e.target.value)}
+                    />
+                    <button type="submit" className="db-btn primary" disabled={scoutLoading}>
+                      {scoutLoading ? '…' : 'Scout'}
+                    </button>
+                  </div>
+                </div>
+
+                {activeRound?.opponent && (
+                  <div className="db-row">
+                    <button
+                      type="button"
+                      className="db-chip"
+                      onClick={() => {
+                        setScoutInput(activeRound.opponent);
+                        void runScout(activeRound.opponent);
+                      }}
+                    >
+                      Scout Active: {activeRound.opponent}
+                    </button>
+                  </div>
+                )}
+
+                {/* Instant zero-quota team suggestions */}
+                {(suggestionsLoading || teamSuggestions.length > 0) && (
+                  <div className="db-list">
+                    {suggestionsLoading && !teamSuggestions.length && (
+                      <div className="db-muted">Finding teams…</div>
+                    )}
+                    {teamSuggestions.map((t) => (
+                      <button
+                        key={`${t.school}/${t.team}`}
+                        type="button"
+                        className="db-item"
+                        onClick={() => void loadTeamDirect(scoutCaselist, t)}
+                      >
+                        <div className="db-item-top">
+                          <span className="db-item-title">{t.label || `${t.schoolLabel || t.school} ${t.team}`}</span>
+                          <span className="db-badge">{t.team}</span>
+                        </div>
+                        {t.debaters && t.debaters.length > 0 && (
+                          <div className="db-item-mut">{t.debaters.join(' & ')}</div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </form>
+
+              {scoutError && <div className="db-banner err">{scoutError}</div>}
+
+              {/* Candidate Switcher */}
+              {scoutCandidates.length > 1 && (
+                <div className="db-card">
+                  <div className="db-sec-title">Matching teams ({scoutCandidates.length})</div>
+                  <div className="db-chips">
+                    {scoutCandidates.map((c) => {
+                      const on = scoutMatch?.school === c.school && scoutMatch?.team === c.team;
+                      return (
+                        <button
+                          key={`${c.school}/${c.team}`}
+                          className="db-chip"
+                          data-on={on || undefined}
+                          onClick={() => void loadTeamDirect(scoutCaselist, c)}
+                        >
+                          {c.label || `${c.school} ${c.team}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Matched Team Rounds & Cites */}
+              {scoutMatch && (
+                <div className="db-card">
+                  <div className="db-row-between">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="db-item-title">{scoutMatch.label || `${scoutMatch.school} ${scoutMatch.team}`}</div>
+                      {scoutMatch.debaters && scoutMatch.debaters.length > 0 && (
+                        <div className="db-item-mut">{scoutMatch.debaters.join(' & ')}</div>
+                      )}
+                    </div>
+                    <div className="db-row">
+                      <span className="db-badge">{scoutCaselist}</span>
+                      <a
+                        className="jp-ext"
+                        href={`https://opencaselist.com/${encodeURIComponent(scoutCaselist)}/${encodeURIComponent(scoutMatch.school)}/${encodeURIComponent(scoutMatch.team)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open team page on openCaselist"
+                      >
+                        <SvgIcon name="ext" />
+                      </a>
+                    </div>
+                  </div>
+
+                  {scoutLoading ? (
+                    <div className="db-muted">Loading rounds…</div>
+                  ) : scoutRounds.length === 0 ? (
+                    <div className="db-empty">No rounds disclosed for this team yet.</div>
+                  ) : (
+                    <div className="db-list">
+                      {scoutRounds.map((rd) => {
+                        const [ownLbl, finalLbl] = sideLabelsForReport(rd.side);
+                        const sideLabel = normalizeSideLabel(rd.side) || rd.side;
+                        const dlKey = `scout-${rd.id}`;
+                        const reportOpen = !!expandedReports[String(rd.id)];
+                        const hasParsed = rd.parsed.own.length > 0 || rd.parsed.final.length > 0;
+                        return (
+                          <div key={String(rd.id)} className="db-item db-item-static">
+                            <div className="db-item-top">
+                              {rd.parsed.result && (
+                                <span className={`db-badge ${rd.parsed.result === 'W' ? 'w' : 'l'}`}>
+                                  {rd.parsed.result}
+                                </span>
+                              )}
+                              {sideLabel && <span className="db-badge">{sideLabel}</span>}
+                              <span className="db-item-title">
+                                {[rd.tournament, rd.round ? `Rd ${rd.round}` : ''].filter(Boolean).join(' · ') || 'Round'}
+                              </span>
+                              {rd.opensource && (
+                                <button
+                                  className="db-btn sm"
+                                  disabled={downloadingKey === dlKey}
+                                  onClick={() => void openCaselistDocx({
+                                    caselist: scoutCaselist,
+                                    school: scoutMatch.school,
+                                    team: scoutMatch.team,
+                                    path: rd.opensource!,
+                                  }, dlKey)}
+                                >
+                                  {downloadingKey === dlKey ? 'Opening…' : 'Open .docx'}
+                                </button>
+                              )}
+                            </div>
+
+                            {(rd.opponent || rd.judge) && (
+                              <div className="db-item-sub">
+                                {rd.opponent && <span>vs {rd.opponent}</span>}
+                                {rd.judge && <span>Judge: {rd.judge}</span>}
+                              </div>
+                            )}
+
+                            {rd.parsed.own.length > 0 && (
+                              <div className="db-arg-row">
+                                <span className="db-arg-lbl">{ownLbl}</span>
+                                <div className="db-arg-vals">
+                                  {rd.parsed.own.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
+                                </div>
+                              </div>
+                            )}
+
+                            {rd.parsed.final.length > 0 && (
+                              <div className="db-arg-row">
+                                <span className="db-arg-lbl">{finalLbl}</span>
+                                <div className="db-arg-vals">
+                                  {rd.parsed.final.map((a, i) => <span key={i} className="db-arg-tag">{a}</span>)}
+                                </div>
+                              </div>
+                            )}
+
+                            {rd.report && (!hasParsed || reportOpen) && (
+                              <p className={`db-snippet${reportOpen ? ' full' : ''}`}>
+                                {rd.report}
+                              </p>
+                            )}
+
+                            {rd.report && hasParsed && (
+                              <div>
+                                <button
+                                  className="db-btn sm ghost"
+                                  style={{ height: 22, padding: '0 4px', fontSize: 11.5 }}
+                                  onClick={() => setExpandedReports((m) => ({ ...m, [String(rd.id)]: !reportOpen }))}
+                                >
+                                  {reportOpen ? 'Hide raw report' : 'Raw report'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Collapsible Cites */}
+                  {scoutCites.length > 0 && (
+                    <div>
+                      <button
+                        className="db-btn sm full"
+                        onClick={() => setCitesExpanded((v) => !v)}
+                      >
+                        <span>Cites ({scoutCites.length})</span>
+                        <SvgIcon name={citesExpanded ? 'up2' : 'chev'} />
+                      </button>
+                      {citesExpanded && (
+                        <div className="db-list" style={{ marginTop: 8 }}>
+                          {scoutCites.map((c) => (
+                            <div key={String(c.id)} className="db-item db-item-static">
+                              <div className="db-item-top">
+                                {c.side && <span className="db-badge">{normalizeSideLabel(c.side) || c.side}</span>}
+                                <span className="db-item-title">{c.title || 'Cite'}</span>
+                                <span className="db-item-mut">{[c.tournament, c.round].filter(Boolean).join(' ')}</span>
+                              </div>
+                              {c.cites && <pre className="db-cite-text">{c.cites}</pre>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )
+        )}
+
+        {/* ==================== TAB 3: WIKI SEARCH ==================== */}
+        {tab === 'wiki' && !showingSignInForm && (
+          !hasBridge ? (
+            <div className="db-empty">Wiki search requires the Falcon desktop app.</div>
+          ) : (
+            <>
+              {/* Rate-Limit HUD */}
+              <div className="db-hud">
+                <div className="db-hud-col">
+                  <span className="db-hud-lbl">Instant Local Index</span>
+                  <span className="db-hud-val">{rateLimit.localIndexed.toLocaleString('en-US')} local · 0 quota</span>
+                </div>
+                <button
+                  className="db-btn sm"
+                  disabled={syncingIndex}
+                  onClick={() => void syncLocalIndex()}
+                  title="Sync recent rounds and OpenEv files into local index (uses 1,500/15m bucket, not 4/min search quota)"
+                >
+                  <span className={syncingIndex ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
+                  <span>{syncingIndex ? 'Syncing…' : 'Sync Recent & OpenEv'}</span>
+                </button>
+                <div className="db-hud-col">
+                  <span className="db-hud-lbl">Live Solr Quota</span>
+                  <span className="db-hud-val">
+                    {rlWaitSec > 0
+                      ? `0/${rateLimit.search.limit} · resets in ${rlWaitSec}s`
+                      : `${rateLimit.search.remaining}/${rateLimit.search.limit} left`}
+                  </span>
+                </div>
+                <span className="db-item-mut" style={{ textAlign: 'right' }}>
+                  {wikiProgress.fromCache ? 'Cached · 0 quota' : '30m disk cache'}
+                </span>
+              </div>
+
+              {/* Search bar + scope chips */}
+              <form className="db-card" onSubmit={(e) => void runLiveWikiSearch(e)}>
+                <div className="db-row" style={{ flexWrap: 'nowrap' }}>
+                  <input
+                    className="db-input"
+                    placeholder="Search cards, cites, affs, DAs…"
+                    aria-label="Search openCaselist wiki"
+                    value={wikiQuery}
+                    onChange={(e) => setWikiQuery(e.target.value)}
+                  />
+                  {wikiStatus === 'searching' || wikiStatus === 'waiting' ? (
+                    <button type="button" className="db-btn" onClick={() => void cancelWikiSearch()}>
+                      Stop
+                    </button>
+                  ) : (
+                    <button type="submit" className="db-btn primary" disabled={!wikiQuery.trim()}>
+                      Live Search
+                    </button>
+                  )}
+                </div>
+
+                <div className="db-field">
+                  <label>Caselist shards (select multiple to batch)</label>
+                  <div className="db-chips" role="group" aria-label="Caselist search scope">
+                    {caselists.slice(0, 8).map((c) => (
+                      <button
+                        key={c.name}
+                        type="button"
+                        className="db-chip"
+                        data-on={wikiScope.includes(c.name) || undefined}
+                        onClick={() => toggleWikiShard(c.name)}
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Live search progress line */}
+                {(wikiStatus === 'waiting' || wikiStatus === 'searching' || wikiStatus === 'stopped' || wikiProgress.fromCache) && (
+                  <div className="db-row-between db-item-mut">
+                    <span>
+                      {wikiStatus === 'waiting'
+                        ? (wikiWaitSec > 0 ? `Waiting for rate limit (${wikiWaitSec}s)…` : 'Waiting for rate limit…')
+                        : wikiStatus === 'searching'
+                          ? `Searching live index (${wikiProgress.done}/${Math.max(1, wikiProgress.total)})…`
+                          : wikiStatus === 'stopped'
+                            ? 'Search stopped.'
+                            : wikiProgress.fromCache
+                              ? 'Served from 30-min cache (0 quota used).'
+                              : ''}
+                    </span>
+                    <span>{displayedWikiHits.length} results</span>
+                  </div>
+                )}
+
+                {/* Client-side result filter (0 quota) */}
+                {(localHits.length > 0 || liveHits.length > 0) && (
+                  <input
+                    className="db-input"
+                    placeholder="Filter loaded results (0 API calls)…"
+                    aria-label="Filter results"
+                    value={wikiFilter}
+                    onChange={(e) => setWikiFilter(e.target.value)}
+                  />
+                )}
+              </form>
+
+              {wikiError && <div className="db-banner err">{wikiError}</div>}
+
+              {/* Results list */}
+              {displayedWikiHits.length > 0 ? (
+                <div className="db-list">
+                  {displayedWikiHits.map((h) => {
+                    const dlKey = `wiki-${h.id}`;
+                    return (
+                      <div key={h.id} className="db-item db-item-static">
+                        <div className="db-item-top">
+                          <span className={`db-badge ${h.source === 'local' ? 'local' : 'live'}`}>
+                            {h.source === 'local' ? 'Local' : 'Live'}
+                          </span>
+                          <span className="db-badge">{h.caselist}</span>
+                          {h.teamLabel && h.school && h.team ? (
+                            <button
+                              className="db-link"
+                              title={`Scout ${h.teamLabel}`}
+                              onClick={() => jumpToScoutFromHit(h)}
+                            >
+                              {h.teamLabel}
+                            </button>
+                          ) : (
+                            <span className="db-item-mut">{h.teamLabel || h.type}</span>
+                          )}
+                        </div>
+
+                        <div className="db-item-title">{h.title || h.path || 'Untitled'}</div>
+                        {h.snippet && <p className="db-snippet">{h.snippet}</p>}
+
+                        <div className="db-row-between">
+                          <span className="db-item-mut">
+                            {[h.tournament, h.round ? `Rd ${h.round}` : '', h.side].filter(Boolean).join(' · ') || h.type}
+                          </span>
+                          {h.path && (
+                            <button
+                              className="db-btn sm"
+                              disabled={downloadingKey === dlKey}
+                              onClick={() => void openCaselistDocx({
+                                caselist: h.caselist,
+                                school: h.school,
+                                team: h.team,
+                                path: h.path!,
+                              }, dlKey)}
+                            >
+                              {downloadingKey === dlKey ? 'Opening…' : 'Open in Falcon'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="db-empty">
+                  {wikiQuery.trim().length >= 2
+                    ? 'No local matches yet. Press Enter or click Live Search, or Sync Recent & OpenEv to build your zero-quota local index.'
+                    : 'Type to search your local index instantly (0 quota), or press Enter for a batched live Solr search.'}
+                </div>
+              )}
+            </>
+          )
+        )}
+
+        {/* ==================== TAB 4: DISCLOSE ==================== */}
+        {tab === 'disclose' && !showingSignInForm && (
+          !hasBridge ? (
+            <div className="db-empty">Uploading to openCaselist requires the Falcon desktop app.</div>
+          ) : (
+            <>
+              {/* Team Target Picker */}
+              <div className="db-card">
+                <div className="db-sec-title">Team Destination</div>
+
+                <div className="db-field">
+                  <label htmlFor="db-dis-cl">Caselist</label>
+                  <div className="db-sel-wrap">
+                    <select
+                      id="db-dis-cl"
+                      className="db-select"
+                      value={target.caselist}
+                      onChange={(e) => {
+                        const cl = e.target.value;
+                        const item = caselists.find((c) => c.name === cl);
+                        setSchoolFilter('');
+                        updateTarget({ caselist: cl, caselistLabel: item?.label, school: '', team: '' });
+                      }}
+                    >
+                      {caselists.map((c) => (
+                        <option key={c.name} value={c.name}>{c.label || c.name} ({c.name})</option>
+                      ))}
+                    </select>
+                    <SvgIcon name="chev" />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-dis-sch-q">School {schoolsLoading ? '(loading…)' : `(${schools.length})`}</label>
+                  <input
+                    id="db-dis-sch-q"
+                    className="db-input"
+                    placeholder="Filter schools…"
+                    value={schoolFilter}
+                    onChange={(e) => setSchoolFilter(e.target.value)}
+                  />
+                  <div className="db-sel-wrap">
+                    <select
+                      aria-label="School"
+                      className="db-select"
+                      value={target.school}
+                      onChange={(e) => {
+                        const sc = e.target.value;
+                        const item = schools.find((s) => s.name === sc);
+                        updateTarget({ ...target, school: sc, schoolLabel: item?.label, team: '', teamLabel: undefined });
+                      }}
+                    >
+                      <option value="">Select school…</option>
+                      {target.school && !filteredSchools.some((s) => s.name === target.school) && (
+                        <option value={target.school}>{target.schoolLabel || target.school}</option>
+                      )}
+                      {filteredSchools.map((s) => (
+                        <option key={s.name} value={s.name}>{s.label || s.name}</option>
+                      ))}
+                    </select>
+                    <SvgIcon name="chev" />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-dis-team">Team {teamsLoading ? '(loading…)' : ''}</label>
+                  <div className="db-sel-wrap">
+                    <select
+                      id="db-dis-team"
+                      className="db-select"
+                      value={target.team}
+                      disabled={!target.school}
+                      onChange={(e) => {
+                        const tm = e.target.value;
+                        const item = teams.find((t) => t.team === tm);
+                        updateTarget({ ...target, team: tm, teamLabel: item?.label || tm });
+                      }}
+                    >
+                      <option value="">Select team…</option>
+                      {target.team && !teams.some((t) => t.team === target.team) && (
+                        <option value={target.team}>{target.teamLabel || target.team}</option>
+                      )}
+                      {teams.map((t) => (
+                        <option key={t.team} value={t.team}>{t.label || t.team}</option>
+                      ))}
+                    </select>
+                    <SvgIcon name="chev" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Document to Disclose */}
+              <div className="db-card">
+                <div className="db-sec-title">Document &amp; Export Mode</div>
+
+                <div className="db-field">
+                  <label htmlFor="db-dis-doc">Open Falcon document</label>
+                  <div className="db-sel-wrap">
+                    <select
+                      id="db-dis-doc"
+                      className="db-select"
+                      value={selectedDoc?.id ?? activeDocId}
+                      onChange={(e) => {
+                        setDiscloseDocId(Number(e.target.value));
+                        setFilenameTouched(false);
+                      }}
+                    >
+                      {docs.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}{d.speech ? ' [Speech]' : ''}{d.dirty ? ' •' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <SvgIcon name="chev" />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label>Export mode</label>
+                  <div className="db-seg" role="group" aria-label="Export mode">
+                    {EXPORT_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-on={exportMode === m.id || undefined}
+                        onClick={() => setExportMode(m.id)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="db-muted">{exportModeMeta.hint}</span>
+                </div>
+
+                <div className="db-field">
+                  <label htmlFor="db-dis-fn">Upload filename</label>
+                  <input
+                    id="db-dis-fn"
+                    className="db-input"
+                    value={uploadFilename}
+                    onChange={(e) => {
+                      setFilenameTouched(true);
+                      setUploadFilename(e.target.value);
+                    }}
+                    placeholder="Rd 4 Aff vs Opponent - 1AC.docx"
+                  />
+                </div>
+              </div>
+
+              {/* Round Details */}
+              <div className="db-card">
+                <div className="db-sec-head">
+                  <span className="db-sec-title">Round Details</span>
+                  {activeRound && (
+                    <button
+                      type="button"
+                      className="db-btn sm ghost"
+                      onClick={() => fillDiscloseFromActive(activeRound)}
+                    >
+                      Fill from Active Round
+                    </button>
+                  )}
+                </div>
+
+                <div className="db-grid2">
+                  <div className="db-field">
+                    <label htmlFor="db-dis-tourn">Tournament</label>
+                    <input
+                      id="db-dis-tourn"
+                      className="db-input"
+                      placeholder="TOC 2026"
+                      value={discloseRound.tournament}
+                      onChange={(e) => setDiscloseRound((r) => ({ ...r, tournament: e.target.value }))}
+                    />
+                  </div>
+                  <div className="db-field">
+                    <label htmlFor="db-dis-rd">Round</label>
+                    <input
+                      id="db-dis-rd"
+                      className="db-input"
+                      placeholder="4"
+                      value={discloseRound.round}
+                      onChange={(e) => setDiscloseRound((r) => ({ ...r, round: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <label>Side</label>
+                  <div className="db-seg" role="group" aria-label="Round side">
+                    {(['Aff', 'Neg'] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        data-on={discloseRound.side === s || undefined}
+                        onClick={() => setDiscloseRound((r) => ({ ...r, side: s }))}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="db-grid2">
+                  <div className="db-field">
+                    <label htmlFor="db-dis-opp">Opponent</label>
+                    <input
+                      id="db-dis-opp"
+                      className="db-input"
+                      placeholder="School Code"
+                      value={discloseRound.opponent}
+                      onChange={(e) => setDiscloseRound((r) => ({ ...r, opponent: e.target.value }))}
+                    />
+                  </div>
+                  <div className="db-field">
+                    <label htmlFor="db-dis-judge">Judge</label>
+                    <input
+                      id="db-dis-judge"
+                      className="db-input"
+                      placeholder="Judge Name"
+                      value={discloseRound.judge}
+                      onChange={(e) => setDiscloseRound((r) => ({ ...r, judge: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="db-field">
+                  <div className="db-row-between">
+                    <label htmlFor="db-dis-rep">Round report</label>
+                    <button type="button" className="db-btn sm ghost" onClick={handleAutoDraftReport}>
+                      Auto-Draft from Doc
+                    </button>
+                  </div>
+                  <textarea
+                    id="db-dis-rep"
+                    className="db-textarea"
+                    placeholder="1AC -- Advantage 1, Advantage 2"
+                    value={discloseRound.report}
+                    onChange={(e) => setDiscloseRound((r) => ({ ...r, report: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              {/* Show Before Send Confirmation Strip */}
+              <div className="db-confirm" aria-label="Disclosure summary before upload">
+                <div className="db-sec-title">Review Before Upload</div>
+                <div className="db-confirm-row">
+                  <span>DESTINATION</span>
+                  <b title={destLabel}>{destLabel}</b>
+                </div>
+                <div className="db-confirm-row">
+                  <span>FILE</span>
+                  <b title={finalFilename}>{finalFilename} · {exportModeMeta.label}</b>
+                </div>
+                <div className="db-confirm-row">
+                  <span>ROUND</span>
+                  <b>
+                    {[discloseRound.tournament || '—', discloseRound.round || '—', discloseRound.side || '—'].join(' · ')}
+                  </b>
+                </div>
+              </div>
+
+              {uploadError && <div className="db-banner err">{uploadError}</div>}
+              {uploadSuccess && (
+                <div className="db-banner ok">
+                  <strong>Uploaded {uploadSuccess.filename}</strong>
+                  {uploadSuccess.teamUrl && (
+                    <a href={uploadSuccess.teamUrl} target="_blank" rel="noreferrer">
+                      View team page on openCaselist →
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="db-btn primary full"
+                disabled={!canUpload}
+                onClick={() => void handleUpload()}
+              >
+                <SvgIcon name="upload" />
+                <span>{uploading ? 'Uploading to Caselist…' : 'Upload to Caselist'}</span>
+              </button>
+            </>
+          )
+        )}
+      </div>
+    </aside>
+  );
+});

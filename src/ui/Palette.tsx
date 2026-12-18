@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { bridge, type IndexedFile } from '../editor/host';
 import { collectHits, rankHits, type FileHit } from './file-search';
 import type { Recent } from './recents';
@@ -6,7 +6,7 @@ import { SvgIcon } from './icons';
 import './palette.css';
 
 /** Cmd-K: search open documents, recent files and the folders allowed in Settings, and open one. */
-export function Palette(props: {
+export const Palette = memo(function Palette(props: {
   open: boolean;
   onClose: () => void;
   docs: { id: number; name: string; path?: string }[];
@@ -37,7 +37,7 @@ export function Palette(props: {
   const all = useMemo(() => (open ? collectHits(props.docs, props.recents, files) : []), [open, props.docs, props.recents, files]);
   const hits = useMemo(() => (open ? rankHits(query ? all : all.filter((h) => h.kind !== 'file'), query) : []), [open, all, query]);
   const cur = Math.min(at, hits.length - 1);
-  useEffect(() => { listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [cur, hits]);
+  useEffect(() => { if (open) listRef.current?.querySelector('[data-on]')?.scrollIntoView({ block: 'nearest' }); }, [open, cur, hits]);
   if (!open) return null;
 
   const pick = (h: FileHit | undefined) => { if (h) { props.onClose(); props.onPick(h); } };
@@ -87,4 +87,4 @@ export function Palette(props: {
       </div>
     </div>
   );
-}
+});

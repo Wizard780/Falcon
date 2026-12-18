@@ -3,6 +3,7 @@ import { NodeSelection, Plugin, type Command } from 'prosemirror-state';
 import { ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import type { EditorView, NodeView } from 'prosemirror-view';
 import { schema } from './schema';
+import { isReading } from './read';
 
 const PAGE_PX = 624; // 6.5in of text width
 const MIN_PX = 24;
@@ -37,23 +38,26 @@ async function wordSafe(src: string, size: { w: number; h: number }): Promise<st
 /** An image node for a picture file, no wider than the page (a big screenshot comes in at page width). */
 async function imageFrom(file: Blob): Promise<PMNode | null> {
   if (!/^image\//.test(file.type)) return null;
-  const size = await naturalSize(await readAsDataUrl(file));
+  const raw = await readAsDataUrl(file);
+  const size = await naturalSize(raw);
   if (!size) return null;
   // a picture the file can't hold is refused here, not dropped later when saving
-  const src = await wordSafe(await readAsDataUrl(file), size);
+  const src = await wordSafe(raw, size);
   if (!src) return null;
   const w = Math.min(size.w, PAGE_PX);
   return schema.nodes.image.create({ src, width: w, height: Math.round((w * size.h) / size.w) });
 }
 
 async function insertFiles(view: EditorView, files: File[], pos?: number) {
+  const docId = imagePlugin.getState(view.state)?.docId;
   const nodes = (await Promise.all(files.map(imageFrom))).filter((n): n is PMNode => !!n);
-  if (!nodes.length) return;
+  if (!nodes.length || view.isDestroyed || imagePlugin.getState(view.state)?.docId !== docId || isReading(view.state)) return;
   const tr = view.state.tr;
-  if (pos === undefined) tr.replaceSelectionWith(nodes[0], false);
-  else tr.insert(pos, nodes[0]);
+  const safePos = pos === undefined ? undefined : Math.min(pos, tr.doc.content.size);
+  if (safePos === undefined) tr.replaceSelectionWith(nodes[0], false);
+  else tr.insert(safePos, nodes[0]);
   // the rest go after the first, in order
-  let at = pos === undefined ? tr.selection.from : tr.mapping.map(pos);
+  let at = safePos === undefined ? tr.selection.from : tr.mapping.map(safePos);
   for (const n of nodes.slice(1)) { tr.insert(at, n); at += n.nodeSize; }
   view.dispatch(tr.scrollIntoView());
 }
@@ -143,11 +147,15 @@ class ImageView implements NodeView {
     this.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
   }
   private async ownSize() {
+    if (isReading(this.view.state)) return;
+    const docId = imagePlugin.getState(this.view.state)?.docId;
     const own = await naturalSize(this.node.attrs.src);
+    if (!own || this.view.isDestroyed || imagePlugin.getState(this.view.state)?.docId !== docId || isReading(this.view.state)) return;
     const c = this.node.attrs.crop as { l: number; r: number } | null;
-    if (own) this.commit(Math.min(own.w * (c ? 1 - c.l - c.r : 1), this.maxWidth()));
+    this.commit(Math.min(own.w * (c ? 1 - c.l - c.r : 1), this.maxWidth()));
   }
   private startResize(e: PointerEvent) {
+    if (isReading(this.view.state)) return;
     e.preventDefault();
     e.stopPropagation();
     // the page is CSS-zoomed: the pointer moves in screen pixels, the width is set in page pixels
@@ -190,14 +198,14 @@ class ImageView implements NodeView {
  * carries the picture itself; when a site refuses, the picture stays linked (Word shows linked pictures too).
  */
 const needsEmbed = (src: string) => /^https?:/i.test(src) || !WORD_TYPES.test(src);
-function embedWebImages(view: EditorView, srcs: readonly string[]) {
+function embedWebImages(view: EditorView, srcs: readonly string[], docId: symbol) {
   for (const src of srcs) {
     fetch(src).then((r) => (r.ok ? r.blob() : null)).then(async (blob) => {
-      if (!blob || !/^image\//.test(blob.type) || view.isDestroyed) return;
+      if (!blob || !/^image\//.test(blob.type) || view.isDestroyed || imagePlugin.getState(view.state)?.docId !== docId) return;
       const raw = await readAsDataUrl(blob);
       const size = await naturalSize(raw);
       const data = size && await wordSafe(raw, size);
-      if (!data) return;
+      if (!data || view.isDestroyed || imagePlugin.getState(view.state)?.docId !== docId || isReading(view.state)) return;
       const tr = view.state.tr;
       view.state.doc.descendants((n, pos) => {
         if (n.type.name !== 'image' || n.attrs.src !== src) return true;
@@ -211,21 +219,25 @@ function embedWebImages(view: EditorView, srcs: readonly string[]) {
 }
 
 /** Pictures: resizable, pasted or dropped as files (screenshots too), web pictures embedded. */
+type ImageState = { docId: symbol; srcs: readonly string[] };
 const NONE: readonly string[] = [];
-export const imagePlugin = new Plugin<readonly string[]>({
+export const imagePlugin = new Plugin<ImageState>({
   // the pictures a paste or drop just brought in: only those are fetched, never the ones a file was opened with
   state: {
-    init: () => NONE,
-    apply: (tr, pending) => {
+    init: () => ({ docId: Symbol('imageDoc'), srcs: NONE }),
+    apply: (tr, prev) => {
       // a plugin's follow-up to the paste (the table plugin adding a paragraph after a table) keeps the list for the view
-      if (!/^(paste|drop)$/.test(tr.getMeta('uiEvent') ?? '')) return tr.getMeta('appendedTransaction') ? pending : NONE;
+      if (!/^(paste|drop)$/.test(tr.getMeta('uiEvent') ?? '')) {
+        if (tr.getMeta('appendedTransaction') || prev.srcs === NONE) return prev;
+        return { docId: prev.docId, srcs: NONE };
+      }
       const srcs = new Set<string>();
       for (const step of tr.steps) {
         if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
           step.slice.content.descendants((n) => { if (n.type.name === 'image' && needsEmbed(n.attrs.src)) srcs.add(n.attrs.src); });
         }
       }
-      return srcs.size ? [...srcs] : NONE;
+      return { docId: prev.docId, srcs: srcs.size ? [...srcs] : NONE };
     },
   },
   props: {
@@ -251,8 +263,9 @@ export const imagePlugin = new Plugin<readonly string[]>({
   },
   view: () => ({
     update: (v, prev) => {
-      const srcs = imagePlugin.getState(v.state)!;
-      if (srcs.length && srcs !== imagePlugin.getState(prev)) embedWebImages(v, srcs);
+      const cur = imagePlugin.getState(v.state)!;
+      const old = imagePlugin.getState(prev);
+      if (cur.srcs.length && cur.srcs !== old?.srcs && cur.docId === old?.docId) embedWebImages(v, cur.srcs, cur.docId);
     },
   }),
 });

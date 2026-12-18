@@ -1,12 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clock, dots } from './home-fx';
 import { tidy, whenLabel, type Recent } from './recents';
 import { keyOf, keyText } from '../editor/keybinds';
 import { SvgIcon } from './icons';
 
 
-/** The start screen (and ⌘T): the files you opened recently, the one you point at drawn as a page beside them. */
-export function Home(props: {
+type HomeProps = {
   open: boolean;
   current: string;
   recents: Recent[];
@@ -14,7 +13,10 @@ export function Home(props: {
   onOpen: () => void;
   onRecent: (r: Recent) => void;
   onClear: (keep: Recent[] | null) => void;
-}) {
+};
+
+/** The start screen (and ⌘T): the files you opened recently, the one you point at drawn as a page beside them. */
+export const Home = memo(function Home(props: HomeProps) {
   const { open, recents } = props;
   const homeRef = useRef<HTMLElement>(null);
   const bgRef = useRef<HTMLDivElement>(null);
@@ -130,13 +132,22 @@ export function Home(props: {
       </div>
     </section>
   );
-}
+}, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  return prev.open === next.open
+    && prev.current === next.current
+    && prev.recents === next.recents
+    && prev.onNew === next.onNew
+    && prev.onOpen === next.onOpen
+    && prev.onRecent === next.onRecent
+    && prev.onClear === next.onClear;
+});
 
 // a small seeded random, so a file's page looks the same every time it's drawn
 const rnd = (s: string) => { let x = [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 2147483647, 7) || 7; return () => (x = (x * 16807) % 2147483647) / 2147483647; };
 
 /** A file as a page: its name as the pocket, its hats and blocks as headings, and stand-in cards under each, cut and highlighted. */
-function Sheet({ r }: { r?: Recent }) {
+const Sheet = memo(function Sheet({ r }: { r?: Recent }) {
   const rand = rnd(r?.name ?? 'blank');
   const card = (k: number) => (
     <div key={k} className="sh-card">
@@ -160,4 +171,4 @@ function Sheet({ r }: { r?: Recent }) {
       )) : [0, 1, 2].map(card)}
     </article>
   );
-}
+});

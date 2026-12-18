@@ -6,9 +6,11 @@ import {
   CellSelection, TableMap, addColumnAfter, columnResizingPluginKey, addColumnBefore, addRowAfter, addRowBefore, columnResizing, deleteColumn, deleteRow,
   deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, tableEditing, toggleHeaderRow,
 } from 'prosemirror-tables';
-import { ReplaceAroundStep } from 'prosemirror-transform';
+import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { colWidths, schema } from './schema';
+import { isReading } from './read';
+import { childOffsets } from './window';
 
 const T = schema.nodes;
 const PAGE_PX = 624; // 6.5in of text width
@@ -114,12 +116,13 @@ class TableBar {
         b.title = t.title;
         b.setAttribute('aria-label', t.title.split(' (')[0]);
         // keep the editor's selection: the bar never takes focus
-        b.addEventListener('mousedown', (e) => { e.preventDefault(); t.run(this.view.state, this.view.dispatch, this.view); this.view.focus(); });
+        b.addEventListener('mousedown', (e) => { e.preventDefault(); if (isReading(this.view.state)) return; t.run(this.view.state, this.view.dispatch, this.view); this.view.focus(); });
         g.append(b);
         this.buttons.push({ el: b, run: t.run });
       }
       this.dom.append(g);
     }
+    this.dom.hidden = true;
     document.body.append(this.dom);
     this.onScroll = this.onScroll.bind(this);
     window.addEventListener('scroll', this.onScroll, true);
@@ -134,8 +137,12 @@ class TableBar {
     return dom?.querySelector?.('table') ?? (dom?.tagName === 'TABLE' ? dom : null);
   }
   private place() {
-    const table = this.view.editable ? this.tableDom() : null;
-    if (!table) { this.dom.hidden = true; return; }
+    if (!this.view.editable || isReading(this.view.state) || !isInTable(this.view.state)) {
+      if (!this.dom.hidden) this.dom.hidden = true;
+      return;
+    }
+    const table = this.tableDom();
+    if (!table) { if (!this.dom.hidden) this.dom.hidden = true; return; }
     const r = table.getBoundingClientRect();
     const h = this.dom.offsetHeight || 30;
     this.dom.hidden = false;
@@ -149,7 +156,7 @@ class TableBar {
   }
   update() {
     const { state } = this.view;
-    if (isInTable(state)) for (const b of this.buttons) b.el.disabled = !b.run(state, undefined, this.view);
+    if (!isReading(state) && isInTable(state)) for (const b of this.buttons) b.el.disabled = !b.run(state, undefined, this.view);
     this.place();
   }
   destroy() {
@@ -233,19 +240,78 @@ const keepTableWidth = new Plugin({
       cols[col + 1].style.width = `${total - left}px`;
       (dom as HTMLElement).style.width = `${w.reduce<number>((a, x) => a + (x ?? 32), 0)}px`;
     };
-    const onMove = () => { if (!frame) frame = requestAnimationFrame(preview); };
+    const onMove = () => {
+      if (!columnResizingPluginKey.getState(view.state)?.dragging) return;
+      if (!frame) frame = requestAnimationFrame(preview);
+    };
     window.addEventListener('mousemove', onMove);
     return { destroy: () => { window.removeEventListener('mousemove', onMove); if (frame) cancelAnimationFrame(frame); } };
   },
 });
 
+type BorderlessState = { hasTables: boolean; decos: DecorationSet };
+const borderlessKey = new PluginKey<BorderlessState>('borderless');
+
+function scanBorderless(doc: PMNode): BorderlessState {
+  let hasTables = false;
+  const decos: Decoration[] = [];
+  doc.forEach((n, pos) => {
+    if (n.type === T.table) {
+      hasTables = true;
+      if (!n.attrs.borders) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-noborder' }));
+    }
+  });
+  return { hasTables, decos: decos.length ? DecorationSet.create(doc, decos) : DecorationSet.empty };
+}
+
+function stepsMayAddTable(tr: Transaction): boolean {
+  for (const step of tr.steps) {
+    if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+      let found = false;
+      step.slice.content.forEach((n) => { if (n.type === T.table) found = true; });
+      if (found) return true;
+    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep || step instanceof AttrStep)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInlineOnlyEdit(tr: Transaction): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (step instanceof ReplaceStep) {
+      const doc = tr.docs[i];
+      const $f = doc.resolve(step.from);
+      if ($f.depth < 1 || !$f.parent.isTextblock || step.to > $f.end()) return false;
+      if (step.slice.openStart !== 0 || step.slice.openEnd !== 0) return false;
+      let allInline = true;
+      step.slice.content.forEach((n) => { if (!n.isInline) allInline = false; });
+      if (!allInline) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /** A table Word draws without lines gets faint guide lines here (the class goes on the table's wrapper). */
-const borderless = new Plugin({
+const borderless = new Plugin<BorderlessState>({
+  key: borderlessKey,
+  state: {
+    init: (_, state) => scanBorderless(state.doc),
+    apply(tr, prev) {
+      if (!tr.docChanged) return prev;
+      if (!prev.hasTables) return stepsMayAddTable(tr) ? scanBorderless(tr.doc) : prev;
+      if (isInlineOnlyEdit(tr)) return { hasTables: true, decos: prev.decos.map(tr.mapping, tr.doc) };
+      return scanBorderless(tr.doc);
+    },
+  },
   props: {
-    decorations(state) {
-      const decos: Decoration[] = [];
-      state.doc.forEach((n, pos) => { if (n.type === T.table && !n.attrs.borders) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: 'f-noborder' })); });
-      return decos.length ? DecorationSet.create(state.doc, decos) : null;
+    decorations: (state) => {
+      const decos = borderlessKey.getState(state)?.decos;
+      return decos && decos !== DecorationSet.empty ? decos : null;
     },
   },
 });
@@ -257,14 +323,37 @@ const borderless = new Plugin({
 const lineAfterTable = new Plugin({
   appendTransaction(trs, _old, state) {
     if (!trs.some((t) => t.docChanged)) return null;
+    if (!borderlessKey.getState(state)?.hasTables) return null;
+    const doc = state.doc, n = doc.childCount;
+    const check = new Set<number>([n - 1]);
+    for (let ti = 0; ti < trs.length; ti++) {
+      const t = trs[ti];
+      if (!t.docChanged) continue;
+      const afterTrs = trs.slice(ti + 1);
+      t.mapping.maps.forEach((map, si) => {
+        const rest = t.mapping.slice(si + 1);
+        map.forEach((_oa, _ob, from, to) => {
+          let a = rest.map(from, -1), b = rest.map(to, 1);
+          for (const later of afterTrs) { a = later.mapping.map(a, -1); b = later.mapping.map(b, 1); }
+          a = Math.max(0, Math.min(a, doc.content.size));
+          b = Math.max(0, Math.min(b, doc.content.size));
+          const lo = Math.max(0, doc.resolve(a).index(0) - 1);
+          const hi = Math.min(n - 1, doc.resolve(b).index(0) + 1);
+          for (let i = lo; i <= hi; i++) check.add(i);
+        });
+      });
+    }
     const at: number[] = [];
-    state.doc.forEach((n, pos, i) => {
-      const next = i + 1 < state.doc.childCount ? state.doc.child(i + 1) : null;
-      if (n.type === T.table && (!next || next.type === T.table)) at.push(pos + n.nodeSize);
-    });
+    for (const i of check) {
+      const cur = doc.child(i);
+      const next = i + 1 < n ? doc.child(i + 1) : null;
+      if (cur.type === T.table && (!next || next.type === T.table)) at.push(i);
+    }
     if (!at.length) return null;
+    at.sort((a, b) => b - a);
+    const offsets = childOffsets(doc);
     const tr = state.tr;
-    for (const pos of at.reverse()) tr.insert(pos, T.paragraph.create());
+    for (const i of at) tr.insert(offsets[i + 1], T.paragraph.create());
     return tr;
   },
 });

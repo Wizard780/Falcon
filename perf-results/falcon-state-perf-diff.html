@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Falcon Performance &amp; State Optimization Diff</title>
+<style>
+  :root {
+    --bg: var(--background, transparent);
+    --fg: var(--foreground, #18181b);
+    --mut: var(--muted-foreground, #71717a);
+    --card-bg: var(--card, rgba(127, 127, 127, 0.06));
+    --sub-bg: var(--secondary, rgba(127, 127, 127, 0.09));
+    --bd: var(--border, rgba(127, 127, 127, 0.22));
+    --c-before: var(--chart-5, #94a3b8);
+    --c-after: var(--chart-2, #10b981);
+    --c-accent: var(--primary, #3b82f6);
+    --c-warn: var(--warning, #f59e0b);
+    --c-ok: var(--success, #10b981);
+    --c-info: var(--info, #3b82f6);
+    --rad: var(--radius, 10px);
+    --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif);
+    --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--sans);
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .meta-sub {
+    color: var(--mut);
+    font-size: 12px;
+  }
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--sub-bg);
+    border: 1px solid var(--bd);
+    color: var(--fg);
+    font-family: var(--mono);
+  }
+  .pill.ok {
+    color: var(--c-ok);
+    border-color: color-mix(in srgb, var(--c-ok) 35%, transparent);
+    background: color-mix(in srgb, var(--c-ok) 10%, transparent);
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card-bg);
+    border: 1px solid var(--bd);
+    border-radius: var(--rad);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kpi-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--mut);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--c-ok);
+    font-family: var(--mono);
+    line-height: 1.15;
+  }
+  .kpi-detail {
+    font-size: 11px;
+    color: var(--mut);
+    font-family: var(--mono);
+  }
+
+  /* Section Box */
+  .sec {
+    background: var(--card-bg);
+    border: 1px solid var(--bd);
+    border-radius: var(--rad);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sec-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sec-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .sec-note {
+    font-size: 11.5px;
+    color: var(--mut);
+  }
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--mut);
+  }
+  .lg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+
+  /* Bar rows */
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .brow {
+    display: grid;
+    grid-template-columns: 164px minmax(0, 1fr) 68px;
+    align-items: center;
+    gap: 8px;
+  }
+  @media (max-width: 580px) {
+    .brow { grid-template-columns: 1fr; gap: 3px; }
+  }
+  .bname {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .bsub {
+    display: block;
+    font-size: 10px;
+    font-weight: 400;
+    color: var(--mut);
+  }
+  .btracks {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .bline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btrack {
+    position: relative;
+    flex: 1;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--sub-bg);
+    overflow: hidden;
+  }
+  .bfill {
+    height: 100%;
+    border-radius: 5px;
+    min-width: 3px;
+  }
+  .bfill.before { background: var(--c-before); opacity: 0.72; }
+  .bfill.after { background: var(--c-after); }
+  .bnum {
+    width: 68px;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--mut);
+    white-space: nowrap;
+  }
+  .bnum.after { color: var(--fg); font-weight: 600; }
+  .badge {
+    justify-self: end;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--c-ok) 14%, transparent);
+    color: var(--c-ok);
+    white-space: nowrap;
+  }
+  .badge.flat {
+    background: var(--sub-bg);
+    color: var(--mut);
+  }
+
+  /* Tables */
+  .tbl-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+    line-height: 1.32;
+  }
+  th, td {
+    text-align: left;
+    padding: 5px 6px;
+    border-bottom: 1px solid var(--bd);
+    vertical-align: top;
+  }
+  th {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mut);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: 0; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .ok-txt { color: var(--c-ok); font-weight: 600; }
+  .mut-txt { color: var(--mut); }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tab {
+    appearance: none;
+    border: 1px solid var(--bd);
+    background: transparent;
+    color: var(--mut);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  .tab.active {
+    background: var(--sub-bg);
+    color: var(--fg);
+    border-color: color-mix(in srgb, var(--c-accent) 45%, var(--bd));
+  }
+
+  /* Thermal SVG chart */
+  .chart-box {
+    width: 100%;
+    height: 156px;
+  }
+  .chart-box svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .stat-mini {
+    background: var(--sub-bg);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="meta-row">
+    <div class="meta-sub">Measured on <strong>large.docx</strong> (16,013 paragraphs · ~262k DOM nodes) &amp; <strong>medium.docx</strong> (1,800p) in headless Chromium CDP + Node/Electron</div>
+    <div class="pills">
+      <span class="pill ok">Vitest 40/40 · 381 pass</span>
+      <span class="pill ok">Electron smoke PASS</span>
+      <span class="pill ok">0 thermal warnings</span>
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <span class="kpi-label">Debate Index Burst</span>
+      <span class="kpi-val">575×</span>
+      <span class="kpi-detail">61.4 → 0.11 ms (34× w/ flush)</span>
+    </div>
+    <div class="kpi">
+      <span class="kpi-label">Style Recalcs / Key</span>
+      <span class="kpi-val">42.3×</span>
+      <span class="kpi-detail">6.35 → 0.15 /key (16k para)</span>
+    </div>
+    <div class="kpi">
+      <span class="kpi-label">History Image Hash</span>
+      <span class="kpi-val">25.4×</span>
+      <span class="kpi-detail">7.90 → 0.31 ms (0 leak)</span>
+    </div>
+    <div class="kpi">
+      <span class="kpi-label">Read Mode Toggle</span>
+      <span class="kpi-val">17.5×</span>
+      <span class="kpi-detail">5,949 → 341 ms (-5.6 s)</span>
+    </div>
+  </div>
+
+  <!-- Section 1: Chromium E2E -->
+  <div class="sec">
+    <div class="sec-head">
+      <h2 class="sec-title">1. Real Chromium E2E States (16,013-Paragraph Blockfile)</h2>
+      <div class="legend">
+        <span class="lg-item"><i class="swatch" style="background:var(--c-before)"></i>Before</span>
+        <span class="lg-item"><i class="swatch" style="background:var(--c-after)"></i>After</span>
+      </div>
+    </div>
+    <div class="bars" id="e2e-bars"></div>
+    <div class="two-col">
+      <div class="stat-mini">
+        <span>Idle Style Recalc (Editor / Home Closed)</span>
+        <span class="mono ok-txt">0.33 ms/s → 0.00 ms/s</span>
+      </div>
+      <div class="stat-mini">
+        <span>DOM Nodes (large.docx after GC)</span>
+        <span class="mono ok-txt">272,994 → 261,736 (-11.3k)</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 2: Subsystem Micro-Benchmarks -->
+  <div class="sec">
+    <div class="sec-head">
+      <h2 class="sec-title">2. Subsystem, Memory &amp; Electron Backend Gains</h2>
+      <span class="sec-note">Lower is better · identical output verified</span>
+    </div>
+    <div class="bars" id="micro-bars"></div>
+  </div>
+
+  <!-- Section 3: Implicit & Explicit State Fixes + Verification -->
+  <div class="sec">
+    <div class="sec-head">
+      <h2 class="sec-title">3. Explicit &amp; Implicit State Fixes (Zero Functionality Lost)</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-filter="editor">Editor (6)</button>
+        <button class="tab" data-filter="ui">App &amp; UI (5)</button>
+        <button class="tab" data-filter="backend">Debate &amp; Electron (3)</button>
+        <button class="tab" data-filter="all">All (14)</button>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>State / Subsystem</th>
+            <th>Root Bottleneck or Race Fixed</th>
+            <th>Impact</th>
+            <th>Verified By</th>
+          </tr>
+        </thead>
+        <tbody id="state-rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Section 4: Laptop Thermal & Resource Monitor -->
+  <div class="sec">
+    <div class="sec-head">
+      <h2 class="sec-title">4. Laptop CPU, GPU &amp; Memory Telemetry Throughout Session</h2>
+      <div class="legend">
+        <span class="lg-item"><i class="swatch" style="background:#3b82f6"></i>CPU Used %</span>
+        <span class="lg-item"><i class="swatch" style="background:#f59e0b"></i>GPU Util %</span>
+        <span class="lg-item"><i class="swatch" style="background:#10b981"></i>RAM Free %</span>
+      </div>
+    </div>
+    <div class="chart-box" id="thermal-chart"></div>
+    <div class="sec-note">Peak CPU: <strong>48.5%</strong> (single build), steady-state benchmarks: <strong>9–15% CPU</strong>, <strong>0–6% GPU</strong>, <strong>51–63% RAM free</strong>, <strong>0 thermal throttle warnings</strong> (<code class="mono">pmset -g therm</code>).</div>
+  </div>
+</div>
+
+<script>
+const e2eData = [
+  { name: 'Read Mode Toggle', sub: 'on + off · 16k paragraphs', before: 5948.9, after: 340.7, unit: 'ms' },
+  { name: 'Find Common Word', sub: '"percent" · thousands of hits', before: 1176.6, after: 88.5, unit: 'ms' },
+  { name: 'Scroll Style Recalc', sub: 'RecalcStyleDuration / frame', before: 2.33, after: 0.46, unit: 'ms' },
+  { name: 'Scroll Layout', sub: 'LayoutDuration / frame', before: 1.74, after: 0.67, unit: 'ms' },
+  { name: 'Scroll Total CPU', sub: 'now cleanly < 16.7ms 60Hz budget', before: 20.67, after: 11.83, unit: 'ms' },
+  { name: 'Style Recalcs / Key', sub: 'RecalcStyleCount per keypress', before: 6.35, after: 0.15, unit: 'cnt' },
+  { name: 'Idle CPU (Home Closed)', sub: 'paused glow + content-visibility', before: 3.25, after: 1.08, unit: 'ms/s' },
+  { name: 'Idle CPU (Editor)', sub: '0.00 ms/s style recalc at rest', before: 3.06, after: 1.23, unit: 'ms/s' },
+  { name: 'Open large.docx', sub: 'first paint (settled: 669 → 611ms)', before: 468.9, after: 418.5, unit: 'ms' },
+  { name: 'Save Freeze (medium)', sub: 'main-thread block during Cmd-S', before: 61.8, after: 49.8, unit: 'ms' },
+];
+
+const microData = [
+  { name: 'Debate Wiki Burst (25×)', sub: 'Electron coalesced (flushDelayMs=1500)', before: 61.40, after: 0.11, unit: 'ms', badge: '575×' },
+  { name: 'History Image Pack', sub: '120× 40KB imgs · WeakMap (0 leak)', before: 7.90, after: 0.31, unit: 'ms' },
+  { name: 'Selection State (All)', sub: '1,800p AllSelection · zero-alloc count', before: 2.86, after: 0.62, unit: 'ms' },
+  { name: 'Read Words (16k para)', sub: 'cold (single-para edit: ~1000×)', before: 7.02, after: 1.60, unit: 'ms' },
+  { name: 'File Search (20k files)', sub: 'precomputed lower + fast-reject scan', before: 8.24, after: 2.78, unit: 'ms' },
+  { name: 'Build Outline (16k para)', sub: 'cold (cached repeat: ~1000×)', before: 0.76, after: 0.31, unit: 'ms' },
+  { name: 'Docx Export (1,800p)', sub: 'single-pass rPr + esc() fast path', before: 32.19, after: 27.19, unit: 'ms' },
+];
+
+function fmt(v, unit) {
+  if (unit === 'cnt') return v.toFixed(2);
+  if (v >= 100) return `${v.toFixed(0)} ${unit}`;
+  if (v >= 10) return `${v.toFixed(1)} ${unit}`;
+  return `${v.toFixed(2)} ${unit}`;
+}
+
+function renderBars(elId, rows) {
+  const host = document.getElementById(elId);
+  host.innerHTML = rows.map((r) => {
+    const max = Math.max(r.before, r.after, 0.001);
+    const bp = Math.max(2, (r.before / max) * 100);
+    const ap = Math.max(1.5, (r.after / max) * 100);
+    const ratio = r.before / Math.max(r.after, 0.0001);
+    const badge = r.badge || (ratio >= 10 ? `${ratio.toFixed(1)}×` : ratio >= 1.15 ? `${ratio.toFixed(2)}×` : `-${Math.round((1 - r.after / r.before) * 100)}%`);
+    return `
+      <div class="brow">
+        <div class="bname">${r.name}<span class="bsub">${r.sub}</span></div>
+        <div class="btracks">
+          <div class="bline">
+            <div class="btrack"><div class="bfill before" style="width:${bp.toFixed(1)}%"></div></div>
+            <span class="bnum">${fmt(r.before, r.unit)}</span>
+          </div>
+          <div class="bline">
+            <div class="btrack"><div class="bfill after" style="width:${ap.toFixed(1)}%"></div></div>
+            <span class="bnum after">${fmt(r.after, r.unit)}</span>
+          </div>
+        </div>
+        <span class="badge">${badge}</span>
+      </div>`;
+  }).join('');
+}
+renderBars('e2e-bars', e2eData);
+renderBars('micro-bars', microData);
+
+const stateFixes = [
+  { cat: 'editor', name: 'Read Mode + Lock (#12)', desc: 'Windowed node+inline decos (>250p), cached readView, filterTransaction + READ_ALLOW_META for marker/restore/outline; replaced broad CSS :has()', impact: '17.5× faster · 0 leak edits', check: 'Auditor 1, 5 + Opus + Tests' },
+  { cat: 'editor', name: 'Find & Replace (#5, #10)', desc: 'Windowed decos (>400 hits) with O(log M) binary search; cloned requestFind so Mod-Shift-H/Alt-F repeat forever; real replaceAll count', impact: '13.3× faster · repeat fixed', check: 'Auditor 1 + Tests' },
+  { cat: 'editor', name: 'Scroll Window & Selection', desc: 'childOffsets WeakMap + scroll hysteresis (STEP=48, GUARD=16); stateful selectionClasses walking O(card) from $head.before(1)', impact: '5.1× style · 1.75× scroll CPU', check: 'Auditor 1 + CDP' },
+  { cat: 'editor', name: 'Tables, Numbering (#17) & Footnotes (#16)', desc: 'Stateful borderless/lineAfterTable; numbering fast-path + WINDOW_META + ghost.delete on revive; mapped footnote pos + read lock', impact: 'O(1) non-table · no ghost bug', check: 'Auditor 1 + Tests' },
+  { cat: 'editor', name: 'Images (#2) & SelectionState', desc: 'Per-doc docId guards async web-picture fetches across tab swaps; zero-alloc word count + WeakMap selectionState cache', impact: '4.6× faster · no cross-doc bug', check: 'Auditor 1 + Tests' },
+  { cat: 'editor', name: 'Outline & Word Count', desc: 'WeakMap buildOutline + per-paragraph readWords cache + ASCII scanner; preserved outline multi-selection on card-body typing', impact: '4.4× cold / ~1000× on edit', check: 'Auditor 1, 2 + Tests' },
+  { cat: 'ui', name: 'App Render Gating & Overlays', desc: 'tickSignature gates App ticks; memoized Later overlays, Rail, Toolbar, Tools, Home; gated measureRead; WeakMap autosave pack cache', impact: '42× fewer style recalcs/key', check: 'Auditor 2 + Opus' },
+  { cat: 'ui', name: 'Home Clear/Undo (#3) & Clock', desc: 'Undo restores full recents list beyond recentCount; clock wakes 1×/min instead of 60×/min; paused closed Home glow animation', impact: '60× fewer wakeups · 0 lost recents', check: 'Auditor 2, 5 + CDP' },
+  { cat: 'ui', name: 'Save As (#8) & Double Save (#9)', desc: 'Bound Save As to opening docId; savingDocsRef + pendingSaveRef prevents duplicate dialogs while queueing follow-up Cmd-S', impact: 'Zero wrong-doc saves', check: 'Auditor 2 + Opus' },
+  { cat: 'ui', name: 'Command Center (#15), File Search & Tips', desc: 'Unified peek/restore on close with docId guard; 20k file search precomputed + fast-reject; Tips MutationObserver scoped to active tip/click', impact: '3.0× search · 0 typing MO', check: 'Auditor 2 + Opus' },
+  { cat: 'ui', name: 'Version History Races & Cache', desc: 'WeakMap image PMNode hash cache (0 retained RAM); list/preview seq guards; instant same-doc reopen; safe lastSnapDoc journal shortcut; CSS auto-window', impact: '25.4× hash · 0 leaks/races', check: 'Auditor 3 + Opus + Tests' },
+  { cat: 'backend', name: 'Debate Store Coalescing & Index', desc: 'Trailing coalesced disk writes in Electron (1500ms) + awaited will-quit flush; non-enumerable precomputed _norm search fields', impact: '575× burst (34× w/ flush)', check: 'Auditor 4 + Tests' },
+  { cat: 'backend', name: 'Debate Drawer Races & Countdown', desc: 'Absolute deadline timer (stops at 0); wiki/scout sequence guards; cleared loading states; upload lock; 20s GET timeouts (0 on POST uploads)', impact: 'Zero endless 1s re-renders', check: 'Auditor 4 + Tests' },
+  { cat: 'backend', name: 'Electron Main (#13) & Indexer', desc: 'Captured wc before closed event; hardened openTarget liveness; bounded-concurrency indexer walk + cached snapshot; smoke test updated', impact: 'Electron smoke PASS', check: 'Auditor 4 + Smoke' },
+];
+
+const tbody = document.getElementById('state-rows');
+function renderTable(filter) {
+  const list = filter === 'all' ? stateFixes : stateFixes.filter((r) => r.cat === filter);
+  tbody.innerHTML = list.map((r) => `
+    <tr>
+      <td><strong>${r.name}</strong></td>
+      <td class="mut-txt">${r.desc}</td>
+      <td class="mono ok-txt">${r.impact}</td>
+      <td class="mono mut-txt">${r.check}</td>
+    </tr>`).join('');
+}
+renderTable('editor');
+document.querySelectorAll('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderTable(btn.dataset.filter);
+  });
+});
+
+// Thermal & resource telemetry from thermal-log.json
+const samples = [
+  { label: 'Before start', cpu: 9.9, gpu: 3, ram: 63 },
+  { label: 'Before med', cpu: 11.1, gpu: 1, ram: 60 },
+  { label: 'Before large', cpu: 9.4, gpu: 4, ram: 63 },
+  { label: 'Before end', cpu: 9.7, gpu: 1, ram: 63 },
+  { label: 'Build', cpu: 48.5, gpu: 9, ram: 53 },
+  { label: 'R1 start', cpu: 37.6, gpu: 0, ram: 51 },
+  { label: 'R1 med', cpu: 27.6, gpu: 0, ram: 57 },
+  { label: 'R1 large', cpu: 22.8, gpu: 0, ram: 57 },
+  { label: 'Final start', cpu: 14.5, gpu: 40, ram: 53 },
+  { label: 'Final med', cpu: 12.3, gpu: 2, ram: 56 },
+  { label: 'Final large', cpu: 10.0, gpu: 6, ram: 58 },
+  { label: 'Final end', cpu: 9.4, gpu: 0, ram: 57 },
+];
+
+(function renderThermal() {
+  const W = 680, H = 156, padL = 34, padR = 14, padT = 10, padB = 28;
+  const cw = W - padL - padR, ch = H - padT - padB;
+  const x = (i) => padL + (i / (samples.length - 1)) * cw;
+  const y = (v) => padT + ch - (Math.min(100, Math.max(0, v)) / 100) * ch;
+  const path = (key) => samples.map((s, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(s[key]).toFixed(1)}`).join(' ');
+  const grid = [0, 25, 50, 75, 100].map((v) => `
+    <line x1="${padL}" y1="${y(v)}" x2="${W - padR}" y2="${y(v)}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3" />
+    <text x="${padL - 6}" y="${y(v) + 3.5}" text-anchor="end" font-size="10" fill="currentColor" fill-opacity="0.55" font-family="var(--mono)">${v}%</text>
+  `).join('');
+  const xLabs = samples.map((s, i) => (i % 2 === 0 || i === samples.length - 1 ? `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity="0.6">${s.label}</text>` : '')).join('');
+  const dots = (key, col) => samples.map((s, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(s[key]).toFixed(1)}" r="3" fill="${col}"><title>${s.label}: ${key.toUpperCase()} ${s[key]}%</title></circle>`).join('');
+  document.getElementById('thermal-chart').innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Laptop CPU, GPU, and free RAM telemetry across benchmarks">
+      ${grid}
+      <path d="${path('ram')}" fill="none" stroke="#10b981" stroke-width="2" />
+      <path d="${path('cpu')}" fill="none" stroke="#3b82f6" stroke-width="2" />
+      <path d="${path('gpu')}" fill="none" stroke="#f59e0b" stroke-width="2" />
+      ${dots('ram', '#10b981')}
+      ${dots('cpu', '#3b82f6')}
+      ${dots('gpu', '#f59e0b')}
+      ${xLabs}
+    </svg>`;
+})();
+</script>
+</body>
+</html>

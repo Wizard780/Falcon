@@ -11,48 +11,88 @@ export const PSTYLE: Record<string, string | null> = {
 
 // characters XML 1.0 forbids (control codes, lone surrogates) are dropped so Word can always open the file
 const NEEDS_ESC = /[&<>"\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/;
-const esc = (s: string) => !NEEDS_ESC.test(s) ? s : s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const ESC_RE = /[&<>"]|[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const esc = (s: string) => (!NEEDS_ESC.test(s) ? s : s.replace(ESC_RE, (ch) => ESC_MAP[ch] ?? ''));
+const HEX6_RE = /^#?([0-9a-f]{6})$/i;
+const RGB_RE = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/;
+const hex2 = (s: string) => Number(s).toString(16).padStart(2, '0');
 const hex = (c: string) => {
-  const m = c.trim().match(/^#?([0-9a-f]{6})$/i);
+  const m = HEX6_RE.exec(c.trim());
   if (m) return m[1].toUpperCase();
-  const rgb = c.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-  if (rgb) return [rgb[1], rgb[2], rgb[3]].map((x) => Number(x).toString(16).padStart(2, '0')).join('').toUpperCase();
+  const rgb = RGB_RE.exec(c);
+  if (rgb) return (hex2(rgb[1]) + hex2(rgb[2]) + hex2(rgb[3])).toUpperCase();
   return 'auto';
 };
 
 function rPr(marks: readonly Mark[]): string {
-  const has = (n: string) => marks.find((m) => m.type.name === n);
+  const len = marks.length;
+  if (len === 0) return '';
+  let cite = false;
+  let emphasis = false;
+  let underline = false;
+  let bold = false;
+  let unbold = false;
+  let italic = false;
+  let strike = false;
+  let sup = false;
+  let sub = false;
+  let colorMark: Mark | null = null;
+  let sizeMark: Mark | null = null;
+  let hlMark: Mark | null = null;
+  let shdMark: Mark | null = null;
+  for (let i = 0; i < len; i++) {
+    const m = marks[i];
+    switch (m.type.name) {
+      case 'cite': cite = true; break;
+      case 'emphasis': emphasis = true; break;
+      case 'underline': underline = true; break;
+      case 'bold': bold = true; break;
+      case 'unbold': unbold = true; break;
+      case 'italic': italic = true; break;
+      case 'strike': strike = true; break;
+      case 'color': if (!colorMark) colorMark = m; break;
+      case 'size': if (!sizeMark) sizeMark = m; break;
+      case 'highlight': if (!hlMark) hlMark = m; break;
+      case 'shading': if (!shdMark) shdMark = m; break;
+      case 'sup': sup = true; break;
+      case 'sub': sub = true; break;
+    }
+  }
   // one character-style slot: cite keeps it and underline/emphasis are then written as direct formatting
-  const cite = !!has('cite');
-  const style = cite ? 'Style13ptBold' : has('emphasis') ? 'Emphasis' : has('underline') ? 'StyleUnderline' : '';
-  const parts: string[] = [];
-  if (style) parts.push(`<w:rStyle w:val="${style}"/>`);
-  if (has('bold') || (cite && has('emphasis'))) parts.push('<w:b/><w:bCs/>');
-  if (has('unbold')) parts.push('<w:b w:val="0"/><w:bCs w:val="0"/>');
-  if (has('italic')) parts.push('<w:i/><w:iCs/>');
-  if (has('strike')) parts.push('<w:strike/>');
-  const color = has('color');
-  if (color) parts.push(`<w:color w:val="${hex(color.attrs.color)}"/>`);
-  const size = has('size');
-  const pt = size ? size.attrs.pt : null;
-  if (pt) parts.push(`<w:sz w:val="${Math.round(pt * 2)}"/><w:szCs w:val="${Math.round(pt * 2)}"/>`);
-  const hl = has('highlight');
-  if (hl) parts.push(`<w:highlight w:val="${esc(hl.attrs.color)}"/>`);
-  if (cite && (has('underline') || has('emphasis'))) parts.push('<w:u w:val="single"/>');
-  if (cite && has('emphasis')) parts.push('<w:bdr w:val="single" w:sz="8" w:space="0" w:color="auto"/>');
-  const shd = has('shading');
-  if (shd) parts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${hex(shd.attrs.color)}"/>`);
-  if (has('sup')) parts.push('<w:vertAlign w:val="superscript"/>');
-  else if (has('sub')) parts.push('<w:vertAlign w:val="subscript"/>');
-  return parts.length ? `<w:rPr>${parts.join('')}</w:rPr>` : '';
+  const style = cite ? 'Style13ptBold' : emphasis ? 'Emphasis' : underline ? 'StyleUnderline' : '';
+  let out = '';
+  if (style) out += `<w:rStyle w:val="${style}"/>`;
+  if (bold || (cite && emphasis)) out += '<w:b/><w:bCs/>';
+  if (unbold) out += '<w:b w:val="0"/><w:bCs w:val="0"/>';
+  if (italic) out += '<w:i/><w:iCs/>';
+  if (strike) out += '<w:strike/>';
+  if (colorMark) out += `<w:color w:val="${hex(colorMark.attrs.color)}"/>`;
+  const pt = sizeMark ? sizeMark.attrs.pt : null;
+  if (pt) {
+    const half = Math.round(pt * 2);
+    out += `<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>`;
+  }
+  if (hlMark) out += `<w:highlight w:val="${esc(hlMark.attrs.color)}"/>`;
+  if (cite && (underline || emphasis)) out += '<w:u w:val="single"/>';
+  if (cite && emphasis) out += '<w:bdr w:val="single" w:sz="8" w:space="0" w:color="auto"/>';
+  if (shdMark) out += `<w:shd w:val="clear" w:color="auto" w:fill="${hex(shdMark.attrs.color)}"/>`;
+  if (sup) out += '<w:vertAlign w:val="superscript"/>';
+  else if (sub) out += '<w:vertAlign w:val="subscript"/>';
+  return out ? `<w:rPr>${out}</w:rPr>` : '';
 }
 
 function runText(text: string): string {
   // tabs become <w:tab/>; everything else is a preserved-space text run
-  return text
-    .split('\t')
-    .map((t) => (t ? `<w:t xml:space="preserve">${esc(t)}</w:t>` : ''))
-    .join('<w:tab/>');
+  if (text.indexOf('\t') < 0) return text ? `<w:t xml:space="preserve">${esc(text)}</w:t>` : '';
+  const parts = text.split('\t');
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) out += '<w:tab/>';
+    const t = parts[i];
+    if (t) out += `<w:t xml:space="preserve">${esc(t)}</w:t>`;
+  }
+  return out;
 }
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -85,14 +125,20 @@ class Part {
 const newPart = () => new Part(2, new Package());
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/bmp': 'bmp', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/tiff': 'tiff', 'image/x-emf': 'emf', 'image/x-wmf': 'wmf' };
+const EXT_TO_MIME: Record<string, string> = Object.fromEntries(Object.entries(EXT).map(([k, v]) => [v, k]));
 const EMU_PX = 9525; // 914400 EMU per inch, 96 px per inch
+const DATA_URL_RE = /^data:([\w/.+-]+)(?:;[^,;]*)*;base64,(.*)$/s;
+const WS_RE = /\s/;
+const WS_GLOBAL_RE = /\s/g;
 
 function bytesOf(dataUrl: string): { bytes: Uint8Array; ext: string } | null {
-  const m = dataUrl.match(/^data:([\w/.+-]+)(?:;[^,;]*)*;base64,(.*)$/s);
-  const ext = m && EXT[m[1].toLowerCase().replace(/^image\/jpg$/, 'image/jpeg')];
+  const m = DATA_URL_RE.exec(dataUrl);
+  const mime = m ? m[1].toLowerCase() : '';
+  const ext = EXT[mime === 'image/jpg' ? 'image/jpeg' : mime];
   if (!m || !ext) return null;
+  const b64 = WS_RE.test(m[2]) ? m[2].replace(WS_GLOBAL_RE, '') : m[2];
   let bin: string;
-  try { bin = atob(m[2].replace(/\s/g, '')); } catch { return null; } // bad data: that picture is left out, the save goes on
+  try { bin = atob(b64); } catch { return null; } // bad data: that picture is left out, the save goes on
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return { bytes, ext };
@@ -114,7 +160,15 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
   return null;
 }
 
-const cropXml = (c: { l: number; t: number; r: number; b: number } | null) => (c ? `<a:srcRect${(['l', 't', 'r', 'b'] as const).map((k) => (c[k] ? ` ${k}="${Math.round(c[k] * 100000)}"` : '')).join('')}/>` : '');
+const cropXml = (c: { l: number; t: number; r: number; b: number } | null) => {
+  if (!c) return '';
+  let out = '<a:srcRect';
+  if (c.l) out += ` l="${Math.round(c.l * 100000)}"`;
+  if (c.t) out += ` t="${Math.round(c.t * 100000)}"`;
+  if (c.r) out += ` r="${Math.round(c.r * 100000)}"`;
+  if (c.b) out += ` b="${Math.round(c.b * 100000)}"`;
+  return `${out}/>`;
+};
 
 /** An in-line picture: embedded (word/media) for data URLs, a linked picture for a web address. */
 function pictureXml(node: PMNode, part: Part): string {
@@ -153,33 +207,46 @@ function footnoteRun(node: PMNode, part: Part): string {
   return `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
 }
 
+function linkHref(marks: readonly Mark[]): string | null {
+  for (let i = 0; i < marks.length; i++) {
+    if (marks[i].type.name === 'link') return marks[i].attrs.href ?? null;
+  }
+  return null;
+}
+
 function runsXml(para: PMNode, part: Part): string {
   let runs = '';
   let open: string | null = null; // href of the hyperlink the runs are inside
-  para.forEach((n) => {
-    const href: string | null = n.marks.find((m) => m.type.name === 'link')?.attrs.href ?? null;
+  for (let i = 0; i < para.childCount; i++) {
+    const n = para.child(i);
+    const href = n.marks.length ? linkHref(n.marks) : null;
     if (href !== open) {
       if (open !== null) runs += '</w:hyperlink>';
       if (href !== null) runs += `<w:hyperlink r:id="${part.rel('hyperlink', href, true)}">`;
       open = href;
     }
-    if (n.type.name === 'hard_break') runs += '<w:r><w:br/></w:r>';
+    if (n.isText) runs += `<w:r>${rPr(n.marks)}${runText(n.text!)}</w:r>`;
+    else if (n.type.name === 'hard_break') runs += '<w:r><w:br/></w:r>';
     else if (n.type.name === 'image') runs += pictureXml(n, part);
     else if (n.type.name === 'footnote') runs += footnoteRun(n, part);
-    else if (n.isText) runs += `<w:r>${rPr(n.marks)}${runText(n.text!)}</w:r>`;
-  });
+  }
   if (open !== null) runs += '</w:hyperlink>';
   return runs;
 }
 
 export function paragraphXml(para: PMNode, part: Part = newPart()): string {
   const ps = PSTYLE[para.attrs.style as string];
-  const ppr = [ps ? `<w:pStyle w:val="${ps}"/>` : '', para.attrs.indent ? `<w:ind w:left="${para.attrs.indent * 720}"/>` : ''].join('');
-  return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${runsXml(para, part)}</w:p>`;
+  const indent = para.attrs.indent;
+  let ppr = '';
+  if (ps) ppr += `<w:pStyle w:val="${ps}"/>`;
+  if (indent) ppr += `<w:ind w:left="${indent * 720}"/>`;
+  return ppr ? `<w:p><w:pPr>${ppr}</w:pPr>${runsXml(para, part)}</w:p>` : `<w:p>${runsXml(para, part)}</w:p>`;
 }
 
 const PAGE_TWIPS = 9360; // 6.5in of text width at 1in margins; 15 twips per CSS pixel
-const borders = (on: boolean) => ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => (on ? `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>` : `<w:${s} w:val="nil"/>`)).join('');
+const BORDERS_ON = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`).join('');
+const BORDERS_OFF = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => `<w:${s} w:val="nil"/>`).join('');
+const borders = (on: boolean) => (on ? BORDERS_ON : BORDERS_OFF);
 
 /** A table: column widths in tblGrid, gridSpan for column spans, vMerge for row spans, shading per cell. */
 function tableXml(table: PMNode, part: Part): string {
@@ -235,7 +302,7 @@ const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 const contentTypes = (exts: string[], notes: boolean) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${
-  exts.map((e) => `<Default Extension="${e}" ContentType="${Object.keys(EXT).find((k) => EXT[k] === e)}"/>`).join('')
+  exts.map((e) => `<Default Extension="${e}" ContentType="${EXT_TO_MIME[e]}"/>`).join('')
 }<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>${
   notes ? '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' : ''
 }</Types>`;

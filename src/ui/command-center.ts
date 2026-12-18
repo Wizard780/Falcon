@@ -115,6 +115,27 @@ export function wordScore(w: string, text: string): number {
     for (let p = s; p < text.length && !BOUNDARY.test(text[p]) && j < w.length; p++) if (text[p] === w[j]) j++;
     if (j === w.length && w.length >= 3) return 30;
   }
+  // single adjacent-character transposition at a word start ("hisotry" -> "history", "verison" -> "version")
+  if (w.length >= 4) {
+    for (const s of st) {
+      let end = s;
+      while (end < text.length && !BOUNDARY.test(text[end])) end++;
+      if (end - s < w.length) continue;
+      let mismatch = -1;
+      let ok = true;
+      for (let k = 0; k < w.length; k++) {
+        if (text[s + k] === w[k]) continue;
+        if (mismatch === -1 && k + 1 < w.length && text[s + k] === w[k + 1] && text[s + k + 1] === w[k]) {
+          mismatch = k;
+          k++;
+        } else {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && mismatch >= 0) return 25;
+    }
+  }
   return 0;
 }
 

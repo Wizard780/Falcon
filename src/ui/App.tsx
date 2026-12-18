@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import type { EditorView } from 'prosemirror-view';
 import type { Command } from 'prosemirror-state';
 import { TextSelection, type EditorState } from 'prosemirror-state';
 import { Node as PMNode } from 'prosemirror-model';
-import { undo } from 'prosemirror-history';
+import { closeHistory, undo } from 'prosemirror-history';
 import { createState, createView, brushKey, emptyDoc } from '../editor/editor';
 import { commandOf } from '../editor/keymap';
 import { IS_MAC, bindingOf, isRecording, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
-import { activeColors, bridge, setActiveColor, type UpdateInfo } from '../editor/host';
+import { activeColors, bridge, setActiveColor, type HistoryVersionMeta, type UpdateInfo } from '../editor/host';
+import { historyManager } from '../editor/version-history';
 import { ago, releaseNotes } from './update';
 import { HIGHLIGHTS, schema, type ParaStyle } from '../editor/schema';
 import { buildOutline, currentItem, readWords, type OutlineItem } from '../editor/outline';
@@ -24,7 +25,7 @@ import type { FileHit } from './file-search';
 import { clearFind, findInfo, requestFind, setQuery as setFindQuery } from '../editor/find';
 import { readSetting } from '../editor/tools';
 import { findOrderSetting } from '../editor/nav-keys';
-import { isReading, toggleRead } from '../editor/read';
+import { READ_ALLOW_META, isReading, toggleRead } from '../editor/read';
 import { Home } from './Home';
 import './display'; // the display settings (fonts, sizes, root classes) apply at startup
 import './theme'; // so does the saved theme (Settings and the command center, which also import it, load later)
@@ -44,6 +45,17 @@ import { track, type DocSource } from './analytics';
 import { readJson, safeSet } from './storage';
 import { RAIL_MAX, RAIL_MIN, RAIL_NAMES, loadRail, railMax, railWidth, saveRail } from './rail';
 import { reducedMotion } from './motion';
+import { ParadigmStrip } from './ParadigmStrip';
+import type { DebateTab } from './DebateDrawer';
+import type { DebateAuthStatus, JudgeCandidate, ParadigmLookupResult, TabroomRound } from '../debate/types';
+import { defaultSpeechForSide, formatSpeechDocName } from '../debate/naming';
+import {
+  friendlyDebateError,
+  getActiveRound,
+  getParadigmStripHidden,
+  setActiveRound as persistActiveRound,
+  setParadigmStripHidden as persistParadigmStripHidden,
+} from '../debate/state';
 
 // Settings, the command center and file search load the first time they open (and in the background once the
 // app is up), so the first screen downloads and starts less code; so does the .docx code (files.ts)
@@ -52,18 +64,20 @@ function later<T extends { open: boolean }>(load: () => Promise<ComponentType<T>
   // a failed load (offline, a newer build's chunk names) is tried again on the next open
   const preload = () => (loading ??= load().then((c) => { C = c; }, (e) => { loading = null; throw e; }));
   /** Mounts the component the first time `open` is true, and keeps it after (its closing animation needs it). */
-  function Later(props: T) {
+  const Later = memo(function Later(props: T) {
     const ever = useRef(false), [, loaded] = useState(0);
     if (props.open) ever.current = true;
     useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); });
     return ever.current && C ? <C {...props} /> : null;
-  }
+  }, (prev, next) => !prev.open && !next.open);
   return Object.assign(Later, { preload });
 }
 const Settings = later(() => import('./Settings').then((m) => m.Settings));
 const CommandCenter = later(() => import('./CommandCenter').then((m) => m.CommandCenter));
 const Palette = later(() => import('./Palette').then((m) => m.Palette));
-export const prefetch = () => Promise.all([Settings.preload(), CommandCenter.preload(), Palette.preload(), import('../docx/import'), import('../docx/export')]).catch(() => {}); // a miss loads again when used
+const DebateDrawer = later(() => import('./DebateDrawer').then((m) => m.DebateDrawer));
+const VersionHistory = later(() => import('./VersionHistory').then((m) => m.VersionHistory));
+export const prefetch = () => Promise.all([Settings.preload(), CommandCenter.preload(), Palette.preload(), DebateDrawer.preload(), import('../docx/import'), import('../docx/export')]).catch(() => {}); // a miss loads again when used
 
 const MODE_NAME: Record<SaveMode, string> = { asis: '', send: 'send doc', read: 'read doc', marked: 'marked doc' };
 const MODE_PREFIX = { send: P.prefixSend, read: P.prefixRead, marked: P.prefixMarked };
@@ -82,7 +96,7 @@ function sendPressed(e: KeyboardEvent) {
   return pressed(e, k) || (k !== bindingOf('sendToSpeech')?.key && norm(recordKey(e) ?? '') === norm(k)) || (!!e.getModifierState?.('AltGraph') && e.key === k)
     || (k === '`' && e.key === 'Dead' && e.code === 'Backquote' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey);
 }
-const APP_IDS = ['search', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'close', 'nextDoc', 'prevDoc', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset'];
+const APP_IDS = ['search', 'commands', 'save', 'saveAs', 'find', 'open', 'new', 'close', 'nextDoc', 'prevDoc', 'home', 'settings', 'outline', 'zoomIn', 'zoomOut', 'zoomReset', 'versionHistory'];
 
 // Above this size the JSON copy takes tens of ms and won't fit in browser storage anyway.
 const AUTOSAVE_MAX = 400_000;
@@ -93,8 +107,35 @@ const AUTOSAVE_MEDIA_MAX = 3_000_000;
 type Backup = { meta: DocMeta; doc: PMNode; active: boolean; dirty?: boolean; speech?: boolean };
 type Json = { type?: string; attrs?: Record<string, unknown>; content?: Json[] };
 const MEDIA_REF = 'falcon-media:';
-/** A doc's JSON with each picture's data kept once in `media` (a file can use one logo hundreds of times). */
-function packDoc(doc: PMNode, media: string[], index: Map<string, number>): Json {
+const packedCache = new WeakMap<PMNode, { packed: Json; media: string[] }>();
+const mediaSizeCache = new WeakMap<PMNode, number>();
+const EMPTY_NUMBERS: string[] = [];
+
+type SelState = ReturnType<typeof selectionState>;
+type TickSig = { str: string; numbers: string[]; find: unknown };
+function computeTickSig(state: EditorState, sel: SelState, findOpen: boolean): TickSig {
+  let marksKey = '';
+  if (sel.marks.size === 1) {
+    for (const m of sel.marks) marksKey = m;
+  } else if (sel.marks.size > 1) {
+    marksKey = [...sel.marks].sort().join(',');
+  }
+  const brush = brushKey.getState(state)?.kind ?? '';
+  const read = isReading(state) ? '1' : '0';
+  return {
+    str: `${sel.style}|${marksKey}|${sel.size ?? ''}|${sel.selWords}|${brush}|${read}`,
+    numbers: outlineNumbers(state),
+    find: findOpen ? findInfo(state) : null,
+  };
+}
+function sameTickSig(a: TickSig | null, b: TickSig): boolean {
+  return a !== null && a.str === b.str && a.numbers === b.numbers && a.find === b.find;
+}
+
+function packSingleDoc(doc: PMNode): { packed: Json; media: string[] } {
+  const cached = packedCache.get(doc);
+  if (cached) return cached;
+  const media: string[] = [], index = new Map<string, number>();
   const walk = (n: Json) => {
     if (n.type === 'image' && typeof n.attrs?.src === 'string' && n.attrs.src.startsWith('data:')) {
       let i = index.get(n.attrs.src);
@@ -103,9 +144,52 @@ function packDoc(doc: PMNode, media: string[], index: Map<string, number>): Json
     }
     n.content?.forEach(walk);
   };
-  const json = doc.toJSON() as Json;
-  walk(json);
-  return json;
+  const packed = doc.toJSON() as Json;
+  walk(packed);
+  const res = { packed, media };
+  packedCache.set(doc, res);
+  return res;
+}
+function remapMediaRefs(n: Json, map: number[]): Json {
+  let attrs = n.attrs;
+  let changed = false;
+  if (n.type === 'image' && typeof attrs?.src === 'string' && attrs.src.startsWith(MEDIA_REF)) {
+    const oldIdx = Number(attrs.src.slice(MEDIA_REF.length));
+    const newIdx = map[oldIdx];
+    if (newIdx !== oldIdx) {
+      attrs = { ...attrs, src: `${MEDIA_REF}${newIdx}` };
+      changed = true;
+    }
+  }
+  let content = n.content;
+  if (content) {
+    let childChanged = false;
+    const nextContent = content.map((c) => {
+      const nc = remapMediaRefs(c, map);
+      if (nc !== c) childChanged = true;
+      return nc;
+    });
+    if (childChanged) {
+      content = nextContent;
+      changed = true;
+    }
+  }
+  return changed ? { ...n, ...(attrs !== undefined ? { attrs } : {}), ...(content !== undefined ? { content } : {}) } : n;
+}
+/** A doc's JSON with each picture's data kept once in `media` (a file can use one logo hundreds of times). */
+function packDoc(doc: PMNode, media: string[], index: Map<string, number>): Json {
+  const entry = packSingleDoc(doc);
+  if (!entry.media.length) return entry.packed;
+  const map: number[] = new Array(entry.media.length);
+  let identity = true;
+  for (let i = 0; i < entry.media.length; i++) {
+    const src = entry.media[i];
+    let gi = index.get(src);
+    if (gi === undefined) { gi = media.push(src) - 1; index.set(src, gi); }
+    map[i] = gi;
+    if (gi !== i) identity = false;
+  }
+  return identity ? entry.packed : remapMediaRefs(entry.packed, map);
 }
 function unpackDoc(json: Json, media: string[] | undefined): Json {
   if (!media) return json;
@@ -119,12 +203,15 @@ function unpackDoc(json: Json, media: string[] | undefined): Json {
 }
 /** Characters of picture data a doc holds, each picture counted once. */
 function mediaSize(doc: PMNode): number {
+  const cached = mediaSizeCache.get(doc);
+  if (cached !== undefined) return cached;
   const seen = new Set<string>();
   let n = 0;
   doc.descendants((node) => {
     if (node.type.name === 'image' && !seen.has(node.attrs.src)) { seen.add(node.attrs.src); n += node.attrs.src.length; }
     return true;
   });
+  mediaSizeCache.set(doc, n);
   return n;
 }
 /** Crash-recovery copy of the open doc and every unsaved one. Docs too big to keep are left out;
@@ -231,10 +318,93 @@ export function App() {
   const [settingsPage, setSettingsPage] = useState<string | undefined>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [ccOpen, setCcOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyInit, setHistoryInit] = useState<{ versionId?: string | null; nameNow?: boolean }>({});
   const [settingsQuery, setSettingsQuery] = useState<string | undefined>();
+  // Tabroom & openCaselist integration state
+  const [activeRound, setActiveRoundState] = useState<TabroomRound | null>(getActiveRound);
+  const activeRoundRef = useRef(activeRound);
+  activeRoundRef.current = activeRound;
+  const [stripHidden, setStripHiddenState] = useState<boolean>(getParadigmStripHidden);
+  const [debateOpen, setDebateOpen] = useState(false);
+  const [debateTab, setDebateTab] = useState<DebateTab>('round');
+  const [debateLoggedIn, setDebateLoggedIn] = useState(false);
+  const [scoutRequest, setScoutRequest] = useState<{ opponent: string; nonce: number } | null>(null);
+  const [activeParadigm, setActiveParadigm] = useState<ParadigmLookupResult | null>(null);
+  const [paradigmLoading, setParadigmLoading] = useState(false);
+  const [paradigmError, setParadigmError] = useState<string | null>(null);
+  const [paradigmNonce, setParadigmNonce] = useState(0);
+  const paradigmRefreshRef = useRef(false);
+
+  const updateActiveRound = useCallback((r: TabroomRound | null) => {
+    setActiveRoundState(r);
+    persistActiveRound(r);
+  }, []);
+  const updateStripHidden = useCallback((h: boolean) => {
+    setStripHiddenState(h);
+    persistParadigmStripHidden(h);
+  }, []);
+  const handleDebateAuthChange = useCallback((status: DebateAuthStatus) => {
+    setDebateLoggedIn(!!status.loggedIn);
+  }, []);
+  useEffect(() => {
+    if (!bridge.debate) return;
+    void bridge.debate.authStatus().then((r) => {
+      if (r.ok) setDebateLoggedIn(!!r.loggedIn);
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    const judgeName = activeRound?.judge?.trim() ?? '';
+    const judgeId = activeRound?.judgeId ?? undefined;
+    if (!activeRound || (!judgeName && !judgeId)) {
+      setActiveParadigm(null);
+      setParadigmError(null);
+      setParadigmLoading(false);
+      return;
+    }
+    if (!bridge.debate) {
+      setActiveParadigm(null);
+      setParadigmError(null);
+      setParadigmLoading(false);
+      return;
+    }
+    let live = true;
+    const refresh = paradigmRefreshRef.current;
+    paradigmRefreshRef.current = false;
+    setParadigmLoading(true);
+    setParadigmError(null);
+    void bridge.debate.getParadigm({ name: judgeName || undefined, judgeId, refresh }).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setActiveParadigm(null);
+        setParadigmError(friendlyDebateError(r.error, r.message));
+      } else {
+        setActiveParadigm(r.paradigm);
+        setParadigmError(null);
+      }
+    }).catch((e) => {
+      if (!live) return;
+      setActiveParadigm(null);
+      setParadigmError((e as Error).message || 'Could not load judge paradigm.');
+    }).finally(() => {
+      if (live) setParadigmLoading(false);
+    });
+    return () => { live = false; };
+  }, [activeRound?.judge, activeRound?.judgeId, paradigmNonce]);
+  const selectJudgeCandidate = useCallback((c: JudgeCandidate) => {
+    const cur = activeRoundRef.current;
+    if (!cur) return;
+    updateActiveRound({ ...cur, judge: c.name, judgeId: c.id });
+  }, [updateActiveRound]);
+  const refreshParadigm = useCallback(() => {
+    paradigmRefreshRef.current = true;
+    setParadigmNonce((n) => n + 1);
+  }, []);
   // the open warning dialog, if any: everything else waits for it
   const [ask, setAsk] = useState<Ask | null>(null);
-  const [saveAsName, setSaveAsName] = useState<string | null>(null); // the Save As dialog is up, offering this name
+  const [saveAsTarget, setSaveAsTarget] = useState<{ docId: number; name: string } | null>(null); // the Save As dialog is up, bound to this doc
+  const saveAsRef = useRef(saveAsTarget);
+  saveAsRef.current = saveAsTarget;
   const askRef = useRef(ask);
   askRef.current = ask;
   const confirmAsk = useCallback((a: Omit<Ask, 'done'>) => new Promise<boolean>((resolve) => {
@@ -242,15 +412,52 @@ export function App() {
     setAsk({ ...a, done: (yes) => { setAsk(null); resolve(yes); } });
   }), []);
   const [recents, setRecents] = useState<Recent[]>(loadRecents);
+  const recentsRef = useRef(recents);
+  recentsRef.current = recents;
+  const clearedRecentsRef = useRef<Recent[] | null>(null);
   const [curItem, setCurItem] = useState(-1); // the outline row to light (see measureRead)
   const findRef = useRef<HTMLInputElement>(null);
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
+  const showOutlineRef = useRef(showOutline);
+  showOutlineRef.current = showOutline;
+  const outlineRef = useRef<OutlineItem[]>([]);
   const lastDoc = useRef<PMNode | null>(null);
+  const lastTickSigRef = useRef<TickSig | null>(null);
+  const lastSelRef = useRef<{ state: EditorState; sel: SelState } | null>(null);
+  const measureRafRef = useRef(0);
+  const lastParaIndexRef = useRef(-1);
+  const savingDocsRef = useRef(new Set<number>());
   // each doc as it was last opened or saved: an edit that puts it back the same makes it clean again
   const savedDocs = useRef(new Map<number, PMNode>());
   const isDirty = (id: number, doc: PMNode) => {
     const saved = savedDocs.current.get(id);
     return !saved || saved.content.size !== doc.content.size || !saved.eq(doc);
   };
+
+  // The outline marks the block holding the cursor while the cursor is on screen (so an outline click
+  // or a click in the page marks what you clicked); scrolled away from it, the outline follows the
+  // scroll: the last heading above the reading line.
+  const measureRead = useCallback(() => {
+    measureRafRef.current = 0;
+    if (!showOutlineRef.current) return;
+    const v = viewRef.current, sc = scrollRef.current;
+    if (!v || !sc) return;
+    const box = sc.getBoundingClientRect(), head = v.state.selection.head;
+    const caret = v.coordsAtPos(head);
+    // stores the row index, not the position, so typing within a block doesn't re-render the app
+    const mark = (pos: number) => setCurItem(currentItem(outlineRef.current, pos));
+    if (caret.bottom > box.top && caret.top < box.bottom) { mark(head); return; }
+    const pm = v.dom.getBoundingClientRect(), top = box.top + 90;
+    if (pm.top > top) { mark(0); return; }
+    const hit = v.posAtCoords({ left: pm.left + 4, top: Math.min(top, pm.bottom - 2) });
+    mark(hit ? hit.pos : v.state.doc.content.size);
+  }, []);
+  const scheduleMeasure = useCallback(() => {
+    if (!showOutlineRef.current) return;
+    if (measureRafRef.current) cancelAnimationFrame(measureRafRef.current);
+    measureRafRef.current = requestAnimationFrame(measureRead);
+  }, [measureRead]);
 
   const patch = useCallback((id: number, p: Partial<OpenDoc>) => setDocs((ds) => ds.map((d) => (d.id === id ? { ...d, ...p } : d))), []);
 
@@ -294,7 +501,19 @@ export function App() {
     let saveTimer = 0, outlineTimer = 0;
     backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { if (!backup()) warnBig(); }), 800); };
     const view = createView(mountRef.current!, (v) => {
-      setTick((t) => t + 1);
+      const nextSel = selectionState(v.state);
+      lastSelRef.current = { state: v.state, sel: nextSel };
+      const sig = computeTickSig(v.state, nextSel, findOpenRef.current);
+      if (!sameTickSig(lastTickSigRef.current, sig)) {
+        lastTickSigRef.current = sig;
+        setTick((t) => t + 1);
+      }
+      const $head = v.state.selection.$head;
+      const paraIndex = $head.depth >= 1 ? $head.index(0) : -1;
+      if (paraIndex !== lastParaIndexRef.current) {
+        lastParaIndexRef.current = paraIndex;
+        scheduleMeasure();
+      }
       if (v.state.doc !== lastDoc.current) {
         lastDoc.current = v.state.doc;
         const id = activeRef.current;
@@ -305,17 +524,34 @@ export function App() {
         outlineTimer = window.setTimeout(() => setDocVersion((n) => n + 1), 150);
         backupSoon.current();
       }
-    }, doc);
+    }, doc, (tr) => {
+      const id = activeRef.current;
+      historyManager.recordTransaction(
+        id,
+        tr,
+        () => (activeRef.current === id ? viewRef.current?.state.doc ?? null : docsRef.current.find((d) => d.id === id)?.state?.doc ?? null),
+        () => {
+          const d = docsRef.current.find((x) => x.id === id);
+          return { name: d?.meta.name || 'Untitled', path: d?.meta.path };
+        }
+      );
+    });
     lastDoc.current = view.state.doc;
     if (!restored.length) savedDocs.current.set(1, view.state.doc);
     viewRef.current = view;
+    const initSel = selectionState(view.state);
+    lastSelRef.current = { state: view.state, sel: initSel };
+    lastTickSigRef.current = computeTickSig(view.state, initSel, false);
+    const $initHead = view.state.selection.$head;
+    lastParaIndexRef.current = $initHead.depth >= 1 ? $initHead.index(0) : -1;
     setTick(1);
+    scheduleMeasure();
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
-    return () => { mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); view.destroy(); };
+    return () => { mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); historyManager.pauseAll(); view.destroy(); };
   }, []);
 
   useEffect(() => { document.documentElement.style.setProperty('--zoom', String(zoom)); safeSet('falcon.zoom', String(zoom)); }, [zoom]);
@@ -385,6 +621,11 @@ export function App() {
     warnedBig.current = !backedUp; // the open message carries the warning
     setHomeOpen(false);
     v.focus();
+    const nextSel = selectionState(v.state);
+    lastSelRef.current = { state: v.state, sel: nextSel };
+    lastTickSigRef.current = computeTickSig(v.state, nextSel, false);
+    const $head = v.state.selection.$head;
+    lastParaIndexRef.current = $head.depth >= 1 ? $head.index(0) : -1;
     setTick((t) => t + 1);
     return backedUp;
   }, []);
@@ -421,9 +662,16 @@ export function App() {
     return show(id, createState(doc), 0);
   }, [show]);
 
+  const openVersionHistory = useCallback((opts?: { versionId?: string | null; nameNow?: boolean }) => {
+    setHomeOpen(false);
+    setHistoryInit(opts ?? {});
+    setHistoryOpen(true);
+  }, []);
+
   const dropDoc = useCallback((id: number) => {
     const list = docsRef.current, i = list.findIndex((d) => d.id === id);
     if (i < 0) return;
+    historyManager.onClose(id);
     setSpeechId((s) => (s === id ? null : s));
     savedDocs.current.delete(id);
     const rest = list.filter((x) => x.id !== id);
@@ -464,7 +712,16 @@ export function App() {
     if (source !== 'restore') track('doc_opened', { source }); // reopening last session's files isn't a user action
     if (pref(P.openDepth)) setDepth(pref(P.openDepth));
     flash(addDoc(r.doc, r.meta) ? `Opened ${r.meta.name}` : `Opened ${r.meta.name}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
-  }, [addDoc, switchTo, flash]);
+    const openedId = activeRef.current;
+    void historyManager.onOpen(openedId, r.doc, r.meta).then((hit) => {
+      if (hit && mounted.current) {
+        flash(
+          `Recovered ${hit.appliedSteps} unsaved edit${hit.appliedSteps === 1 ? '' : 's'} from a crashed session`,
+          { label: 'View history', run: () => openVersionHistory({ versionId: hit.version.id }) }
+        );
+      }
+    });
+  }, [addDoc, switchTo, flash, openVersionHistory]);
   const fileNew = useCallback(() => { track('doc_new'); addDoc(emptyDoc(), { name: 'Untitled' }); }, [addDoc]);
   const fileOpen = useCallback(async () => {
     try {
@@ -495,18 +752,30 @@ export function App() {
     catch (e) { openFailed(h.name, h.path, e); }
   }, [opened, fileOpen, switchTo, openFailed]);
   /**
-   * Write the active doc. As-Is is the document itself, so the open file takes its new name and path;
+   * Write the target doc (defaults to the active doc). As-Is is the document itself, so the open file takes its new name and path;
    * Send, Read and Marked docs are copies and the open file stays as it was.
    */
-  const writeDoc = useCallback(async (meta: DocMeta, mode: SaveMode, as: boolean) => {
-    const v = viewRef.current!;
-    const id = activeRef.current;
-    const saved = v.state.doc;
+  const pendingSaveRef = useRef(new Set<number>());
+  const writeDoc = useCallback(async (meta: DocMeta, mode: SaveMode, as: boolean, targetDocId?: number) => {
+    const id = targetDocId ?? activeRef.current;
+    if (savingDocsRef.current.has(id)) {
+      if (mode === 'asis' && !as) pendingSaveRef.current.add(id);
+      else flash('Still saving…');
+      return;
+    }
+    const saved = id === activeRef.current
+      ? viewRef.current?.state.doc
+      : docsRef.current.find((x) => x.id === id)?.state?.doc;
+    if (!saved) return;
     const out = docForMode(saved, mode);
     if (!out) { flash(mode === 'marked' ? 'No marked cards: mark one with red text first' : 'Nothing to save'); return; }
+    savingDocsRef.current.add(id);
+    let savedOk = false;
+    let nextMeta: DocMeta | null = null;
     try {
       const m = await saveDocument(out, meta, as);
       if (!m) return;
+      savedOk = true;
       track('doc_saved', { mode, save_as: as });
       // another tab on this file would overwrite it on Save: close it if clean, else keep its edits but unbind it.
       // dropDoc sets the tab list from a snapshot, so this runs before patch(id) below or it would undo the new path
@@ -515,29 +784,123 @@ export function App() {
         if (o.dirty) patch(o.id, { meta: { name: o.meta.name } }); else dropDoc(o.id);
       }
       if (mode !== 'asis') { flash(`Saved ${MODE_NAME[mode]} ${m.name}`); return; }
+      nextMeta = m;
       // typing during the save keeps the doc marked unsaved
-      const now = activeRef.current === id ? viewRef.current!.state.doc : docsRef.current.find((x) => x.id === id)?.state?.doc;
+      const now = activeRef.current === id ? viewRef.current?.state.doc : docsRef.current.find((x) => x.id === id)?.state?.doc;
       savedDocs.current.set(id, saved);
       patch(id, { meta: m, dirty: !!now && isDirty(id, now) });
       setRecents((list) => noteRecent(list, saved, m));
+      historyManager.onSave(id, saved, m);
       flash(`Saved ${m.name}`);
     } catch (e) { flash(`Couldn't save: ${(e as Error).message}`); }
+    finally {
+      savingDocsRef.current.delete(id);
+      const queued = pendingSaveRef.current.delete(id);
+      if (queued && savedOk) {
+        const d = docsRef.current.find((x) => x.id === id);
+        if (d) void writeDoc(nextMeta ?? d.meta, 'asis', false, id);
+      }
+    }
   }, [patch, flash, dropDoc]);
   /** Save writes the open file; Save As opens the dialog, which calls `saveCopy`. */
   const fileSave = useCallback(async (as = false) => {
     const d = docsRef.current.find((x) => x.id === activeRef.current)!;
-    if (as) { setSaveAsName(!d.meta.path && (d.meta.name || 'Untitled') === 'Untitled' ? newFileName() : d.meta.name); return; }
-    await writeDoc(d.meta, 'asis', false);
+    if (as) {
+      const name = !d.meta.path && (d.meta.name || 'Untitled') === 'Untitled' ? newFileName() : d.meta.name;
+      setSaveAsTarget({ docId: d.id, name });
+      return;
+    }
+    await writeDoc(d.meta, 'asis', false, d.id);
   }, [writeDoc]);
-  const saveCopy = (mode: SaveMode, name: string) => {
-    setSaveAsName(null);
+  const saveCopy = useCallback((mode: SaveMode, name: string) => {
+    const target = saveAsRef.current;
+    setSaveAsTarget(null);
     const prefix = mode !== 'asis' && pref(P.savePrefix) ? pref(MODE_PREFIX[mode]) : '';
-    void writeDoc({ name: copyName(mode, name, prefix) }, mode, true);
-  };
-  const closeSaveAs = useCallback(() => setSaveAsName(null), []);
+    void writeDoc({ name: copyName(mode, name, prefix) }, mode, true, target?.docId);
+  }, [writeDoc]);
+  const closeSaveAs = useCallback(() => setSaveAsTarget(null), []);
 
   const openFind = useCallback(() => { setHomeOpen(false); setFindOpen(true); setTimeout(() => { findRef.current?.focus(); findRef.current?.select(); }, 0); }, []);
   const zoomBy = useCallback((d: number) => setZoom((z) => Math.max(0.5, Math.min(3, +(z + d).toFixed(2)))), []);
+
+  const openBytesAsDoc = useCallback(async (bytes: Uint8Array, filename: string) => {
+    const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    if (!/\.docx$/i.test(filename) || !isZip) {
+      flash(`"${filename}" is not a .docx file and can't open in the editor.`);
+      return;
+    }
+    const { docxToDoc } = await import('../docx/import');
+    const doc = await docxToDoc(bytes);
+    const cleanName = filename.replace(/\.docx$/i, '') || 'Caselist Document';
+    if (pref(P.openDepth)) setDepth(pref(P.openDepth));
+    if (addDoc(doc, { name: cleanName })) flash(`Opened ${cleanName}`);
+    else flash(`Opened ${cleanName}. It's too big for crash recovery, so save often (${keyLabel('save')}).`);
+    void historyManager.onOpen(activeRef.current, doc, { name: cleanName });
+  }, [addDoc, flash]);
+
+  const autoSpeechName = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    if (pref(P.autoNameSpeech) && r) {
+      return formatSpeechDocName(r, { speech, template: pref(P.speechNameTemplate) });
+    }
+    return 'Speech';
+  }, []);
+
+  const uniqueDocName = (base: string, excludeId?: number) => {
+    const names = new Set(docsRef.current.filter((d) => d.id !== excludeId).map((d) => d.meta.name));
+    let candidate = base || 'Speech';
+    for (let n = 2; names.has(candidate); n++) candidate = `${base} ${n}`;
+    return candidate;
+  };
+
+  const createNamedSpeechDoc = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    const sp = speech ?? (r ? defaultSpeechForSide(r.side) : undefined);
+    const name = uniqueDocName(autoSpeechName(sp));
+    addDoc(emptyDoc(), { name });
+    const id = activeRef.current;
+    speechRef.current = id;
+    setSpeechId(id);
+    flash(`Created speech doc: ${name}`);
+  }, [addDoc, autoSpeechName, flash]);
+
+  const renameSpeechDoc = useCallback((speech?: string) => {
+    const r = activeRoundRef.current;
+    const sp = speech ?? (r ? defaultSpeechForSide(r.side) : undefined);
+    const targetId = speechRef.current ?? activeRef.current;
+    const targetDoc = docsRef.current.find((d) => d.id === targetId);
+    if (!targetDoc) return;
+    const name = uniqueDocName(autoSpeechName(sp), targetId);
+    patch(targetId, { meta: { ...targetDoc.meta, name } });
+    flash(`Renamed to ${name}`);
+  }, [autoSpeechName, patch, flash]);
+
+  const openDocSnapshot = useCallback((docId: number): PMNode | null => {
+    if (docId === activeRef.current) return viewRef.current?.state.doc ?? null;
+    return docsRef.current.find((d) => d.id === docId)?.state?.doc ?? null;
+  }, []);
+
+  const openDebate = useCallback((tab?: DebateTab) => {
+    if (tab) setDebateTab(tab);
+    setHomeOpen(false);
+    setDebateOpen(true);
+  }, []);
+
+  const scoutOpponent = useCallback((opponent: string) => {
+    setDebateTab('scout');
+    setHomeOpen(false);
+    setDebateOpen(true);
+    setScoutRequest({ opponent, nonce: Date.now() });
+  }, []);
+
+  const toggleParadigmStrip = useCallback(() => {
+    if (!activeRoundRef.current) {
+      openDebate('round');
+      flash('Pick or load a round first to show the Judge Paradigm Strip.');
+      return;
+    }
+    updateStripHidden(!stripHidden);
+  }, [openDebate, stripHidden, updateStripHidden, flash]);
 
   /** Send to speech: copy the selection (or the card or section at the caret) into the speech doc without leaving this file. */
   const sendToSpeech = useCallback(() => {
@@ -550,9 +913,7 @@ export function App() {
     let base = target?.state;
     if (!target || !base) {
       // the speech doc is made on the first send, beside this file, and stays in the background
-      const names = new Set(docsRef.current.map((d) => d.meta.name));
-      let name = 'Speech';
-      for (let n = 2; names.has(name); n++) name = `Speech ${n}`;
+      const name = uniqueDocName(autoSpeechName());
       target = { id: nextDocId++, meta: { name }, dirty: false, state: null, scroll: 0 };
       base = createState(emptyDoc());
       const made = target;
@@ -572,19 +933,37 @@ export function App() {
       undo(now, (tr) => { if (isView) viewRef.current!.dispatch(tr); else patch(id, { state: now.apply(tr), dirty: true }); });
     };
     flash(`Sent “${sent.label}” to ${speechName}`, { label: 'Undo', run: takeBack });
-  }, [flash, patch]);
+  }, [flash, patch, autoSpeechName]);
   const toggleSpeech = useCallback(() => {
     const here = activeRef.current;
     speechRef.current = speechRef.current === here ? null : here;
     setSpeechId(speechRef.current);
   }, []);
 
+  const getCurrentDoc = useCallback(() => viewRef.current?.state.doc ?? null, []);
+  const handleRestoreVersion = useCallback((restoredDoc: PMNode, version: HistoryVersionMeta) => {
+    const v = viewRef.current;
+    if (!v) return;
+    // Isolate restore as its own atomic undo step so Cmd+Z cleanly reverts only the restore
+    v.dispatch(closeHistory(v.state.tr));
+    const tr = closeHistory(v.state.tr.replaceWith(0, v.state.doc.content.size, restoredDoc.content).setMeta(READ_ALLOW_META, true));
+    tr.setSelection(TextSelection.atStart(tr.doc));
+    v.dispatch(tr.scrollIntoView());
+    v.focus();
+    flash(version.name ? `Restored “${version.name}”` : 'Restored previous version');
+  }, [flash]);
+
+  const handleCopyVersionToTab = useCallback((copiedDoc: PMNode, label: string) => {
+    addDoc(copiedDoc, { name: label });
+    flash(`Opened “${label}” in a new tab`);
+  }, [addDoc, flash]);
+
   // the Mac File menu (its shortcuts are labels only: the keys arrive here as usual)
   const menuRef = useRef<(c: string) => void>(() => {});
   // nothing swaps the document out behind Settings or during a read-mode speech
-  const locked = () => settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || (!!viewRef.current && isReading(viewRef.current.state));
+  const locked = () => settingsRef.current || historyRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || (!!viewRef.current && isReading(viewRef.current.state));
   menuRef.current = (c) => {
-    if (askRef.current || saveAsRef.current) return; // a warning or Save As is up: it gets answered first
+    if (askRef.current || saveAsRef.current || historyRef.current) return; // a warning, Save As or Version History is up
     if (paletteRef.current || ccRef.current) return; // file search or the command center is up: it gets closed first
     if (c === 'settings') { setSettingsOpen(true); return; }
     if (locked() && c !== 'save' && c !== 'saveAs') return;
@@ -614,8 +993,9 @@ export function App() {
     else if (id === 'zoomOut') zoomBy(-0.1);
     else if (id === 'zoomReset') setZoom(1);
     else if (id === 'commands') setCcOpen((o) => !o);
+    else if (id === 'versionHistory') openVersionHistory();
     else if (id === 'sendToSpeech') sendToSpeech();
-  }, [fileSave, fileOpen, fileNew, openFind, closeDoc, cycle, zoomBy, sendToSpeech]);
+  }, [fileSave, fileOpen, fileNew, openFind, closeDoc, cycle, zoomBy, sendToSpeech, openVersionHistory]);
 
   // app-level shortcuts
   useEffect(() => {
@@ -626,8 +1006,14 @@ export function App() {
       if (askRef.current) { if (e.ctrlKey || e.metaKey) e.preventDefault(); return; }
       // Save As is up: its name field keeps text editing keys, nothing else
       if (saveAsRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
+      // Version History overlay is modal: allow copy/select/editing in its inputs, block background shortcuts
+      if (historyRef.current) {
+        const modKey = IS_MAC ? e.metaKey : e.ctrlKey;
+        if (modKey && !/^[acvxz]$/i.test(e.key)) e.preventDefault();
+        return;
+      }
       // Send to speech (` unless changed in Settings), so the page can't type that key (AltGr layouts too: their character arrives with Ctrl+Alt held). Boxes with their own text field keep it.
-      if (sendPressed(e) && !settingsRef.current && !e.isComposing && !homeRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !(viewRef.current && isReading(viewRef.current.state))) {
+      if (sendPressed(e) && !settingsRef.current && !e.isComposing && !homeRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) && !(viewRef.current && isReading(viewRef.current.state))) {
         e.preventDefault(); e.stopPropagation();
         if (!e.repeat) sendToSpeech();
         return;
@@ -664,48 +1050,37 @@ export function App() {
   const homeRef = useRef(homeOpen);
   homeRef.current = homeOpen;
   const settingsRef = useRef(settingsOpen);
-  const saveAsRef = useRef(saveAsName);
-  saveAsRef.current = saveAsName;
   settingsRef.current = settingsOpen;
   const paletteRef = useRef(paletteOpen);
   paletteRef.current = paletteOpen;
   const ccRef = useRef(ccOpen);
   ccRef.current = ccOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !ask && saveAsName === null && !paletteOpen && !ccOpen && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, ask, saveAsName, paletteOpen, ccOpen]);
+  const historyRef = useRef(historyOpen);
+  historyRef.current = historyOpen;
+  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsTarget === null && !paletteOpen && !ccOpen && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsTarget, paletteOpen, ccOpen]);
 
-  const sel = useMemo(() => (view ? selectionState(view.state) : null), [view, tick]);
+  const sel = useMemo(() => {
+    if (!view) return null;
+    return lastSelRef.current?.state === view.state ? lastSelRef.current.sel : selectionState(view.state);
+  }, [view, tick]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const outline = useMemo(() => (view ? buildOutline(view.state.doc) : []), [view, docVersion]);
-  const outlineRef = useRef(outline);
   outlineRef.current = outline;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const words = useMemo(() => (view ? readWords(view.state.doc) : 0), [view, docVersion]);
   const brush = view ? brushKey.getState(view.state)?.kind ?? null : null;
 
-  // The outline marks the block holding the cursor while the cursor is on screen (so an outline click
-  // or a click in the page marks what you clicked); scrolled away from it, the outline follows the
-  // scroll: the last heading above the reading line.
-  const measureRead = useCallback(() => {
-    const v = viewRef.current, sc = scrollRef.current;
-    if (!v || !sc) return;
-    const box = sc.getBoundingClientRect(), head = v.state.selection.head;
-    const caret = v.coordsAtPos(head);
-    // stores the row index, not the position, so typing within a block doesn't re-render the app
-    const mark = (pos: number) => setCurItem(currentItem(outlineRef.current, pos));
-    if (caret.bottom > box.top && caret.top < box.bottom) { mark(head); return; }
-    const pm = v.dom.getBoundingClientRect(), top = box.top + 90;
-    if (pm.top > top) { mark(0); return; }
-    const hit = v.posAtCoords({ left: pm.left + 4, top: Math.min(top, pm.bottom - 2) });
-    mark(hit ? hit.pos : v.state.doc.content.size);
-  }, []);
   useEffect(() => {
     const sc = scrollRef.current!;
-    let raf = 0;
-    const on = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(measureRead); };
-    sc.addEventListener('scroll', on, { passive: true });
-    return () => { sc.removeEventListener('scroll', on); cancelAnimationFrame(raf); };
-  }, [measureRead]);
-  useEffect(() => { requestAnimationFrame(measureRead); }, [docVersion, zoom, tick, measureRead]);
+    sc.addEventListener('scroll', scheduleMeasure, { passive: true });
+    return () => {
+      sc.removeEventListener('scroll', scheduleMeasure);
+      if (measureRafRef.current) { cancelAnimationFrame(measureRafRef.current); measureRafRef.current = 0; }
+    };
+  }, [scheduleMeasure]);
+  useEffect(() => {
+    if (showOutline) scheduleMeasure();
+  }, [docVersion, zoom, showOutline, scheduleMeasure]);
   const cur = outline.length ? Math.max(0, Math.min(curItem, outline.length - 1)) : -1;
 
   const jump = useCallback((stale: OutlineItem, index: number) => {
@@ -721,23 +1096,27 @@ export function App() {
   // Find and Replace and find-by-position keys live in the editor keymap and ask for the bar here
   useEffect(() => { addEventListener('falcon-find', openFind); return () => removeEventListener('falcon-find', openFind); }, [openFind]);
 
-  const colorButton = (kind: 'highlight' | 'shading') => {
+  const colorButton = useCallback((kind: 'highlight' | 'shading') => {
     const v = viewRef.current;
     if (!v) return;
     if (v.state.selection.empty) {
       // nothing selected: arm (or disarm) the paintbrush
-      v.dispatch(v.state.tr.setMeta(brushKey, brush === kind ? null : kind));
+      const curBrush = brushKey.getState(v.state)?.kind ?? null;
+      v.dispatch(v.state.tr.setMeta(brushKey, curBrush === kind ? null : kind));
       v.focus();
     } else run(commandOf(kind));
-  };
+  }, [run]);
 
   const ink = activeColors.highlight === null ? '#00e5ff' : HIGHLIGHTS[activeColors.highlight] ?? activeColors.highlight;
   const reading = view ? isReading(view.state) : false;
   const name = meta.name || 'Untitled';
-  const docList = docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId }));
+  const docList = useMemo(
+    () => docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId })),
+    [docs, speechId]
+  );
 
   // ---- settings that act on the app (the rest act through CSS or in the editor) ----
-  const [, setPrefTick] = useState(0);
+  const [prefTick, setPrefTick] = useState(0);
   useEffect(() => onPrefs(() => setPrefTick((t) => t + 1)), []); // redraw: word-count speeds, recents, the timer
   useEffect(() => { track('app_opened'); whenIdle(() => void prefetch()); }, []);
   // Opens by path run one at a time: two at once both read the tab list before either adds its tab,
@@ -782,12 +1161,50 @@ export function App() {
 
   // what the command center can reach: every app action, the editor, and the state Settings shows
   const openSettingsAt = useCallback((page: string, query?: string) => { setSettingsPage(page); setSettingsQuery(query); setSettingsOpen(true); }, []);
-  const ccCtx: Ctx = {
+  const onPickColor = useCallback((kind: 'highlight' | 'shading', c: string | null) => {
+    setActiveColor(kind, c);
+    setTick((t) => t + 1);
+    const v = viewRef.current;
+    if (v && !v.state.selection.empty) run(commandOf(kind));
+  }, [run]);
+  const onReadToolbar = useCallback(() => run(toggleRead), [run]);
+  const onReadTools = useCallback(() => { setHomeOpen(false); run(toggleRead); }, [run]);
+  const onOutlineToggle = useCallback(() => { setHomeOpen(false); setShowOutline((s) => !s); }, []);
+  const onHomeToggle = useCallback(() => setHomeOpen((h) => !h), []);
+  const onSettingsToggle = useCallback(() => setSettingsOpen((s) => !s), []);
+  const onDebateToggle = useCallback(() => { setDebateOpen((o) => { if (!o) setHomeOpen(false); return !o; }); }, []);
+  const onFileOpen = useCallback(() => { void fileOpen(); }, [fileOpen]);
+  const onFileSave = useCallback((as: boolean) => { void fileSave(as); }, [fileSave]);
+  const onOpenRecent = useCallback((r: Recent) => { void openRecent(r); }, [openRecent]);
+  const onOpenHit = useCallback((h: FileHit) => { void openHit(h); }, [openHit]);
+  const onClearRecents = useCallback((keep: Recent[] | null) => {
+    if (!keep) {
+      clearedRecentsRef.current = recentsRef.current;
+      setRecents([]);
+    } else {
+      const restore = clearedRecentsRef.current ?? keep;
+      clearedRecentsRef.current = null;
+      setRecents((cur) => [...cur, ...restore.filter((k) => !cur.some((c) => c.name === k.name && c.path === k.path))]);
+    }
+  }, []);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const openSearchSettings = useCallback(() => { setSettingsPage('search'); setSettingsOpen(true); }, []);
+  const closeCc = useCallback(() => setCcOpen(false), []);
+  const closeSettings = useCallback(() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }, []);
+  const closeVersionHistory = useCallback(() => { setHistoryOpen(false); setHistoryInit({}); }, []);
+  const closeDebate = useCallback(() => setDebateOpen(false), []);
+  const closeFind = useCallback(() => setFindOpen(false), []);
+  const onHideStrip = useCallback(() => updateStripHidden(true), [updateStripHidden]);
+  const onHighlightSetting = useCallback((c: string) => { setActiveColor('highlight', c); setTick((t) => t + 1); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const visibleRecents = useMemo(() => recents.slice(0, pref(P.recentCount)), [recents, prefTick]);
+
+  const ccCtx: Ctx = useMemo(() => ({
     view, zoom, setZoom, depth, setDepth, showOutline, setShowOutline, speechMin, setSpeechMin,
     run: (cmd) => { const v = viewRef.current; if (!v) return false; setHomeOpen(false); return cmd(v.state, v.dispatch, v); },
     app: appCommand,
     blocked: (id) => (SWAPS.includes(id) || id === 'sendToSpeech') && reading,
-    highlight: activeColors.highlight, setHighlight: (c) => { setActiveColor('highlight', c); setTick((t) => t + 1); },
+    highlight: activeColors.highlight, setHighlight: onHighlightSetting,
     isSpeech: speechId === activeId, toggleSpeech,
     jump: (i) => { const v = viewRef.current; const it = v && buildOutline(v.state.doc)[i]; if (it) { setHomeOpen(false); jump(it, i); } },
     peek: (i) => { const v = viewRef.current, it = outlineRef.current[i]; if (v && it && it.pos < v.state.doc.content.size) scrollToPos(v, it.pos); },
@@ -800,19 +1217,33 @@ export function App() {
       requestAnimationFrame(() => { if (findRef.current) findRef.current.value = text; });
     },
     openSettings: openSettingsAt,
-    docs: docList, recents, openFile: (h) => void openHit(h),
-  };
+    openVersionHistory,
+    openDebate,
+    newRoundSpeechDoc: () => createNamedSpeechDoc(),
+    toggleParadigmStrip,
+    activeDocId: activeId,
+    docs: docList, recents, openFile: onOpenHit,
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [view, zoom, depth, showOutline, speechMin, reading, activeColors.highlight, onHighlightSetting, speechId, activeId, toggleSpeech, appCommand, jump, openFind, openSettingsAt, openVersionHistory, openDebate, createNamedSpeechDoc, toggleParadigmStrip, docList, recents, onOpenHit]);
   const saveScroll = useCallback(() => {
-    const sc = scrollRef.current, top = sc?.scrollTop ?? 0;
-    return () => { stopScroll(); if (sc) sc.scrollTop = top; };
+    const sc = scrollRef.current, top = sc?.scrollTop ?? 0, docId = activeRef.current;
+    return () => {
+      if (activeRef.current !== docId) return;
+      stopScroll();
+      if (sc) sc.scrollTop = top;
+    };
   }, []);
 
-  const modal = settingsOpen || paletteOpen || ccOpen || !!ask || saveAsName !== null;
+  const modal = settingsOpen || historyOpen || paletteOpen || ccOpen || !!ask || saveAsTarget !== null;
+  const numbers = view ? outlineNumbers(view.state) : EMPTY_NUMBERS;
   return (
     <div className={`app${showOutline ? '' : ' no-outline'}`} style={{ '--ink': ink } as React.CSSProperties}>
       <div className="covered" inert={modal}>
-      <Rail home={homeOpen} settings={settingsOpen} docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc}
-        onHome={() => setHomeOpen((h) => !h)} onSettings={() => setSettingsOpen((s) => !s)} update={update} onUpdate={installUpdate} />
+      <Rail home={homeOpen} settings={settingsOpen} debate={debateOpen} debateActive={!!activeRound} debateLoggedIn={debateLoggedIn}
+        docs={docList} active={activeId} onSwitch={switchTo} onClose={closeDoc}
+        onHome={onHomeToggle} onSettings={onSettingsToggle}
+        onDebate={onDebateToggle}
+        update={update} onUpdate={installUpdate} prefTick={prefTick} />
       </div>
 
       <div className="covered" inert={homeOpen || modal}>
@@ -822,11 +1253,14 @@ export function App() {
         brush={brush}
         onColor={colorButton}
         onSend={sendToSpeech}
-        onPick={(kind, c) => { setActiveColor(kind, c); setTick((t) => t + 1); const v = viewRef.current; if (v && !v.state.selection.empty) run(commandOf(kind)); }}
+        onPick={onPickColor}
         flash={flash}
         reading={reading}
-        onRead={() => run(toggleRead)}
+        onRead={onReadToolbar}
         speechSeconds={speechMin * 60}
+        hlColor={activeColors.highlight}
+        shColor={activeColors.shading}
+        prefTick={prefTick}
       />
       </div>
 
@@ -834,23 +1268,41 @@ export function App() {
           drag area (which runs under these buttons) would swallow their clicks if they came first. */}
       <div className="covered" inert={modal}>
       <Tools outline={showOutline} reading={reading}
-        onNew={fileNew} onOpen={() => void fileOpen()} onSave={(as) => void fileSave(as)}
-        onFind={openFind} onOutline={() => { setHomeOpen(false); setShowOutline((s) => !s); }}
-        onRead={() => { setHomeOpen(false); run(toggleRead); }}
-        speech={speechId === activeId} onSpeech={toggleSpeech} />
+        onNew={fileNew} onOpen={onFileOpen} onSave={onFileSave}
+        onFind={openFind} onOutline={onOutlineToggle}
+        onRead={onReadTools}
+        speech={speechId === activeId} onSpeech={toggleSpeech} prefTick={prefTick} />
       </div>
 
       <div className="covered" inert={homeOpen || modal}>
 
       <OutlinePane active={activeId}
         shown={showOutline} items={outline} depth={depth} cur={cur}
-        numbers={view ? outlineNumbers(view.state) : []} getView={getView} onPeek={peek} flash={flash}
+        numbers={numbers} getView={getView} onPeek={peek} flash={flash}
         onDepth={setDepth} onJump={jump} />
 
-      <div ref={scrollRef} className="f-scroll" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); viewRef.current?.focus(); } }}>
-        <div className="page"><div ref={mountRef} /></div>
+      <div className="editor-col">
+        {activeRound && !stripHidden && !reading && !homeOpen && (
+          <ParadigmStrip
+            round={activeRound}
+            paradigm={activeParadigm}
+            loading={paradigmLoading}
+            error={paradigmError}
+            onSelectJudge={selectJudgeCandidate}
+            onRefreshParadigm={refreshParadigm}
+            onOpenDrawer={openDebate}
+            onScoutOpponent={scoutOpponent}
+            onNewSpeechDoc={createNamedSpeechDoc}
+            onRenameSpeechDoc={renameSpeechDoc}
+            onHide={onHideStrip}
+            flash={flash}
+          />
+        )}
+        <div ref={scrollRef} className="f-scroll" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); viewRef.current?.focus(); } }}>
+          <div className="page"><div ref={mountRef} /></div>
+        </div>
       </div>
-      {findOpen && view && <FindBar view={view} inputRef={findRef} flash={flash} onClose={() => setFindOpen(false)} />}
+      {findOpen && view && <FindBar view={view} inputRef={findRef} flash={flash} onClose={closeFind} />}
 
       <footer className="status">
         <span>Σ</span>
@@ -862,22 +1314,62 @@ export function App() {
         <button className="zoom" title={titled('Actual size', 'zoomReset', 'back to 100%')} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
         <button title={titled('Zoom in', 'zoomIn', 'make the page bigger')} onClick={() => zoomBy(0.1)}>+</button>
       </footer>
+      <DebateDrawer
+        open={debateOpen}
+        tab={debateTab}
+        onTab={setDebateTab}
+        onClose={closeDebate}
+        activeRound={activeRound}
+        onSetActiveRound={updateActiveRound}
+        paradigm={activeParadigm}
+        paradigmLoading={paradigmLoading}
+        paradigmError={paradigmError}
+        onSelectJudge={selectJudgeCandidate}
+        onRefreshParadigm={refreshParadigm}
+        stripHidden={stripHidden}
+        onToggleStrip={updateStripHidden}
+        loggedIn={debateLoggedIn}
+        onAuthChange={handleDebateAuthChange}
+        scoutRequest={scoutRequest}
+        docs={docList}
+        activeDocId={activeId}
+        speechDocId={speechId}
+        getDocNode={openDocSnapshot}
+        onOpenBytes={openBytesAsDoc}
+        onNewSpeechDoc={createNamedSpeechDoc}
+        onRenameSpeechDoc={renameSpeechDoc}
+        flash={flash}
+      />
       </div>
 
       <div className="covered" inert={!!ask}>
-      <Home open={homeOpen} current={dirty || meta.path ? name : ''} recents={recents.slice(0, pref(P.recentCount))}
-        onNew={fileNew} onOpen={() => void fileOpen()} onRecent={(r) => void openRecent(r)}
-        onClear={(keep) => setRecents((cur) => (keep ? [...cur, ...keep.filter((k) => !cur.some((c) => c.name === k.name && c.path === k.path))] : []))} />
-      <Palette open={paletteOpen} onClose={() => setPaletteOpen(false)} docs={docList} recents={recents} onPick={(h) => void openHit(h)}
-        onSettings={() => { setSettingsPage('search'); setSettingsOpen(true); }} />
-      <CommandCenter open={ccOpen} onClose={() => setCcOpen(false)} ctx={ccCtx} flash={flash} saveScroll={saveScroll} />
-      <Settings open={settingsOpen} onClose={() => { setSettingsOpen(false); setSettingsPage(undefined); setSettingsQuery(undefined); }} startPage={settingsPage} startQuery={settingsQuery}
+      <Home open={homeOpen} current={dirty || meta.path ? name : ''} recents={visibleRecents}
+        onNew={fileNew} onOpen={onFileOpen} onRecent={onOpenRecent}
+        onClear={onClearRecents} />
+      <Palette open={paletteOpen} onClose={closePalette} docs={docList} recents={recents} onPick={onOpenHit}
+        onSettings={openSearchSettings} />
+      <CommandCenter open={ccOpen} onClose={closeCc} ctx={ccCtx} flash={flash} saveScroll={saveScroll} />
+      <Settings open={settingsOpen} onClose={closeSettings} startPage={settingsPage} startQuery={settingsQuery}
         zoom={zoom} onZoom={setZoom} speechMin={speechMin} onSpeechMin={setSpeechMin}
         showOutline={showOutline} onShowOutline={setShowOutline} depth={depth} onDepth={setDepth}
-        highlight={activeColors.highlight} onHighlight={(c) => { setActiveColor('highlight', c); setTick((t) => t + 1); }} />
+        highlight={activeColors.highlight} onHighlight={onHighlightSetting} />
+      <VersionHistory
+        open={historyOpen}
+        onClose={closeVersionHistory}
+        docId={activeId}
+        docName={name}
+        docPath={meta.path}
+        dirty={dirty}
+        getCurrentDoc={getCurrentDoc}
+        initialVersionId={historyInit.versionId}
+        initialNameMode={historyInit.nameNow}
+        onRestore={handleRestoreVersion}
+        onCopyToTab={handleCopyVersionToTab}
+        flash={flash}
+      />
       </div>
       <Confirm ask={ask} />
-      <SaveAs name={saveAsName} onSave={saveCopy} onClose={closeSaveAs} />
+      <SaveAs name={saveAsTarget?.name ?? null} onSave={saveCopy} onClose={closeSaveAs} />
       <div className={`toast${toast ? ' show' : ''}${toast?.action ? ' has-action' : ''}`} role="status">
         {toast?.msg}
         {toast?.action && <button onMouseDown={(e) => e.preventDefault()} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}
@@ -909,7 +1401,7 @@ const clock = (sec: number) => { const s = Math.round(sec); return `${Math.floor
 // ---------- the rail: Home, one button per open document, and Settings, down the far left ----------
 
 type DocRow = { id: number; name: string; path?: string; dirty: boolean; speech: boolean };
-function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onHome: () => void; onSettings: () => void; update: UpdateInfo | null; onUpdate: () => void }) {
+const Rail = memo(function Rail(props: { home: boolean; settings: boolean; debate: boolean; debateActive: boolean; debateLoggedIn: boolean; docs: DocRow[]; active: number; onSwitch: (id: number) => void; onClose: (id: number) => void; onHome: () => void; onSettings: () => void; onDebate: () => void; update: UpdateInfo | null; onUpdate: () => void; prefTick: number }) {
   // hovering the file icons slides the files panel out beside the rail, its rows level with the
   // icons, so it reads as the rail widening to show every name
   const [open, setOpen] = useState(false);
@@ -996,6 +1488,12 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
         </div>
       </aside>
       <div className="grow" />
+      <button className="fs-b" title="Tabroom & Caselist: rounds, judge paradigms, scouting, wiki search and disclosure"
+        aria-label="Tabroom & Caselist" data-on={props.debate || undefined} onClick={props.onDebate}>
+        <SvgIcon name="globe" />
+        <span className="lbl">Tabroom</span>
+        {(props.debateActive || props.debateLoggedIn) && <i className={`db-rail-dot${props.debateActive ? ' live' : ''}`} aria-hidden="true" />}
+      </button>
       {props.update && <UpdateButton u={props.update} onInstall={props.onUpdate} />}
       <button className="fs-b gear-b" title={titled('Settings', 'settings', 'highlight color, speech time, keys and more')} aria-label="Settings" data-on={props.settings || undefined} onClick={props.onSettings}><SvgIcon name="gear" /><span className="lbl">Settings</span></button>
       {resizable && <div className="rail-grip" role="separator" aria-orientation="vertical" aria-label="Rail width" tabIndex={0}
@@ -1004,10 +1502,10 @@ function Rail(props: { home: boolean; settings: boolean; docs: DocRow[]; active:
         onPointerDown={grab} onDoubleClick={() => resize(RAIL_MIN)} onKeyDown={step} />}
     </nav>
   );
-}
+});
 
 // the update button: lit while a downloaded update waits; hovering it shows what's new
-function UpdateButton({ u, onInstall }: { u: UpdateInfo; onInstall: () => void }) {
+const UpdateButton = memo(function UpdateButton({ u, onInstall }: { u: UpdateInfo; onInstall: () => void }) {
   const [open, setOpen] = useState(false);
   const [bottom, setBottom] = useState(0);
   const btn = useRef<HTMLButtonElement>(null);
@@ -1037,11 +1535,11 @@ function UpdateButton({ u, onInstall }: { u: UpdateInfo; onInstall: () => void }
       </div>
     </>
   );
-}
+});
 
 // ---------- the tools: file and view buttons in a row above the outline ----------
 
-function Tools(props: { outline: boolean; reading: boolean; speech: boolean; onNew: () => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void }) {
+const Tools = memo(function Tools(props: { outline: boolean; reading: boolean; speech: boolean; onNew: () => void; onOpen: () => void; onSave: (as: boolean) => void; onFind: () => void; onOutline: () => void; onRead: () => void; onSpeech: () => void; prefTick: number }) {
   const b = (icon: string, title: string, onClick: (e: React.MouseEvent) => void, on = false) => (
     <button className="fs-b" title={title} aria-label={parseTip(title).label} data-on={on || undefined} aria-pressed={on || undefined} onClick={onClick}><SvgIcon name={icon} /></button>
   );
@@ -1058,16 +1556,15 @@ function Tools(props: { outline: boolean; reading: boolean; speech: boolean; onN
       {b('mic', `Speech doc: make this file the speech doc, where ${keyOf('sendToSpeech') ? keyText(keyOf('sendToSpeech')) : 'Send'} sends the selection. Click again to unmark it`, props.onSpeech, props.speech)}
     </div>
   );
-}
+});
 
 // ---------- the top bar: the Classic layout, a two-row grid where each button previews its style ----------
 
-type SelState = ReturnType<typeof selectionState>;
 type PopKind = 'highlight' | 'shading' | 'font' | 'size' | 'doc' | 'card';
 const SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48];
 const SHADES = ['#D9D9D9', '#BFBFBF', '#F2F2F2', '#FFF2CC', '#FCE4D6', '#E2EFDA', '#DDEBF7', '#EDE7F6', '#FDE2E4', '#C6E0B4', '#BDD7EE', '#F8CBAD', '#FFE699', '#A9D08E', '#9BC2E6'];
 
-function Toolbar(props: { sel: SelState | null; run: (c: Command) => void; brush: string | null; onColor: (k: 'highlight' | 'shading') => void; onPick: (k: 'highlight' | 'shading', c: string | null) => void; flash: (m: string) => void; reading: boolean; onRead: () => void; onSend: () => void; speechSeconds: number }) {
+const Toolbar = memo(function Toolbar(props: { sel: SelState | null; run: (c: Command) => void; brush: string | null; onColor: (k: 'highlight' | 'shading') => void; onPick: (k: 'highlight' | 'shading', c: string | null) => void; flash: (m: string) => void; reading: boolean; onRead: () => void; onSend: () => void; speechSeconds: number; hlColor: string | null; shColor: string | null; prefTick: number }) {
   const { sel, run } = props;
   const SPEECH_SECONDS = props.speechSeconds;
   const [pop, setPop] = useState<{ kind: PopKind; x: number; y: number; origin: number } | null>(null);
@@ -1258,4 +1755,4 @@ function Toolbar(props: { sel: SelState | null; run: (c: Command) => void; brush
       )}
     </header>
   );
-}
+});

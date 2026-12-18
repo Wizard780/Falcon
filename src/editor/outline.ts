@@ -4,8 +4,14 @@ import { norm } from './find';
 
 export type OutlineItem = { pos: number; level: number; text: string; style: ParaStyle; cards: number; hasKids: boolean };
 
+const outlineCache = new WeakMap<PMNode, OutlineItem[]>();
+const docWordsCache = new WeakMap<PMNode, number>();
+const paraWordsCache = new WeakMap<PMNode, number>();
+
 /** Headings in document order, each with the number of cards (tags/analytics) under it. */
 export function buildOutline(doc: PMNode): OutlineItem[] {
+  const hit = outlineCache.get(doc);
+  if (hit) return hit;
   const items: OutlineItem[] = [];
   const stack: OutlineItem[] = [];
   doc.forEach((node, pos) => {
@@ -21,6 +27,7 @@ export function buildOutline(doc: PMNode): OutlineItem[] {
     stack.push(item);
     items.push(item);
   });
+  outlineCache.set(doc, items);
   return items;
 }
 
@@ -36,15 +43,28 @@ export function currentItem(items: OutlineItem[], pos: number): number {
 
 /** Words a reader would say: tags and analytics, cites, and highlighted body text (not pockets/hats/blocks). */
 export function readWords(doc: PMNode): number {
+  const hit = docWordsCache.get(doc);
+  if (hit !== undefined) return hit;
   let n = 0;
   doc.forEach((para) => {
-    // a table's highlighted and cited text is read too
-    if (!para.isTextblock) { para.descendants((p) => { if (p.isTextblock) n += bodyWords(p); return !p.isTextblock; }); return; }
-    const level = levelOf(para);
-    if (level === 4) { n += count(para.textContent); return; }
-    if (level > 0) return;
-    n += bodyWords(para);
+    let w = paraWordsCache.get(para);
+    if (w === undefined) {
+      // a table's highlighted and cited text is read too
+      if (!para.isTextblock) {
+        let tw = 0;
+        para.descendants((p) => { if (p.isTextblock) tw += bodyWords(p); return !p.isTextblock; });
+        w = tw;
+      } else {
+        const level = levelOf(para);
+        if (level === 4) w = count(para.textContent);
+        else if (level > 0) w = 0;
+        else w = bodyWords(para);
+      }
+      paraWordsCache.set(para, w);
+    }
+    n += w;
   });
+  docWordsCache.set(doc, n);
   return n;
 }
 function bodyWords(para: PMNode): number {
@@ -55,7 +75,23 @@ function bodyWords(para: PMNode): number {
   });
   return count(buf);
 }
-const count = (s: string) => (s.match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu) ?? []).length;
+const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu;
+function count(s: string): number {
+  let n = 0;
+  let inWord = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 128) return (s.match(WORD_RE) ?? []).length;
+    const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if (inWord) {
+      if (!alnum && c !== 39 && c !== 45 && c !== 46) inWord = false;
+    } else if (alnum) {
+      n++;
+      inWord = true;
+    }
+  }
+  return n;
+}
 
 /**
  * Outline search: the rows whose heading text contains the query, limited to one level when `level`
