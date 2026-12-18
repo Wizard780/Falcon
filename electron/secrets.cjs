@@ -320,4 +320,14 @@ function promptSecret({ BrowserWindow, parent, secrets, id, look, show = true, c
   });
 }
 
-module.exports = { createSecrets, askSecret, promptSecret, macMachineId, SECRET_NAMES: NAMES };
+module.exports = {
+  createSecrets,
+  askSecret,
+  promptSecret,
+  macMachineId,
+  encryptLocal,
+  decryptLocal,
+  isLocalVaultBlob,
+  VAULT_KEY_FILE,
+  SECRET_NAMES: NAMES,
+};

@@ -5,7 +5,10 @@ const TABROOM_LOGIN_URL = `${TABROOM_ORIGIN}/user/login/login.mhtml`;
 const TABROOM_LOGIN_SAVE_URL = `${TABROOM_ORIGIN}/user/login/login_save.mhtml`;
 const TABROOM_STUDENT_URL = `${TABROOM_ORIGIN}/user/student/index.mhtml`;
 const TABROOM_PARADIGM_URL = `${TABROOM_ORIGIN}/index/paradigm.mhtml`;
-const TABROOM_PARTITION = 'persist:falcon-tabroom';
+// Non-persistent (in-memory) partition: auth cookies are persisted exclusively in our encrypted
+// debate store (local AES-256-GCM vault on macOS, safeStorage elsewhere) so Chromium's on-disk
+// cookie store never prompts macOS Keychain for "<app> Safe Storage".
+const TABROOM_PARTITION = 'falcon-tabroom';
 const USER_AGENT = 'Falcon/0.1 (Debate Evidence Editor; polite-client)';
 
 const NAMED_ENTITIES = {
