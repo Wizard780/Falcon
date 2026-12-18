@@ -76,6 +76,7 @@ export interface CaselistTeam {
   label: string;
   debaters?: string[];
   names?: string[];
+  notes?: string;
 }
 
 export interface ParsedReport {
@@ -106,13 +107,25 @@ export interface CaselistCite {
   side: string;
   tournament: string;
   round: string;
+  opponent?: string;
+  judge?: string;
+  updated?: string | null;
+}
+
+export interface CaselistTeamData {
+  notes: string;
+  notesUpdatedBy?: string | null;
+  notesUpdatedAt?: string | null;
+  team?: CaselistTeam | null;
+  rounds: CaselistRound[];
+  cites: CaselistCite[];
 }
 
 export interface ScoutResult {
   caselist: CaselistItem | null;
   match: CaselistTeam | null;
   candidates: CaselistTeam[];
-  teamData?: { rounds: CaselistRound[]; cites: CaselistCite[] } | null;
+  teamData?: CaselistTeamData | null;
 }
 
 export interface WikiHit {
@@ -161,6 +174,7 @@ export interface WikiSearchProgress {
 
 export interface UploadRoundPayload {
   caselist: string;
+  event?: string;
   school: string;
   team: string;
   tournament: string;
@@ -178,6 +192,7 @@ export interface CaselistTarget {
   school: string;
   team: string;
   caselistLabel?: string;
+  caselistEvent?: string;
   schoolLabel?: string;
   teamLabel?: string;
 }
@@ -193,7 +208,7 @@ export interface DebateBridge {
   listSchools(caselist: string): Promise<DebateResult<{ schools: CaselistSchool[] }>>;
   listTeams(caselist: string, school: string, detailed?: boolean): Promise<DebateResult<{ teams: CaselistTeam[] }>>;
   scout(opts: { caselist?: string; opponent: string }): Promise<DebateResult<ScoutResult>>;
-  getTeam(opts: { caselist: string; school: string; team: string }): Promise<DebateResult<{ rounds: CaselistRound[]; cites: CaselistCite[] }>>;
+  getTeam(opts: { caselist: string; school: string; team: string; refresh?: boolean }): Promise<DebateResult<CaselistTeamData>>;
   searchTeams(opts: { caselist: string; query: string }): Promise<DebateResult<{ teams: CaselistTeam[] }>>;
   searchLocal(opts: { query: string; caselists?: string[] }): Promise<DebateResult<{ hits: WikiHit[]; totalIndexed: number }>>;
   syncIndex(opts: { caselist: string; year?: number }): Promise<DebateResult<{ recentCount: number; openevCount: number; totalIndexed: number }>>;

@@ -935,6 +935,7 @@ async function scoutOpponent(
       fullTeam = await getTeam(token, picked.best.caselist, picked.best.school, picked.best.name, {
         store,
         fetchImpl,
+        fallbackTeam: picked.best,
       });
     } catch {
       fullTeam = null;
@@ -951,7 +952,18 @@ async function scoutOpponent(
   };
 }
 
-// ---- Team Details (Rounds + Cites) & Local Index Population ----
+// ---- Team Details (Notes + Rounds + Cites) & Local Index Population ----
+
+function normalizeTeamNotes(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\r\n?/g, '\n').trim();
+}
+
+// Matches openCaselist's GET .../rounds SQL ordering (server/v1/controllers/rounds/getRounds.js):
+// tournament ascending (case-insensitive UCA), then round stage (prelims -> quads -> triples ->
+// doubles -> octas -> quarters -> semis -> finals -> other), then extracted unsigned round number
+// (with non-numeric rounds first, matching MySQL NULLS FIRST), then round label ascending.
+const CASELIST_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
 
 function roundRecencyValue(r) {
   const ts = Date.parse(r.updated_at || r.created_at || r.date || '');
@@ -960,30 +972,114 @@ function roundRecencyValue(r) {
   return Number.isFinite(idNum) ? idNum : 0;
 }
 
-function roundOrderWeight(roundStr) {
-  const s = String(roundStr || '').trim().toLowerCase();
-  if (/^f(inals?)?$/.test(s)) return 100;
-  if (/^s(emis?|f)?$/.test(s)) return 90;
-  if (/^q(uarters?|f)?$/.test(s)) return 80;
-  if (/^o(ctas?|f)?$/.test(s)) return 70;
-  if (/^d(oubles?|of)?$/.test(s)) return 60;
-  if (/^t(riples?)?$/.test(s)) return 50;
-  const num = s.match(/(\d+)/);
-  return num ? Number(num[1]) : 0;
+function caselistRoundStageRank(roundStr) {
+  const s = String(roundStr ?? '').trim().toLowerCase();
+  if (/^(r|rd|round)?[ .#-]*[0-9]+$/.test(s)) return 1;
+  if (/quad/.test(s)) return 2;
+  if (/trip/.test(s)) return 3;
+  if (/doub|dbl|^do$/.test(s)) return 4;
+  if (/oct|^of$/.test(s)) return 5;
+  if (/quar|qtr|^qf$/.test(s)) return 6;
+  if (/semi|^sf$/.test(s)) return 7;
+  if (/final|^f$/.test(s)) return 8;
+  return 9;
 }
 
-async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch } = {}) {
+function caselistRoundNumber(roundStr) {
+  const m = String(roundStr ?? '').match(/[0-9]+/);
+  return m ? Number(m[0]) : null;
+}
+
+function compareCaselistRounds(a, b) {
+  const tournA = String(a?.tournament ?? '');
+  const tournB = String(b?.tournament ?? '');
+  const tCmp = CASELIST_COLLATOR.compare(tournA, tournB);
+  if (tCmp !== 0) return tCmp;
+
+  const roundA = String(a?.round ?? '');
+  const roundB = String(b?.round ?? '');
+  const stageDiff = caselistRoundStageRank(roundA) - caselistRoundStageRank(roundB);
+  if (stageDiff !== 0) return stageDiff;
+
+  const numA = caselistRoundNumber(roundA);
+  const numB = caselistRoundNumber(roundB);
+  if (numA !== numB) {
+    if (numA === null) return -1;
+    if (numB === null) return 1;
+    return numA - numB;
+  }
+
+  return CASELIST_COLLATOR.compare(roundA, roundB);
+}
+
+function sortCaselistRounds(rounds) {
+  if (!Array.isArray(rounds)) return [];
+  return rounds.slice().sort(compareCaselistRounds);
+}
+
+async function getTeam(
+  token,
+  caselist,
+  school,
+  team,
+  { store, fetchImpl = fetch, refresh = false, fallbackTeam = null } = {}
+) {
   const c = String(caselist || '').trim();
   const s = String(school || '').trim();
   const t = String(team || '').trim();
   if (!c || !s || !t) throw new Error('missing_team_params');
 
+  const cacheKey = `${c.toLowerCase()}/${s.toLowerCase()}/${t.toLowerCase()}`;
+  if (!refresh && store && typeof store.getCache === 'function') {
+    const cached = await store.getCache('team', cacheKey);
+    if (cached && Array.isArray(cached.rounds) && Array.isArray(cached.cites)) {
+      return cached;
+    }
+  }
+
   const base = `/caselists/${encodeURIComponent(c)}/schools/${encodeURIComponent(s)}/teams/${encodeURIComponent(t)}`;
-  const [rawRounds, rawCites] = await Promise.all([
-    caselistJson(token, `${base}/rounds`, { fetchImpl }).catch(() => []),
-    caselistJson(token, `${base}/cites`, { fetchImpl }).catch(() => []),
+  const catchNonAuth = (fallback) => (err) => {
+    if (err && (err.message === 'login_expired' || err.message === 'not_logged_in')) throw err;
+    return fallback;
+  };
+
+  let teamOk = false;
+  let roundsOk = false;
+  let citesOk = false;
+
+  const [rawTeam, rawRounds, rawCites] = await Promise.all([
+    caselistJson(token, base, { fetchImpl })
+      .then((res) => { teamOk = true; return res; })
+      .catch(catchNonAuth(null)),
+    caselistJson(token, `${base}/rounds`, { fetchImpl })
+      .then((res) => { roundsOk = true; return res; })
+      .catch(catchNonAuth([])),
+    caselistJson(token, `${base}/cites`, { fetchImpl })
+      .then((res) => { citesOk = true; return res; })
+      .catch(catchNonAuth([])),
   ]);
 
+  const rawTeamObj = rawTeam && typeof rawTeam === 'object' && !Array.isArray(rawTeam) ? rawTeam : null;
+  let teamInfo = rawTeamObj;
+  if (rawTeamObj && fallbackTeam && typeof fallbackTeam === 'object') {
+    teamInfo = {
+      ...fallbackTeam,
+      ...rawTeamObj,
+      // Live team record is authoritative for notes even when cleared or archived
+      notes: rawTeamObj.notes ?? '',
+    };
+  } else if (!teamInfo && fallbackTeam && typeof fallbackTeam === 'object') {
+    teamInfo = fallbackTeam;
+  }
+  if (!teamInfo && store && typeof store.getCache === 'function') {
+    const cachedSchoolTeams = await store.getCache('teams', `${c}/${s}`).catch(() => null);
+    if (Array.isArray(cachedSchoolTeams)) {
+      const low = t.toLowerCase();
+      teamInfo = cachedSchoolTeams.find((item) => String(item?.name || item?.team || '').toLowerCase() === low) || null;
+    }
+  }
+
+  const notes = normalizeTeamNotes(teamInfo?.notes);
   const roundsList = Array.isArray(rawRounds) ? rawRounds : [];
   const citesList = Array.isArray(rawCites) ? rawCites : [];
 
@@ -992,13 +1088,7 @@ async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch
       ...r,
       parsedReport: parseReport(r.report, r.side),
     }))
-    .sort((a, b) => {
-      const diff = roundRecencyValue(b) - roundRecencyValue(a);
-      if (diff !== 0) return diff;
-      const tCmp = String(b.tournament || '').localeCompare(String(a.tournament || ''));
-      if (tCmp !== 0) return tCmp;
-      return roundOrderWeight(b.round) - roundOrderWeight(a.round);
-    });
+    .sort(compareCaselistRounds);
 
   // Index rounds and cites into local searchable wiki index
   if (store && typeof store.upsertLocalEntries === 'function') {
@@ -1050,13 +1140,21 @@ async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch
     if (entries.length) await store.upsertLocalEntries(entries);
   }
 
-  return {
+  const result = {
     caselist: c,
     school: s,
     team: t,
+    notes,
+    teamInfo,
     rounds,
     cites: citesList,
   };
+
+  if ((teamOk || roundsOk || citesOk) && store && typeof store.setCache === 'function') {
+    await store.setCache('team', cacheKey, result);
+  }
+
+  return result;
 }
 
 // ---- Sync /recent + /openev into Local Index (1,500/15m bucket!) ----
@@ -1499,9 +1597,62 @@ async function downloadOpenSource(token, filePath, { fetchImpl = fetch } = {}) {
   return { filename, data: new Uint8Array(buf) };
 }
 
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.rtf', '.txt']);
+
+function isPfEvent(caselist, event) {
+  const ev = String(event || '').trim().toLowerCase();
+  if (ev) return ev === 'pf' || ev === 'public forum' || ev.includes('public forum');
+  const cl = String(caselist || '').trim().toLowerCase();
+  return /^(?:hs|ms|college|open)?pf\d*$/.test(cl) || cl.includes('hspf');
+}
+
+function displayCaselistSide(side, { caselist, event } = {}) {
+  const norm = normalizeSide(side);
+  const pf = isPfEvent(caselist, event);
+  if (norm === 'A') return pf ? 'Pro' : 'Aff';
+  if (norm === 'N') return pf ? 'Con' : 'Neg';
+  return String(side || '').trim();
+}
+
+function formatCaselistRoundName(round) {
+  const rd = String(round || '').trim().replace(/[/\\]+/g, '');
+  if (!rd) return '';
+  if (rd === 'All') return 'All-Rounds';
+  const named = Number.parseInt(rd, 10) ? `Round ${rd}` : rd;
+  return named.replaceAll(' ', '-');
+}
+
+function extractAllowedExtension(filename, fallback = '.docx') {
+  const raw = path.basename(String(filename || '').replace(/\\/g, '/')).trim();
+  const ext = path.extname(raw).toLowerCase();
+  if (ALLOWED_UPLOAD_EXTENSIONS.has(ext)) return ext;
+  return fallback;
+}
+
+/**
+ * Build openCaselist's exact server-side open-source filename (matching `postRound.js`):
+ * `${school}-${team}-${displaySide(side, event)}-${tourn}-${roundPart}${ext}`.
+ */
+function formatCaselistFilename({ caselist, event, school, team, side, tournament, round, filename } = {}) {
+  const s = String(school || '').trim().replace(/[/\\]+/g, '');
+  const t = String(team || '').trim().replace(/[/\\]+/g, '');
+  const sideLabel = displayCaselistSide(side, { caselist, event });
+  const tourn = String(tournament || '')
+    .trim()
+    .replaceAll('/', '')
+    .replaceAll('\\', '')
+    .replaceAll('  ', ' ')
+    .replaceAll(' ', '-');
+  const rd = formatCaselistRoundName(round);
+  const ext = extractAllowedExtension(filename, '.docx');
+  const parts = [s, t, sideLabel, tourn, rd].filter(Boolean);
+  if (parts.length === 0) return `round${ext}`;
+  return `${parts.join('-')}${ext}`;
+}
+
 async function uploadRound(
   token,
-  { caselist, school, team, tournament, round, side, opponent, judge, report, filename, data } = {},
+  { caselist, event, school, team, tournament, round, side, opponent, judge, report, filename, data } = {},
   { fetchImpl = fetch } = {}
 ) {
   const c = String(caselist || '').trim();
@@ -1527,7 +1678,16 @@ async function uploadRound(
     if (bytes.byteLength > MAX_UPLOAD_BYTES) {
       throw new Error('file_too_large');
     }
-    safeFilename = path.basename(String(filename || 'round.docx').replace(/\\/g, '/')) || 'round.docx';
+    safeFilename = formatCaselistFilename({
+      caselist: c,
+      event,
+      school: s,
+      team: t,
+      side: normSide,
+      tournament: tourn,
+      round: rd,
+      filename,
+    });
   }
 
   const body = {
@@ -1597,6 +1757,9 @@ module.exports = {
   schoolScore,
   pickTeam,
   parseReport,
+  caselistRoundStageRank,
+  compareCaselistRounds,
+  sortCaselistRounds,
   formatSearchQuery,
   getRounds,
   listCaselists,
@@ -1610,5 +1773,6 @@ module.exports = {
   searchWiki,
   cancelSearch,
   downloadOpenSource,
+  formatCaselistFilename,
   uploadRound,
 };
