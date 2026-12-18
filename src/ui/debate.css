@@ -419,27 +419,6 @@ button.jp-pill:hover { filter: brightness(1.08); }
   min-width: 0;
 }
 
-.db-rl-mini {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--u-card);
-  box-shadow: inset 0 0 0 1px var(--u-line);
-  color: var(--u-mut);
-  font: 500 11px/1 var(--mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.db-rl-mini[data-warn] {
-  background: color-mix(in srgb, #d9822b 16%, var(--u-card));
-  color: #f0b26a;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #d9822b 32%, transparent);
-}
-:root[data-chrome="light"] .db-rl-mini[data-warn] { color: #92400e; }
-
 .db-auth-pill {
   display: inline-flex;
   align-items: center;
@@ -836,17 +815,32 @@ button.jp-pill:hover { filter: brightness(1.08); }
   background: color-mix(in srgb, #e5484d 18%, var(--u-card));
   color: #f08080;
 }
-.db-badge.live {
+.db-badge.live,
+.db-badge.doc {
   background: color-mix(in srgb, var(--ink-ui) 16%, var(--u-card));
   color: var(--ink-ui);
 }
-.db-badge.local {
+.db-badge.openev {
   background: color-mix(in srgb, #3a9fc4 16%, var(--u-card));
   color: #7ccbe8;
 }
-:root[data-chrome="light"] .db-badge.w { color: #166534; }
+.db-badge.cite {
+  background: color-mix(in srgb, #d9822b 16%, var(--u-card));
+  color: #f0b26a;
+}
+.db-badge.team {
+  background: color-mix(in srgb, #2e9e68 16%, var(--u-card));
+  color: #6fd3a2;
+}
+.db-badge.round {
+  background: var(--u-ctl);
+  color: var(--u-tx2);
+}
+:root[data-chrome="light"] .db-badge.w,
+:root[data-chrome="light"] .db-badge.team { color: #166534; }
 :root[data-chrome="light"] .db-badge.l { color: #991b1b; }
-:root[data-chrome="light"] .db-badge.local { color: #0369a1; }
+:root[data-chrome="light"] .db-badge.openev { color: #0369a1; }
+:root[data-chrome="light"] .db-badge.cite { color: #92400e; }
 
 /* Scout arguments */
 .db-arg-row {
@@ -878,20 +872,24 @@ button.jp-pill:hover { filter: brightness(1.08); }
   color: var(--u-tx);
 }
 
-/* Rate limit HUD */
-.db-hud {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 10px;
+/* Compact Wiki search status + library sync bar */
+.db-wiki-bar {
+  display: flex;
   align-items: center;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--u-panel);
-  box-shadow: inset 0 0 0 1px var(--u-line);
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--u-line);
 }
-.db-hud-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.db-hud-lbl { font: 500 10.5px/1 var(--mono); color: var(--u-mut); text-transform: uppercase; letter-spacing: .04em; }
-.db-hud-val { font: 500 12.5px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: var(--u-tx); }
+.db-wiki-status {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--u-mut);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Wiki hit snippet & team link */
 .db-link {

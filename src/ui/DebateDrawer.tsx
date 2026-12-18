@@ -15,7 +15,6 @@ import type {
   JudgeCandidate,
   JudgeParadigm,
   ParadigmLookupResult,
-  RateLimitStatus,
   TabroomRound,
   WikiHit,
   WikiSearchProgress,
@@ -44,12 +43,15 @@ import {
   tokenizeInlineText,
 } from '../debate/scout-format';
 import {
+  formatCircuitLabel,
   friendlyDebateError,
   getCaselistTarget,
   getDemoRound,
   getScoutCaselist,
+  getWikiScope,
   setCaselistTarget,
   setScoutCaselist,
+  setWikiScope as persistWikiScope,
 } from '../debate/state';
 import { SvgIcon } from './icons';
 import './debate.css';
@@ -92,20 +94,38 @@ export interface DebateDrawerProps {
 }
 
 const FALLBACK_CASELISTS: CaselistItem[] = [
-  { name: 'hspf26', label: 'HS Public Forum 25–26', event: 'pf' },
-  { name: 'hsld26', label: 'HS Lincoln-Douglas 25–26', event: 'ld' },
+  { name: 'ndtceda26', label: 'College Policy 25–26', event: 'cx' },
   { name: 'hspolicy26', label: 'HS Policy 25–26', event: 'cx' },
-  { name: 'ndtceda26', label: 'NDT/CEDA 25–26', event: 'cx' },
+  { name: 'hsld26', label: 'HS LD 25–26', event: 'ld' },
+  { name: 'hspf26', label: 'HS Public Forum 25–26', event: 'pf' },
   { name: 'nfald26', label: 'NFA LD 25–26', event: 'ld' },
 ];
 
-const DEFAULT_RATE_LIMIT: RateLimitStatus = {
-  search: { limit: 4, remaining: 4, resetAt: null, waitMs: 0 },
-  api: { limit: 1500, remaining: 1500, resetAt: null, waitMs: 0 },
-  localIndexed: 0,
+const OPENEV_CIRCUIT: CaselistItem = {
+  name: 'openev',
+  label: 'Open Evidence (Camp Files)',
 };
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function wikiHitBadge(hit: WikiHit): { label: string; cls: string } | null {
+  if (hit.type === 'openev' || hit.caselist.toLowerCase() === 'openev') {
+    return hit.path ? { label: 'File', cls: 'doc' } : null;
+  }
+  switch (hit.type) {
+    case 'file':
+      return { label: 'Doc', cls: 'doc' };
+    case 'cite':
+      return { label: 'Cite', cls: 'cite' };
+    case 'team':
+      return { label: 'Team', cls: 'team' };
+    case 'round':
+    case 'recent':
+      return hit.path ? { label: 'Doc', cls: 'doc' } : { label: 'Round', cls: 'round' };
+    default:
+      return null;
+  }
+}
 
 const EXPORT_MODES: { id: SaveMode; label: string; hint: string }[] = [
   { id: 'send', label: 'Send', hint: 'Strips analytics and undertags (recommended for disclosure).' },
@@ -233,7 +253,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const debate = bridge.debate;
   const hasBridge = !!debate;
 
-  // ---------- Auth & Rate Limit ----------
+  // ---------- Auth & Local Library ----------
   const [auth, setAuth] = useState<DebateAuthStatus>({ loggedIn: props.loggedIn });
   useEffect(() => {
     setAuth((a) => (a.loggedIn === props.loggedIn ? a : { ...a, loggedIn: props.loggedIn }));
@@ -245,26 +265,12 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [authError, setAuthError] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
 
-  const [rateLimit, setRateLimit] = useState<RateLimitStatus>(DEFAULT_RATE_LIMIT);
-  const [rlDeadline, setRlDeadline] = useState<number>(0);
+  const [localIndexed, setLocalIndexed] = useState<number>(0);
   const [wikiWaitDeadline, setWikiWaitDeadline] = useState<number>(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [speechTemplate, setSpeechTemplate] = useState(() => pref(P.speechNameTemplate));
   useEffect(() => onPrefs(() => setSpeechTemplate(pref(P.speechNameTemplate))), []);
-
-  const applyRateLimit = useCallback((rl: RateLimitStatus) => {
-    setRateLimit(rl);
-    const now = Date.now();
-    let deadline = 0;
-    if (rl.search.remaining <= 0) {
-      const serverDeadline = rl.search.resetAt && rl.search.resetAt > now ? rl.search.resetAt : 0;
-      const waitDeadline = rl.search.waitMs > 0 ? now + rl.search.waitMs : 0;
-      deadline = Math.max(serverDeadline, waitDeadline);
-    }
-    setRlDeadline(deadline);
-    if (deadline > now) setNowTick(now);
-  }, []);
 
   const [caselists, setCaselists] = useState<CaselistItem[]>(FALLBACK_CASELISTS);
   const caselistsLoadedRef = useRef(false);
@@ -310,14 +316,20 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
 
   // ---------- Tab 3: Wiki Search ----------
   const [wikiQuery, setWikiQuery] = useState('');
-  const [wikiScope, setWikiScope] = useState<string[]>(() => [getScoutCaselist()]);
+  const [wikiScope, setWikiScope] = useState<string[]>(getWikiScope);
   const [wikiFilter, setWikiFilter] = useState('');
   const [localHits, setLocalHits] = useState<WikiHit[]>([]);
   const [liveHits, setLiveHits] = useState<WikiHit[]>([]);
   const [wikiStatus, setWikiStatus] = useState<WikiSearchProgress['status'] | 'idle'>('idle');
-  const [wikiProgress, setWikiProgress] = useState<{ done: number; total: number; waitingMs?: number; fromCache?: boolean }>({ done: 0, total: 0 });
+  const [wikiHasSearched, setWikiHasSearched] = useState(false);
+  const [wikiRateLimited, setWikiRateLimited] = useState(false);
   const [wikiError, setWikiError] = useState<string | null>(null);
   const [syncingIndex, setSyncingIndex] = useState(false);
+  const syncingIndexRef = useRef(false);
+  const wikiQueryRef = useRef(wikiQuery);
+  wikiQueryRef.current = wikiQuery;
+  const wikiScopeRef = useRef(wikiScope);
+  wikiScopeRef.current = wikiScope;
 
   // ---------- Tab 4: Disclose ----------
   const [target, setTarget] = useState<CaselistTarget>(() => getCaselistTarget() ?? { caselist: getScoutCaselist(), school: '', team: '' });
@@ -430,14 +442,16 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     if (activeRound) fillDiscloseFromActive(activeRound);
   }, [activeRound, fillDiscloseFromActive]);
 
-  // Refresh rate limit & auth when drawer opens
-  const refreshRateLimit = useCallback(async () => {
+  // Refresh local index count & auth when drawer opens
+  const refreshIndexCount = useCallback(async () => {
     if (!debate) return;
     try {
       const r = await debate.rateLimitStatus();
-      if (r.ok) applyRateLimit(r.rateLimit);
+      if (r.ok && Number.isFinite(r.rateLimit?.localIndexed)) {
+        setLocalIndexed(r.rateLimit.localIndexed);
+      }
     } catch { /* ignore */ }
-  }, [debate, applyRateLimit]);
+  }, [debate]);
 
   const loadCaselists = useCallback(async () => {
     if (!debate || caselistsLoadedRef.current) return;
@@ -459,42 +473,26 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         if (r.loggedIn) void loadCaselists();
       }
     }).catch(() => {});
-    void refreshRateLimit();
-  }, [open, debate, onAuthChange, refreshRateLimit, loadCaselists]);
+    void refreshIndexCount();
+  }, [open, debate, onAuthChange, refreshIndexCount, loadCaselists]);
 
-  // Live 1s countdown ticker ONLY while open and an active deadline is in the future
-  const rlWaitSec = rlDeadline > nowTick ? Math.ceil((rlDeadline - nowTick) / 1000) : 0;
+  // Live 1s countdown ticker ONLY while an active search is waiting on upstream pacing
   const wikiWaitSec = wikiStatus === 'waiting' && wikiWaitDeadline > nowTick
     ? Math.ceil((wikiWaitDeadline - nowTick) / 1000)
     : 0;
-  const activeDeadline = Math.max(rlDeadline, wikiStatus === 'waiting' ? wikiWaitDeadline : 0);
 
   useEffect(() => {
-    if (!open) return;
-    const now = Date.now();
-    if (rlDeadline > 0 && now >= rlDeadline) {
-      setRlDeadline(0);
-      setNowTick(now);
-      void refreshRateLimit();
-    }
-    if (activeDeadline <= now) {
-      setNowTick((prev) => (prev < activeDeadline ? now : prev));
-      return;
-    }
-    setNowTick(now);
+    if (!open || wikiStatus !== 'waiting' || wikiWaitDeadline <= Date.now()) return;
+    setNowTick(Date.now());
     const t = window.setInterval(() => {
       const cur = Date.now();
       setNowTick(cur);
-      if (rlDeadline > 0 && cur >= rlDeadline) {
-        setRlDeadline(0);
-        void refreshRateLimit();
-      }
-      if (cur >= activeDeadline) {
+      if (cur >= wikiWaitDeadline) {
         window.clearInterval(t);
       }
     }, 1000);
     return () => window.clearInterval(t);
-  }, [open, activeDeadline, rlDeadline, refreshRateLimit]);
+  }, [open, wikiStatus, wikiWaitDeadline]);
 
   // Focus email input imperatively (Preact autoFocus caveat)
   const showingSignInForm = hasBridge && (showSignIn || (!auth.loggedIn && tab !== 'round'));
@@ -510,7 +508,6 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     return debate.onSearchProgress((p) => {
       if (!wikiSearchActiveRef.current) return;
       setWikiStatus(p.status);
-      setWikiProgress({ done: p.done, total: p.total, waitingMs: p.waitingMs, fromCache: p.fromCache });
       if (p.status === 'waiting' && (p.waitingMs ?? 0) > 0) {
         const now = Date.now();
         setWikiWaitDeadline(now + (p.waitingMs ?? 0));
@@ -518,11 +515,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       } else {
         setWikiWaitDeadline(0);
       }
-      if (p.rateLimit) applyRateLimit(p.rateLimit);
+      if (p.rateLimit && Number.isFinite(p.rateLimit.localIndexed)) {
+        setLocalIndexed(p.rateLimit.localIndexed);
+      }
       if (p.localHits) setLocalHits(p.localHits);
       if (p.hits) setLiveHits(p.hits);
     });
-  }, [debate, applyRateLimit]);
+  }, [debate]);
 
   // ---------- Auth Actions ----------
   const pullRounds = useCallback(async () => {
@@ -577,7 +576,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setShowSignIn(false);
       flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
       void loadCaselists();
-      void refreshRateLimit();
+      void refreshIndexCount();
       if (tab === 'round') void pullRounds();
     } catch (err) {
       setAuthError((err as Error).message || 'Sign-in failed.');
@@ -602,7 +601,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setShowSignIn(false);
       flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
       void loadCaselists();
-      void refreshRateLimit();
+      void refreshIndexCount();
       if (tab === 'round') void pullRounds();
     } catch (err) {
       setAuthError((err as Error).message || 'Browser sign-in failed.');
@@ -707,14 +706,14 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         return;
       }
       applyTeamData(r, team, { preserveSubtab: refresh });
-      void refreshRateLimit();
+      void refreshIndexCount();
     } catch (e) {
       if (scoutSeqRef.current !== seq) return;
       setScoutError((e as Error).message || 'Could not load team.');
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, refreshRateLimit, applyTeamData]);
+  }, [debate, refreshIndexCount, applyTeamData]);
 
   const runScout = useCallback(async (opp: string, clOverride?: string) => {
     if (!debate) return;
@@ -769,16 +768,16 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         setScoutCites([]);
         setScoutTeamNotes('');
         setScoutNotesMeta(null);
-        if (!r.candidates.length) setScoutError(`No team matching “${query}” found in ${cl}.`);
+        if (!r.candidates.length) setScoutError(`No team matching “${query}” found in ${formatCircuitLabel(cl)}.`);
       }
-      void refreshRateLimit();
+      void refreshIndexCount();
     } catch (e) {
       if (scoutSeqRef.current !== seq) return;
       setScoutError((e as Error).message || 'Scouting failed.');
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, scoutCaselist, refreshRateLimit, applyTeamData]);
+  }, [debate, scoutCaselist, refreshIndexCount, applyTeamData]);
 
   const citesByRound = useMemo(() => groupCitesByRound(scoutCites), [scoutCites]);
   const citeSideCounts = useMemo(() => {
@@ -867,25 +866,87 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   }, [debate, onOpenBytes, flash]);
 
   // ---------- Wiki Search Actions ----------
-  // Debounced instant local search (0 quota)
+  const wikiCircuits = useMemo<CaselistItem[]>(() => {
+    const base = caselists.slice(0, 7);
+    const hasOpenEv = base.some((c) => c.name.toLowerCase() === 'openev');
+    return hasOpenEv ? base : [...base, OPENEV_CIRCUIT];
+  }, [caselists]);
+
+  const syncWikiLibrary = useCallback(async (opts: { force?: boolean; silent?: boolean } = {}) => {
+    if (!debate || syncingIndexRef.current) return;
+    const scope = wikiScopeRef.current.length ? wikiScopeRef.current : [scoutCaselist, 'openev'];
+    syncingIndexRef.current = true;
+    setSyncingIndex(true);
+    if (!opts.silent) setWikiError(null);
+    try {
+      const r = await debate.syncIndex({
+        caselists: scope,
+        enrichTeams: true,
+        ifStale: !opts.force,
+        force: opts.force === true,
+      });
+      if (!r.ok) {
+        if (!opts.silent) flash(friendlyDebateError(r.error, r.message));
+        return;
+      }
+      setLocalIndexed(r.totalIndexed);
+      if (!opts.silent) {
+        flash(`Library updated · ${r.totalIndexed.toLocaleString('en-US')} items ready for instant search`);
+      }
+      const q = wikiQueryRef.current.trim();
+      if (!r.skipped && q.length >= 2) {
+        const loc = await debate.searchLocal({ query: q, caselists: wikiScopeRef.current });
+        if (loc.ok) setLocalHits(loc.hits);
+      }
+    } catch (e) {
+      if (!opts.silent) flash(`Sync failed: ${(e as Error).message}`);
+    } finally {
+      syncingIndexRef.current = false;
+      setSyncingIndex(false);
+    }
+  }, [debate, scoutCaselist, flash]);
+
+  // Quietly auto-sync selected circuits + OpenEv when opening Wiki tab or adding a circuit
+  useEffect(() => {
+    if (!open || tab !== 'wiki' || !debate || !auth.loggedIn) return;
+    void syncWikiLibrary({ silent: true });
+  }, [open, tab, debate, auth.loggedIn, wikiScope, syncWikiLibrary]);
+
+  // Debounced instant local search as the user types
   useEffect(() => {
     if (!open || tab !== 'wiki' || !debate) return;
     const q = wikiQuery.trim();
-    if (q.length < 2) { setLocalHits([]); return; }
+    if (q.length < 2) {
+      setLocalHits([]);
+      setLiveHits([]);
+      setWikiHasSearched(false);
+      setWikiRateLimited(false);
+      if (!wikiSearchActiveRef.current) setWikiStatus('idle');
+      return;
+    }
     let live = true;
     const t = window.setTimeout(async () => {
       try {
         const r = await debate.searchLocal({ query: q, caselists: wikiScope.length ? wikiScope : undefined });
         if (live && r.ok) {
           setLocalHits(r.hits);
-          setRateLimit((prev) => ({ ...prev, localIndexed: r.totalIndexed }));
+          setLocalIndexed(r.totalIndexed);
         }
       } catch { /* ignore */ }
-    }, 150);
+    }, 120);
     return () => { live = false; window.clearTimeout(t); };
   }, [open, tab, debate, wikiQuery, wikiScope]);
 
-  const runLiveWikiSearch = async (e?: React.FormEvent) => {
+  const handleWikiQueryChange = (value: string) => {
+    setWikiQuery(value);
+    setLiveHits([]);
+    setWikiHasSearched(false);
+    setWikiRateLimited(false);
+    setWikiError(null);
+    if (!wikiSearchActiveRef.current) setWikiStatus('idle');
+  };
+
+  const runWikiSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!debate) return;
     const q = wikiQuery.trim();
@@ -893,12 +954,14 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     const seq = ++wikiSearchSeqRef.current;
     wikiSearchActiveRef.current = true;
     setWikiError(null);
+    setWikiRateLimited(false);
+    setWikiHasSearched(true);
     setWikiWaitDeadline(0);
     setWikiStatus('searching');
     try {
       const r = await debate.searchWiki({
         query: q,
-        caselists: wikiScope.length ? wikiScope : [scoutCaselist],
+        caselists: wikiScope.length ? wikiScope : [scoutCaselist, 'openev'],
         includeLocal: true,
       });
       if (wikiSearchSeqRef.current !== seq) return;
@@ -912,8 +975,10 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setWikiStatus(r.status);
       setLocalHits(r.localHits ?? []);
       setLiveHits(r.hits ?? []);
-      if (r.rateLimit) applyRateLimit(r.rateLimit);
-      setWikiProgress({ done: r.done, total: r.total, waitingMs: r.waitingMs, fromCache: r.fromCache });
+      setWikiRateLimited(Boolean(r.rateLimited));
+      if (r.rateLimit && Number.isFinite(r.rateLimit.localIndexed)) {
+        setLocalIndexed(r.rateLimit.localIndexed);
+      }
     } catch (err) {
       if (wikiSearchSeqRef.current !== seq) return;
       wikiSearchActiveRef.current = false;
@@ -934,52 +999,39 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     } catch { /* ignore */ }
   };
 
-  const syncLocalIndex = async () => {
-    if (!debate) return;
-    const cl = wikiScope[0] || scoutCaselist;
-    setSyncingIndex(true);
-    setWikiError(null);
-    try {
-      const r = await debate.syncIndex({ caselist: cl });
-      if (!r.ok) {
-        flash(friendlyDebateError(r.error, r.message));
-        return;
-      }
-      setRateLimit((prev) => ({ ...prev, localIndexed: r.totalIndexed }));
-      flash(`Synced ${r.recentCount} recent + ${r.openevCount} OpenEv (${r.totalIndexed} local)`);
-      // Re-run local query if user has one typed
-      if (wikiQuery.trim().length >= 2) {
-        const loc = await debate.searchLocal({ query: wikiQuery.trim(), caselists: wikiScope });
-        if (loc.ok) setLocalHits(loc.hits);
-      }
-    } catch (e) {
-      flash(`Sync failed: ${(e as Error).message}`);
-    } finally {
-      setSyncingIndex(false);
-    }
-  };
-
-  const toggleWikiShard = (name: string) => {
+  const toggleWikiCircuit = (name: string) => {
     setWikiScope((prev) => {
-      if (prev.includes(name)) {
-        return prev.length > 1 ? prev.filter((x) => x !== name) : prev;
-      }
-      return [...prev, name];
+      const next = prev.includes(name)
+        ? (prev.length > 1 ? prev.filter((x) => x !== name) : prev)
+        : [...prev, name];
+      persistWikiScope(next);
+      return next;
     });
   };
 
-  // Merge local + live hits (deduped by id) and apply client-side filter (0 quota)
+  // Merge live + local hits (deduped by path & id), scoped to active circuits and client-side filter
   const displayedWikiHits = useMemo(() => {
-    const map = new Map<string, WikiHit>();
-    for (const h of liveHits) map.set(h.id, h);
-    for (const h of localHits) if (!map.has(h.id)) map.set(h.id, h);
-    const merged = Array.from(map.values());
+    const scopeSet = new Set(wikiScope.map((c) => c.toLowerCase()));
+    const byKey = new Map<string, WikiHit>();
+    const seenPaths = new Set<string>();
+    const push = (h: WikiHit) => {
+      if (scopeSet.size > 0 && h.caselist && !scopeSet.has(h.caselist.toLowerCase())) return;
+      const normPath = h.path ? h.path.trim().toLowerCase() : '';
+      if (normPath && seenPaths.has(normPath)) return;
+      const key = normPath ? `p:${normPath}` : `id:${h.id.toLowerCase()}`;
+      if (byKey.has(key)) return;
+      byKey.set(key, h);
+      if (normPath) seenPaths.add(normPath);
+    };
+    for (const h of liveHits) push(h);
+    for (const h of localHits) push(h);
+    const merged = Array.from(byKey.values());
     const f = wikiFilter.trim().toLowerCase();
     if (!f) return merged;
     return merged.filter((h) =>
-      `${h.title} ${h.teamLabel} ${h.school} ${h.snippet} ${h.tournament ?? ''} ${h.caselistLabel}`.toLowerCase().includes(f),
+      `${h.title} ${h.teamLabel} ${h.school} ${h.snippet} ${h.tournament ?? ''} ${h.caselistLabel} ${formatCircuitLabel(h.caselist, h.caselistLabel)}`.toLowerCase().includes(f),
     );
-  }, [liveHits, localHits, wikiFilter]);
+  }, [liveHits, localHits, wikiScope, wikiFilter]);
 
   // ---------- Disclose Target Cascading Pickers ----------
   useEffect(() => {
@@ -1081,7 +1133,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       }
       setUploadSuccess({ filename: r.filename, teamUrl: r.teamUrl });
       flash(`Uploaded ${r.filename} to openCaselist`);
-      void refreshRateLimit();
+      void refreshIndexCount();
     } catch (e) {
       setUploadError((e as Error).message || 'Upload failed.');
     } finally {
@@ -1144,15 +1196,6 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         <div className="db-head-top">
           <span className="db-title">Tabroom &amp; Caselist</span>
           <div className="db-head-meta">
-            {hasBridge && (
-              <span
-                className="db-rl-mini"
-                data-warn={(rlWaitSec > 0 || rateLimit.search.remaining === 0) || undefined}
-                title="Live openCaselist /v1/search quota (local index & team scouting use 0 search quota)"
-              >
-                {rlWaitSec > 0 ? `Wait ${rlWaitSec}s` : `Search ${rateLimit.search.remaining}/${rateLimit.search.limit}`}
-              </span>
-            )}
             {hasBridge && (
               auth.loggedIn ? (
                 <button
@@ -1619,12 +1662,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 }}
               >
                 <div className="db-sec-head">
-                  <span className="db-sec-title">Zero-Quota Opponent Scouting</span>
-                  <span className="db-item-mut">0 search quota</span>
+                  <span className="db-sec-title">Opponent Scouting</span>
                 </div>
 
                 <div className="db-field">
-                  <label htmlFor="db-scout-cl">Caselist</label>
+                  <label htmlFor="db-scout-cl">Circuit</label>
                   <div className="db-sel-wrap">
                     <select
                       id="db-scout-cl"
@@ -1639,7 +1681,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       }}
                     >
                       {caselists.map((c) => (
-                        <option key={c.name} value={c.name}>{c.label || c.name} ({c.name})</option>
+                        <option key={c.name} value={c.name}>{c.label || formatCircuitLabel(c.name)}</option>
                       ))}
                     </select>
                     <SvgIcon name="chev" />
@@ -1788,7 +1830,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       )}
                     </div>
                     <div className="db-team-head-actions">
-                      <span className="db-badge">{scoutLoadedCaselist}</span>
+                      <span className="db-badge">{formatCircuitLabel(scoutLoadedCaselist)}</span>
                       <button
                         type="button"
                         className="jp-ico"
@@ -2145,43 +2187,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
             <div className="db-empty">Wiki search requires the Falcon desktop app.</div>
           ) : (
             <>
-              {/* Rate-Limit HUD */}
-              <div className="db-hud">
-                <div className="db-hud-col">
-                  <span className="db-hud-lbl">Instant Local Index</span>
-                  <span className="db-hud-val">{rateLimit.localIndexed.toLocaleString('en-US')} local · 0 quota</span>
-                </div>
-                <button
-                  className="db-btn sm"
-                  disabled={syncingIndex}
-                  onClick={() => void syncLocalIndex()}
-                  title="Sync recent rounds and OpenEv files into local index (uses 1,500/15m bucket, not 4/min search quota)"
-                >
-                  <span className={syncingIndex ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
-                  <span>{syncingIndex ? 'Syncing…' : 'Sync Recent & OpenEv'}</span>
-                </button>
-                <div className="db-hud-col">
-                  <span className="db-hud-lbl">Live Solr Quota</span>
-                  <span className="db-hud-val">
-                    {rlWaitSec > 0
-                      ? `0/${rateLimit.search.limit} · resets in ${rlWaitSec}s`
-                      : `${rateLimit.search.remaining}/${rateLimit.search.limit} left`}
-                  </span>
-                </div>
-                <span className="db-item-mut" style={{ textAlign: 'right' }}>
-                  {wikiProgress.fromCache ? 'Cached · 0 quota' : '30m disk cache'}
-                </span>
-              </div>
-
-              {/* Search bar + scope chips */}
-              <form className="db-card" onSubmit={(e) => void runLiveWikiSearch(e)}>
+              {/* Unified Search Card */}
+              <form className="db-card" onSubmit={(e) => void runWikiSearch(e)}>
                 <div className="db-row" style={{ flexWrap: 'nowrap' }}>
                   <input
                     className="db-input"
-                    placeholder="Search cards, cites, affs, DAs…"
+                    placeholder="Search cards, cites, affs, DAs, OpenEv…"
                     aria-label="Search openCaselist wiki"
                     value={wikiQuery}
-                    onChange={(e) => setWikiQuery(e.target.value)}
+                    onChange={(e) => handleWikiQueryChange(e.target.value)}
                   />
                   {wikiStatus === 'searching' || wikiStatus === 'waiting' ? (
                     <button type="button" className="db-btn" onClick={() => void cancelWikiSearch()}>
@@ -2189,51 +2203,73 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                     </button>
                   ) : (
                     <button type="submit" className="db-btn primary" disabled={!wikiQuery.trim()}>
-                      Live Search
+                      Search
                     </button>
                   )}
                 </div>
 
                 <div className="db-field">
-                  <label>Caselist shards (select multiple to batch)</label>
-                  <div className="db-chips" role="group" aria-label="Caselist search scope">
-                    {caselists.slice(0, 8).map((c) => (
+                  <label>Circuits</label>
+                  <div className="db-chips" role="group" aria-label="Circuits to search">
+                    {wikiCircuits.map((c) => (
                       <button
                         key={c.name}
                         type="button"
                         className="db-chip"
+                        title={c.label || c.name}
                         data-on={wikiScope.includes(c.name) || undefined}
-                        onClick={() => toggleWikiShard(c.name)}
+                        onClick={() => toggleWikiCircuit(c.name)}
                       >
-                        {c.name}
+                        {formatCircuitLabel(c.name, c.label)}
                       </button>
                     ))}
                   </div>
                 </div>
 
-                {/* Live search progress line */}
-                {(wikiStatus === 'waiting' || wikiStatus === 'searching' || wikiStatus === 'stopped' || wikiProgress.fromCache) && (
-                  <div className="db-row-between db-item-mut">
-                    <span>
-                      {wikiStatus === 'waiting'
-                        ? (wikiWaitSec > 0 ? `Waiting for rate limit (${wikiWaitSec}s)…` : 'Waiting for rate limit…')
-                        : wikiStatus === 'searching'
-                          ? `Searching live index (${wikiProgress.done}/${Math.max(1, wikiProgress.total)})…`
-                          : wikiStatus === 'stopped'
-                            ? 'Search stopped.'
-                            : wikiProgress.fromCache
-                              ? 'Served from 30-min cache (0 quota used).'
-                              : ''}
-                    </span>
-                    <span>{displayedWikiHits.length} results</span>
-                  </div>
-                )}
+                {/* Compact library & search status footer */}
+                <div className="db-wiki-bar">
+                  <span className="db-wiki-status">
+                    {wikiStatus === 'waiting' ? (
+                      displayedWikiHits.length > 0
+                        ? `Showing ${displayedWikiHits.length} instant matches · Deep search in ${Math.max(1, wikiWaitSec)}s…`
+                        : `OpenCaselist is pacing requests · Resuming in ${Math.max(1, wikiWaitSec)}s…`
+                    ) : wikiStatus === 'searching' ? (
+                      displayedWikiHits.length > 0
+                        ? `Showing ${displayedWikiHits.length} instant matches · Scanning full docs…`
+                        : 'Searching openCaselist documents…'
+                    ) : wikiRateLimited ? (
+                      displayedWikiHits.length > 0
+                        ? `Showing ${displayedWikiHits.length} instant matches · Deep search busy, retry shortly`
+                        : 'OpenCaselist is busy right now — try again in a moment'
+                    ) : wikiStatus === 'stopped' ? (
+                      `Search stopped · ${displayedWikiHits.length} results`
+                    ) : syncingIndex ? (
+                      'Updating local library…'
+                    ) : displayedWikiHits.length > 0 ? (
+                      `${displayedWikiHits.length} ${displayedWikiHits.length === 1 ? 'result' : 'results'}${!wikiHasSearched ? ' · press Enter for full docs' : ''}`
+                    ) : localIndexed > 0 ? (
+                      `${localIndexed.toLocaleString('en-US')} indexed locally`
+                    ) : (
+                      'Ready to search'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="db-btn sm ghost"
+                    disabled={syncingIndex}
+                    onClick={() => void syncWikiLibrary({ force: true })}
+                    title="Refresh recent disclosures, team cites, and OpenEv files for instant search"
+                  >
+                    <span className={syncingIndex ? 'db-spin' : undefined}><SvgIcon name="refresh" /></span>
+                    <span>{syncingIndex ? 'Syncing' : 'Sync'}</span>
+                  </button>
+                </div>
 
-                {/* Client-side result filter (0 quota) */}
+                {/* Client-side result filter */}
                 {(localHits.length > 0 || liveHits.length > 0) && (
                   <input
                     className="db-input"
-                    placeholder="Filter loaded results (0 API calls)…"
+                    placeholder={`Filter ${displayedWikiHits.length} results…`}
                     aria-label="Filter results"
                     value={wikiFilter}
                     onChange={(e) => setWikiFilter(e.target.value)}
@@ -2248,57 +2284,82 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 <div className="db-list">
                   {displayedWikiHits.map((h) => {
                     const dlKey = `wiki-${h.id}`;
+                    const kindBadge = wikiHitBadge(h);
+                    const isOpenEv = h.caselist.toLowerCase() === 'openev' || h.type === 'openev';
+                    const canScout = !isOpenEv && Boolean(h.caselist && h.school && h.team);
+                    const circuitLabel = formatCircuitLabel(h.caselist, h.caselistLabel);
+                    const metaText = isOpenEv
+                      ? (h.caselistLabel || 'OpenEv')
+                      : [h.tournament, h.round ? `Rd ${h.round}` : '', h.side].filter(Boolean).join(' · ')
+                        || (h.type === 'team' ? 'Team page' : '');
                     return (
                       <div key={h.id} className="db-item db-item-static">
                         <div className="db-item-top">
-                          <span className={`db-badge ${h.source === 'local' ? 'local' : 'live'}`}>
-                            {h.source === 'local' ? 'Local' : 'Live'}
-                          </span>
-                          <span className="db-badge">{h.caselist}</span>
-                          {h.teamLabel && h.school && h.team ? (
+                          {circuitLabel && (
+                            <span className={`db-badge ${isOpenEv ? 'openev' : ''}`}>
+                              {circuitLabel}
+                            </span>
+                          )}
+                          {kindBadge && (
+                            <span className={`db-badge ${kindBadge.cls}`}>
+                              {kindBadge.label}
+                            </span>
+                          )}
+                          {canScout ? (
                             <button
                               className="db-link"
-                              title={`Scout ${h.teamLabel}`}
+                              title={`Scout ${h.teamLabel || `${h.school} ${h.team}`}`}
                               onClick={() => jumpToScoutFromHit(h)}
                             >
-                              {h.teamLabel}
+                              {h.teamLabel || `${h.school} ${h.team}`}
                             </button>
-                          ) : (
-                            <span className="db-item-mut">{h.teamLabel || h.type}</span>
-                          )}
+                          ) : h.teamLabel ? (
+                            <span className="db-item-mut">{h.teamLabel}</span>
+                          ) : null}
                         </div>
 
                         <div className="db-item-title">{h.title || h.path || 'Untitled'}</div>
                         {h.snippet && <p className="db-snippet">{h.snippet}</p>}
 
-                        <div className="db-row-between">
-                          <span className="db-item-mut">
-                            {[h.tournament, h.round ? `Rd ${h.round}` : '', h.side].filter(Boolean).join(' · ') || h.type}
-                          </span>
-                          {h.path && (
-                            <button
-                              className="db-btn sm"
-                              disabled={downloadingKey === dlKey}
-                              onClick={() => void openCaselistDocx({
-                                caselist: h.caselist,
-                                school: h.school,
-                                team: h.team,
-                                path: h.path!,
-                              }, dlKey)}
-                            >
-                              {downloadingKey === dlKey ? 'Opening…' : 'Open in Falcon'}
-                            </button>
-                          )}
-                        </div>
+                        {(metaText || h.path || canScout) && (
+                          <div className="db-row-between">
+                            <span className="db-item-mut">{metaText}</span>
+                            {h.path ? (
+                              <button
+                                className="db-btn sm"
+                                disabled={downloadingKey === dlKey}
+                                onClick={() => void openCaselistDocx({
+                                  caselist: h.caselist,
+                                  school: h.school,
+                                  team: h.team,
+                                  path: h.path!,
+                                }, dlKey)}
+                              >
+                                {downloadingKey === dlKey ? 'Opening…' : 'Open in Falcon'}
+                              </button>
+                            ) : canScout ? (
+                              <button
+                                className="db-btn sm"
+                                onClick={() => jumpToScoutFromHit(h)}
+                              >
+                                Scout Team
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               ) : (
                 <div className="db-empty">
-                  {wikiQuery.trim().length >= 2
-                    ? 'No local matches yet. Press Enter or click Live Search, or Sync Recent & OpenEv to build your zero-quota local index.'
-                    : 'Type to search your local index instantly (0 quota), or press Enter for a batched live Solr search.'}
+                  {wikiStatus === 'searching' || wikiStatus === 'waiting'
+                    ? 'Searching openCaselist…'
+                    : wikiHasSearched && wikiQuery.trim()
+                      ? `No matches found for “${wikiQuery.trim()}” in the selected circuits. Try selecting more circuits or broadening your search.`
+                      : wikiQuery.trim().length >= 2
+                        ? 'No instant matches yet — press Enter or click Search to scan full openCaselist documents.'
+                        : 'Search openCaselist disclosures, cites, and OpenEv files. Instant matches appear as you type; press Enter to search full document text.'}
                 </div>
               )}
             </>
@@ -2336,7 +2397,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       }}
                     >
                       {caselists.map((c) => (
-                        <option key={c.name} value={c.name}>{c.label || c.name} ({c.name})</option>
+                        <option key={c.name} value={c.name}>{c.label || formatCircuitLabel(c.name)}</option>
                       ))}
                     </select>
                     <SvgIcon name="chev" />
