@@ -3,10 +3,16 @@ import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import {
   defaultSpeechForSide,
+  displayCaselistSide,
   draftRoundReportFromDoc,
+  formatCaselistFilename,
+  formatCaselistRound,
+  formatCaselistTournament,
   formatSpeechDocName,
+  isPfCaselist,
   normalizeSideCode,
   normalizeSideLabel,
+  resolveCaselistFilename,
   sanitizeFilename,
   speechPresetsForSide,
 } from '../src/debate/naming';
@@ -191,6 +197,183 @@ describe('formatSpeechDocName', () => {
   it('falls back to Speech when round and speech are empty', () => {
     expect(formatSpeechDocName(null)).toBe('Speech');
     expect(formatSpeechDocName({})).toBe('Speech');
+  });
+});
+
+describe('openCaselist upload filename convention', () => {
+  it('detects Public Forum caselists from explicit event or caselist slug', () => {
+    expect(isPfCaselist('hspf26')).toBe(true);
+    expect(isPfCaselist('hspf25')).toBe(true);
+    expect(isPfCaselist('pf26')).toBe(true);
+    expect(isPfCaselist('hsld26')).toBe(false);
+    expect(isPfCaselist('hspolicy26')).toBe(false);
+    expect(isPfCaselist('ndtceda26')).toBe(false);
+    expect(isPfCaselist('nfald26')).toBe(false);
+    expect(isPfCaselist('custom26', 'pf')).toBe(true);
+    expect(isPfCaselist('custom26', 'Public Forum')).toBe(true);
+    // Explicit non-PF event overrides slug heuristic
+    expect(isPfCaselist('hspf26', 'cx')).toBe(false);
+  });
+
+  it('formats side labels like @speechanddebate/nsda-js-utils displaySide', () => {
+    expect(displayCaselistSide('Aff', { caselist: 'hspf26' })).toBe('Pro');
+    expect(displayCaselistSide('A', { event: 'pf' })).toBe('Pro');
+    expect(displayCaselistSide('Neg', { caselist: 'hspf26' })).toBe('Con');
+    expect(displayCaselistSide('N', { event: 'pf' })).toBe('Con');
+    expect(displayCaselistSide('Pro', { caselist: 'hspolicy26', event: 'cx' })).toBe('Aff');
+    expect(displayCaselistSide('Con', { caselist: 'hsld26', event: 'ld' })).toBe('Neg');
+    expect(displayCaselistSide('A', { caselist: 'ndtceda26' })).toBe('Aff');
+    expect(displayCaselistSide('N', { caselist: 'ndtceda26' })).toBe('Neg');
+    expect(displayCaselistSide('')).toBe('');
+  });
+
+  it('formats tournament and round segments identically to openCaselist postRound', () => {
+    expect(formatCaselistTournament('TOC 2026')).toBe('TOC-2026');
+    expect(formatCaselistTournament('  Harvard / MIT 2026  ')).toBe('Harvard-MIT-2026');
+    expect(formatCaselistTournament('A\\B Invitational')).toBe('AB-Invitational');
+    expect(formatCaselistTournament('All Tournaments')).toBe('All-Tournaments');
+    expect(formatCaselistTournament('')).toBe('');
+
+    expect(formatCaselistRound('1')).toBe('Round-1');
+    expect(formatCaselistRound('4')).toBe('Round-4');
+    expect(formatCaselistRound('Octas')).toBe('Octas');
+    expect(formatCaselistRound('Doubles')).toBe('Doubles');
+    expect(formatCaselistRound('Finals')).toBe('Finals');
+    expect(formatCaselistRound('All')).toBe('All-Rounds');
+    expect(formatCaselistRound('Double Octas')).toBe('Double-Octas');
+    expect(formatCaselistRound('Round 4')).toBe('Round-4');
+    expect(formatCaselistRound('')).toBe('');
+  });
+
+  it('builds exact openCaselist filenames for complete PF, Policy, LD, elim, and All rounds', () => {
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspf26',
+        event: 'pf',
+        school: 'Cranbrook',
+        team: 'FoZh',
+        side: 'Aff',
+        tournament: 'TOC 2026',
+        round: '4',
+      }),
+    ).toEqual({
+      filename: 'Cranbrook-FoZh-Pro-TOC-2026-Round-4.docx',
+      complete: true,
+      missing: [],
+    });
+
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspolicy26',
+        event: 'cx',
+        school: 'HoraceMann',
+        team: 'ErCh',
+        side: 'Neg',
+        tournament: 'Glenbrooks',
+        round: 'Octas',
+      }),
+    ).toEqual({
+      filename: 'HoraceMann-ErCh-Neg-Glenbrooks-Octas.docx',
+      complete: true,
+      missing: [],
+    });
+
+    expect(
+      formatCaselistFilename({
+        caselist: 'hsld26',
+        event: 'ld',
+        school: 'Greenhill',
+        team: 'AB',
+        side: 'A',
+        tournament: 'All Tournaments',
+        round: 'All',
+      }),
+    ).toBe('Greenhill-AB-Aff-All-Tournaments-All-Rounds.docx');
+
+    expect(
+      formatCaselistFilename({
+        caselist: 'hspf26',
+        school: 'Lexington',
+        team: 'KL',
+        side: 'N',
+        tournament: 'Harvard / MIT',
+        round: '2',
+        extension: '.pdf',
+      }),
+    ).toBe('Lexington-KL-Con-Harvard-MIT-Round-2.pdf');
+
+    // Unsupported extensions fall back to .docx
+    expect(
+      formatCaselistFilename({
+        caselist: 'hspf26',
+        school: 'Lexington',
+        team: 'KL',
+        side: 'A',
+        tournament: 'TOC',
+        round: '1',
+        extension: '.exe',
+      }),
+    ).toBe('Lexington-KL-Pro-TOC-Round-1.docx');
+  });
+
+  it('falls back cleanly when fields are missing and reports missing fields', () => {
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspf26',
+        school: 'Cranbrook',
+        team: 'FoZh',
+        side: 'Aff',
+        tournament: 'TOC 2026',
+        round: '',
+      }),
+    ).toEqual({
+      filename: 'Cranbrook-FoZh-Pro-TOC-2026.docx',
+      complete: false,
+      missing: ['round'],
+    });
+
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspf26',
+        school: '',
+        team: '',
+        side: 'Aff',
+        tournament: 'TOC 2026',
+        round: '4',
+      }),
+    ).toEqual({
+      filename: 'Pro-TOC-2026-Round-4.docx',
+      complete: false,
+      missing: ['school', 'team'],
+    });
+
+    // When only default side is present and all identifying fields are empty, fall back to doc name or Speech
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspf26',
+        school: '',
+        team: '',
+        side: 'Aff',
+        tournament: '',
+        round: '',
+        fallback: 'Cutting Board.docx',
+      }),
+    ).toEqual({
+      filename: 'Cutting Board.docx',
+      complete: false,
+      missing: ['school', 'team', 'tournament', 'round'],
+    });
+
+    expect(
+      resolveCaselistFilename({
+        caselist: 'hspf26',
+        side: 'Aff',
+      }),
+    ).toEqual({
+      filename: 'Speech.docx',
+      complete: false,
+      missing: ['school', 'team', 'tournament', 'round'],
+    });
   });
 });
 
