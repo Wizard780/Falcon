@@ -252,7 +252,7 @@ function toCiteItem(c) {
 
 function toLocalWikiHit(h) {
   const kind = h.kind || h.type || 'round';
-  const type = ['file', 'cite', 'round', 'recent', 'openev'].includes(kind) ? kind : 'round';
+  const type = ['file', 'cite', 'round', 'recent', 'openev', 'team'].includes(kind) ? kind : 'round';
   return {
     id: String(h.id || ''),
     type,
@@ -370,15 +370,27 @@ function formatRateLimit(localIndexed = 0) {
     };
   });
 
-  handle('falcon:debate-sync-index', async ({ caselist, year }) => {
+  handle('falcon:debate-sync-index', async ({ caselist, caselists, year, enrichTeams, maxEnrichTeams, ifStale, force }) => {
     const token = await requireCaselistToken();
-    return syncRecentAndOpenEv(token, { caselist, year }, { store, ...fetchOpt });
+    return syncRecentAndOpenEv(
+      token,
+      {
+        caselist,
+        caselists,
+        year,
+        enrichTeams: enrichTeams !== false,
+        maxEnrichTeams,
+        ifStale: ifStale === true,
+        force: force === true,
+      },
+      { store, ...fetchOpt }
+    );
   });
 
-  handle('falcon:debate-search-wiki', async ({ query, caselists, includeLocal = true }, event) => {
+  handle('falcon:debate-search-wiki', async ({ query, caselists, includeLocal = true, forceRefresh = false }, event) => {
     const token = await requireCaselistToken();
     const mySeq = ++activeSearchSeq;
-    const stats = await store.localIndexStats();
+    let localIndexedCount = (await store.localIndexStats()).count;
     const mapStatus = (s) => (s === 'cancelled' ? 'stopped' : s === 'splitting' ? 'searching' : s);
     const sendProgress = (p) => {
       if (mySeq !== activeSearchSeq) return;
@@ -390,7 +402,7 @@ function formatRateLimit(localIndexed = 0) {
           status: mapStatus(p.status),
           hits: p.hits || [],
           localHits: (p.localHits || []).map(toLocalWikiHit),
-          rateLimit: formatRateLimit(stats.count),
+          rateLimit: formatRateLimit(localIndexedCount),
           done: p.done || 0,
           total: p.total || 0,
           waitingMs: p.waitingMs || 0,
@@ -400,19 +412,28 @@ function formatRateLimit(localIndexed = 0) {
     };
     const res = await searchWiki(
       token,
-      { query, caselists, includeLocal: includeLocal !== false, onProgress: sendProgress },
+      {
+        query,
+        caselists,
+        includeLocal: includeLocal !== false,
+        forceRefresh: forceRefresh === true,
+        onProgress: sendProgress,
+      },
       { store, ...fetchOpt }
     );
+    localIndexedCount = (await store.localIndexStats()).count;
     return {
       status: res.stopped ? 'stopped' : 'done',
       hits: res.hits || [],
       localHits: (res.localHits || []).map(toLocalWikiHit),
-      rateLimit: formatRateLimit(stats.count),
+      rateLimit: formatRateLimit(localIndexedCount),
       done: 1,
       total: 1,
       fromCache: Boolean(res.fromCache),
       full: Boolean(res.full),
       capped: res.capped ? (Array.isArray(caselists) ? caselists : []) : [],
+      rateLimited: Boolean(res.rateLimited),
+      waitMs: res.waitMs || 0,
     };
   });
 

@@ -12,17 +12,18 @@ const {
 
 const ENC_PREFIX = 'enc:';
 const LOCAL_PREFIX = 'flc1:';
-const MAX_LOCAL_ENTRIES = 5000;
+const MAX_LOCAL_ENTRIES = 25000;
 
 const BUCKET_DEFAULTS = {
   schools: { ttlMs: 12 * 60 * 60 * 1000, maxEntries: 100 },
   teams: { ttlMs: 30 * 60 * 1000, maxEntries: 400 },
-  search: { ttlMs: 30 * 60 * 1000, maxEntries: 120 },
+  search: { ttlMs: 6 * 60 * 60 * 1000, maxEntries: 500 },
   paradigm: { ttlMs: 7 * 24 * 60 * 60 * 1000, maxEntries: 200 },
-  meta: { ttlMs: 10 * 60 * 1000, maxEntries: 50 },
+  meta: { ttlMs: 10 * 60 * 1000, maxEntries: 500 },
 };
 
-const SOLR_STOP_WORDS = new Set(['and', 'or', 'not']);
+const QUERY_STOP_WORDS = new Set(['and', 'or', 'not']);
+const VALID_LOCAL_KINDS = new Set(['round', 'cite', 'recent', 'openev', 'file', 'team']);
 
 function loadSafeStorage(injected) {
   if (injected !== undefined) return injected;
@@ -92,6 +93,7 @@ const SCORE_FIELDS = [
   ['title', 5],
   ['schoolLabel', 3.5],
   ['teamLabel', 3.5],
+  ['pathTerms', 3],
   ['opponent', 3],
   ['judge', 2.5],
   ['tournament', 2.5],
@@ -99,6 +101,18 @@ const SCORE_FIELDS = [
   ['snippet', 2],
 ];
 const WORD_BOUNDARY_RE = /[\s\-_/.,;:(]/;
+
+function extractPathTerms(rawPath) {
+  if (!rawPath) return '';
+  return String(rawPath)
+    .replace(/\.(?:docx?|pdf|rtf|txt)$/i, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[\\/_.-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
 
 function attachLocalNorm(entry) {
   const norm = {
@@ -109,6 +123,7 @@ function attachLocalNorm(entry) {
     team: (entry.team || '').toLowerCase(),
     teamLabel: (entry.teamLabel || '').toLowerCase(),
     title: (entry.title || '').toLowerCase(),
+    pathTerms: extractPathTerms(entry.path || ''),
     opponent: (entry.opponent || '').toLowerCase(),
     judge: (entry.judge || '').toLowerCase(),
     tournament: (entry.tournament || '').toLowerCase(),
@@ -127,7 +142,7 @@ function normalizeLocalEntry(raw) {
   const str = (v) => (v == null ? '' : String(v).trim());
   return attachLocalNorm({
     id: str(raw.id),
-    kind: ['round', 'cite', 'recent', 'openev'].includes(raw.kind) ? raw.kind : 'round',
+    kind: VALID_LOCAL_KINDS.has(raw.kind) ? raw.kind : 'round',
     caselist: str(raw.caselist),
     caselistLabel: str(raw.caselistLabel || raw.caselist),
     school: str(raw.school),
@@ -153,7 +168,7 @@ function tokenizeQuery(query) {
     .trim();
   if (!cleaned) return { phrase: '', tokens: [] };
   const rawTokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
-  const filtered = rawTokens.filter((t) => !SOLR_STOP_WORDS.has(t));
+  const filtered = rawTokens.filter((t) => !QUERY_STOP_WORDS.has(t));
   const tokens = filtered.length ? filtered : rawTokens;
   return { phrase: tokens.join(' '), tokens };
 }
@@ -525,6 +540,28 @@ function createDebateStore(userDataDir, opts = {}) {
     return item.value;
   }
 
+  async function findCache(bucket, predicate) {
+    if (typeof predicate !== 'function') return null;
+    const name = sanitizeBucket(bucket);
+    const state = await loadBucket(name);
+    const now = Date.now();
+    let expiredAny = false;
+    for (const [k, item] of Object.entries(state.entries)) {
+      if (!item) continue;
+      if (item.expiresAt && item.expiresAt <= now) {
+        delete state.entries[k];
+        expiredAny = true;
+        continue;
+      }
+      if (predicate(item.value, k)) {
+        if (expiredAny) void getBucketWriter(name).schedule(Math.max(cacheFlushDelayMs, 500)).catch(() => {});
+        return item.value;
+      }
+    }
+    if (expiredAny) void getBucketWriter(name).schedule(Math.max(cacheFlushDelayMs, 500)).catch(() => {});
+    return null;
+  }
+
   async function setCache(bucket, key, value, ttlMs, maxEntries) {
     const name = sanitizeBucket(bucket);
     const defaults = BUCKET_DEFAULTS[name] || { ttlMs: 30 * 60 * 1000, maxEntries: 200 };
@@ -622,11 +659,28 @@ function createDebateStore(userDataDir, opts = {}) {
       if (!norm) continue;
       if (map.has(norm.id)) {
         const prev = map.get(norm.id);
-        map.set(norm.id, attachLocalNorm({
+        const keepRound = prev.kind === 'round' && norm.kind === 'recent';
+        const merged = {
           ...prev,
           ...norm,
+          kind: keepRound ? 'round' : norm.kind,
+          caselist: norm.caselist || prev.caselist,
+          caselistLabel: norm.caselistLabel || prev.caselistLabel,
+          school: norm.school || prev.school,
+          schoolLabel: norm.schoolLabel || prev.schoolLabel,
+          team: norm.team || prev.team,
+          teamLabel: norm.teamLabel || prev.teamLabel,
+          title: (keepRound && prev.title && prev.title.length > norm.title.length) ? prev.title : (norm.title || prev.title),
+          snippet: (keepRound && prev.snippet && prev.snippet.length > norm.snippet.length) ? prev.snippet : (norm.snippet || prev.snippet),
+          opponent: norm.opponent || prev.opponent,
+          judge: norm.judge || prev.judge,
+          side: norm.side || prev.side,
+          tournament: norm.tournament || prev.tournament,
+          round: norm.round || prev.round,
+          path: norm.path || prev.path,
           updatedAt: Math.max(prev.updatedAt || 0, norm.updatedAt || Date.now()),
-        }));
+        };
+        map.set(norm.id, attachLocalNorm(merged));
         updated++;
       } else {
         map.set(norm.id, norm);
@@ -715,6 +769,7 @@ function createDebateStore(userDataDir, opts = {}) {
     setAuth,
     clearAuth,
     getCache,
+    findCache,
     setCache,
     clearCache,
     upsertLocalEntries,
