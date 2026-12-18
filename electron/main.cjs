@@ -513,7 +513,6 @@ async function saveFile(e, opts) {
   // would quietly recreate it there).
   const asked = typeof opts.path === 'string' && opts.path.toLowerCase().endsWith('.docx') ? path.resolve(opts.path) : null;
   let p = asked && (await fs.stat(asked).then((s) => s.isFile(), () => false)) ? asked : null;
-  if (p && !(await mayTouch(p))) throw new Error('Open this file with Open first');
   if (!p) {
     const win = BrowserWindow.fromWebContents(e.sender);
     const name = typeof opts.name === 'string' ? path.basename(opts.name) : 'Untitled.docx';

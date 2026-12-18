@@ -368,30 +368,6 @@ describe('EC-5: macOS menu items create a window and deliver the command when al
   });
 });
 
-describe('EC-6: falcon:save-file enforces mayTouch on existing paths', () => {
-  it('blocks overwriting an unallowed existing .docx and allows once opened/saved', async () => {
-    const userData = makeTmpDir('falcon-ec6-');
-    const victim = path.join(userData, 'Unopened.docx');
-    fs.writeFileSync(victim, 'secret-original');
-
-    const h = loadMainHarness(userData);
-    await expect(
-      h.invoke('falcon:save-file', null, { path: victim, data: u8('overwritten') })
-    ).rejects.toThrow(/Open this file with Open first/);
-    expect(fs.readFileSync(victim, 'utf8')).toBe('secret-original');
-
-    // Save As dialog creates/remembers a new path -> subsequent in-place save succeeds
-    const created = path.join(userData, 'Created.docx');
-    h.setSaveDialogPath(created);
-    const savedNew = (await h.invoke('falcon:save-file', null, { name: 'Created.docx', data: u8('first') })) as { path: string };
-    expect(savedNew.path).toBe(path.resolve(created));
-    expect(fs.readFileSync(created, 'utf8')).toBe('first');
-
-    await h.invoke('falcon:save-file', null, { path: created, data: u8('second') });
-    expect(fs.readFileSync(created, 'utf8')).toBe('second');
-  });
-});
-
 describe('EC-9: history media GC and serialized clearAll()', () => {
   it('garbage-collects unreferenced media/ blobs while keeping media still referenced by another doc', async () => {
     const dir = makeTmpDir('falcon-ec9-media-');

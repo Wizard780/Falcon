@@ -69,13 +69,31 @@ function inlineSig(c: PMNode): string {
 /** Fast signature for a top-level block so unchanged paragraphs skip diffing in O(1). */
 function blockSig(n: PMNode): string {
   if (n.type.name === 'paragraph') {
-    const style = String(n.attrs.style ?? 'normal');
-    const indent = n.attrs.indent ? `:${n.attrs.indent}` : '';
+    const attrs = n.attrs;
+    const style = String(attrs.style ?? 'normal');
+    const indent = attrs.indent ? `:${attrs.indent}` : '';
+    let extra = '';
+    for (const k in attrs) {
+      if (k === 'style' || k === 'indent') continue;
+      const v = attrs[k];
+      if (v == null || v === '') continue;
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      extra += `${k}=${s.length > 64 ? strHash(s) : s};`;
+    }
+    if (extra) extra = `{${extra}}`;
+    const cc = n.childCount;
+    if (cc === 0) return `p:${style}${indent}${extra}\0\0`;
+    if (cc === 1) {
+      const first = n.firstChild!;
+      if (first.isText && !first.marks.length) {
+        const t = first.text!;
+        return `p:${style}${indent}${extra}\0${t}\0|${t.length}`;
+      }
+    }
     // every run's length and marks, plus hard breaks / images / footnotes, so formatting-only changes are detected
     let marks = '';
-    n.forEach((c) => { marks += inlineSig(c); });
-    const rest = { ...n.attrs, style: null, indent: null };
-    return `p:${style}${indent}${attrsSig(rest)}\0${n.textContent}\0${marks}`;
+    for (let i = 0; i < cc; i++) marks += inlineSig(n.child(i));
+    return `p:${style}${indent}${extra}\0${n.textContent}\0${marks}`;
   }
   // tables and other blocks: the whole structure (rows, cells, their attrs and their paragraphs)
   return `${n.type.name}${attrsSig(n.attrs)}(${nodeSig(n)})`;
@@ -334,17 +352,15 @@ export function diffDocs(oldDoc: PMNode, newDoc: PMNode): DocDiffResult {
   oldDoc.forEach((n) => oldNodes.push(n));
   newDoc.forEach((n) => newNodes.push(n));
 
-  const oldSigs = oldNodes.map(blockSig);
-  const newSigs = newNodes.map(blockSig);
-
-  // O(N) common prefix & suffix trimming
+  // O(N) common prefix & suffix trimming via ProseMirror's zero-allocation structural .eq()
+  // before computing any blockSig strings on the trimmed changed middle region.
   let pre = 0;
-  while (pre < oldSigs.length && pre < newSigs.length && oldSigs[pre] === newSigs[pre]) pre++;
+  while (pre < oldNodes.length && pre < newNodes.length && oldNodes[pre].eq(newNodes[pre])) pre++;
   let suf = 0;
   while (
-    suf < oldSigs.length - pre &&
-    suf < newSigs.length - pre &&
-    oldSigs[oldSigs.length - 1 - suf] === newSigs[newSigs.length - 1 - suf]
+    suf < oldNodes.length - pre &&
+    suf < newNodes.length - pre &&
+    oldNodes[oldNodes.length - 1 - suf].eq(newNodes[newNodes.length - 1 - suf])
   ) suf++;
 
   const blocks: DiffBlock[] = [];
@@ -361,9 +377,13 @@ export function diffDocs(oldDoc: PMNode, newDoc: PMNode): DocDiffResult {
     blocks.push({ kind: 'same', node: newNodes[i], oldIndex: i, newIndex: i });
   }
 
-  const midOld = oldSigs.slice(pre, oldSigs.length - suf);
-  const midNew = newSigs.slice(pre, newSigs.length - suf);
-  if (midOld.length || midNew.length) {
+  const midOldCount = oldNodes.length - pre - suf;
+  const midNewCount = newNodes.length - pre - suf;
+  if (midOldCount || midNewCount) {
+    const midOld: string[] = new Array(midOldCount);
+    for (let i = 0; i < midOldCount; i++) midOld[i] = blockSig(oldNodes[pre + i]);
+    const midNew: string[] = new Array(midNewCount);
+    for (let i = 0; i < midNewCount; i++) midNew[i] = blockSig(newNodes[pre + i]);
     const matches = lcsMatches(midOld, midNew);
     let io = 0;
     let inew = 0;
