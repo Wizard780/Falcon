@@ -916,6 +916,7 @@ async function scoutOpponent(
       fullTeam = await getTeam(token, picked.best.caselist, picked.best.school, picked.best.name, {
         store,
         fetchImpl,
+        fallbackTeam: picked.best,
       });
     } catch {
       fullTeam = null;
@@ -932,7 +933,12 @@ async function scoutOpponent(
   };
 }
 
-// ---- Team Details (Rounds + Cites) & Local Index Population ----
+// ---- Team Details (Notes + Rounds + Cites) & Local Index Population ----
+
+function normalizeTeamNotes(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\r\n?/g, '\n').trim();
+}
 
 // Matches openCaselist's GET .../rounds SQL ordering (server/v1/controllers/rounds/getRounds.js):
 // tournament ascending (case-insensitive UCA), then round stage (prelims -> quads -> triples ->
@@ -992,18 +998,69 @@ function sortCaselistRounds(rounds) {
   return rounds.slice().sort(compareCaselistRounds);
 }
 
-async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch } = {}) {
+async function getTeam(
+  token,
+  caselist,
+  school,
+  team,
+  { store, fetchImpl = fetch, refresh = false, fallbackTeam = null } = {}
+) {
   const c = String(caselist || '').trim();
   const s = String(school || '').trim();
   const t = String(team || '').trim();
   if (!c || !s || !t) throw new Error('missing_team_params');
 
+  const cacheKey = `${c.toLowerCase()}/${s.toLowerCase()}/${t.toLowerCase()}`;
+  if (!refresh && store && typeof store.getCache === 'function') {
+    const cached = await store.getCache('team', cacheKey);
+    if (cached && Array.isArray(cached.rounds) && Array.isArray(cached.cites)) {
+      return cached;
+    }
+  }
+
   const base = `/caselists/${encodeURIComponent(c)}/schools/${encodeURIComponent(s)}/teams/${encodeURIComponent(t)}`;
-  const [rawRounds, rawCites] = await Promise.all([
-    caselistJson(token, `${base}/rounds`, { fetchImpl }).catch(() => []),
-    caselistJson(token, `${base}/cites`, { fetchImpl }).catch(() => []),
+  const catchNonAuth = (fallback) => (err) => {
+    if (err && (err.message === 'login_expired' || err.message === 'not_logged_in')) throw err;
+    return fallback;
+  };
+
+  let teamOk = false;
+  let roundsOk = false;
+  let citesOk = false;
+
+  const [rawTeam, rawRounds, rawCites] = await Promise.all([
+    caselistJson(token, base, { fetchImpl })
+      .then((res) => { teamOk = true; return res; })
+      .catch(catchNonAuth(null)),
+    caselistJson(token, `${base}/rounds`, { fetchImpl })
+      .then((res) => { roundsOk = true; return res; })
+      .catch(catchNonAuth([])),
+    caselistJson(token, `${base}/cites`, { fetchImpl })
+      .then((res) => { citesOk = true; return res; })
+      .catch(catchNonAuth([])),
   ]);
 
+  const rawTeamObj = rawTeam && typeof rawTeam === 'object' && !Array.isArray(rawTeam) ? rawTeam : null;
+  let teamInfo = rawTeamObj;
+  if (rawTeamObj && fallbackTeam && typeof fallbackTeam === 'object') {
+    teamInfo = {
+      ...fallbackTeam,
+      ...rawTeamObj,
+      // Live team record is authoritative for notes even when cleared or archived
+      notes: rawTeamObj.notes ?? '',
+    };
+  } else if (!teamInfo && fallbackTeam && typeof fallbackTeam === 'object') {
+    teamInfo = fallbackTeam;
+  }
+  if (!teamInfo && store && typeof store.getCache === 'function') {
+    const cachedSchoolTeams = await store.getCache('teams', `${c}/${s}`).catch(() => null);
+    if (Array.isArray(cachedSchoolTeams)) {
+      const low = t.toLowerCase();
+      teamInfo = cachedSchoolTeams.find((item) => String(item?.name || item?.team || '').toLowerCase() === low) || null;
+    }
+  }
+
+  const notes = normalizeTeamNotes(teamInfo?.notes);
   const roundsList = Array.isArray(rawRounds) ? rawRounds : [];
   const citesList = Array.isArray(rawCites) ? rawCites : [];
 
@@ -1064,13 +1121,21 @@ async function getTeam(token, caselist, school, team, { store, fetchImpl = fetch
     if (entries.length) await store.upsertLocalEntries(entries);
   }
 
-  return {
+  const result = {
     caselist: c,
     school: s,
     team: t,
+    notes,
+    teamInfo,
     rounds,
     cites: citesList,
   };
+
+  if ((teamOk || roundsOk || citesOk) && store && typeof store.setCache === 'function') {
+    await store.setCache('team', cacheKey, result);
+  }
+
+  return result;
 }
 
 // ---- Sync /recent + /openev into Local Index (1,500/15m bucket!) ----
