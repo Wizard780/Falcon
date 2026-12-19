@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { CSSProperties } from 'react';
 import type { JudgeCandidate, JudgeParadigm, ParadigmLookupResult, TabroomRound } from '../debate/types';
 import { defaultSpeechForSide, formatSpeechDocName, normalizeSideLabel, speechPresetsForSide } from '../debate/naming';
+import { formatDecisionBadge } from '../debate/decisions';
 import { P, onPrefs, pref } from '../editor/prefs';
 import { SvgIcon } from './icons';
 import './debate.css';
@@ -172,7 +173,6 @@ export const ParadigmStrip = memo(function ParadigmStrip({
   const multi = isMultiple(paradigm);
   const loaded: JudgeParadigm | null = paradigm && !multi ? paradigm : null;
   const judgeLabel = loaded?.name || round.judge?.trim() || '';
-
   // Close judge popover if the active round loses its judge
   useEffect(() => {
     if (!judgeLabel && expanded) setExpanded(false);
@@ -220,6 +220,11 @@ export const ParadigmStrip = memo(function ParadigmStrip({
 
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
   const roundParts = useMemo(() => parseRoundParts(round), [round]);
+  const showStripDecision = Boolean(round.decision || !round.current);
+  const stripDecision = useMemo(
+    () => (showStripDecision ? formatDecisionBadge(round.decision, { isCurrent: round.current }) : null),
+    [showStripDecision, round.decision, round.current],
+  );
   const primaryEmail = loaded?.emails[0] ?? '';
 
   // Avoid repeating the "Email Chain" pill right next to the judge's actual email copy button
@@ -264,8 +269,9 @@ export const ParadigmStrip = memo(function ParadigmStrip({
 
   const hasMatchup = !!(roundParts.side || roundParts.opponent);
   const hasRoundLead = !!(roundParts.roundLabel || hasMatchup);
-  const roundTitle = round.tournament
-    ? `Round details: ${round.tournament}`
+  const roundMeta = [round.tournament?.trim(), stripDecision?.title].filter(Boolean).join(' — ');
+  const roundTitle = roundMeta
+    ? `Round details: ${roundMeta}`
     : 'Round details: Open in Debate drawer';
 
   return (
@@ -279,6 +285,14 @@ export const ParadigmStrip = memo(function ParadigmStrip({
             onClick={() => onOpenDrawer('round')}
           >
             {round.current && <i className="jp-live" aria-hidden="true" />}
+            {stripDecision && (
+              <span
+                className={`db-badge ${stripDecision.tone}`}
+                aria-label={stripDecision.ariaLabel}
+              >
+                {stripDecision.label}
+              </span>
+            )}
             <span className="jp-round-text">
               {roundParts.fallback ? (
                 <span className="jp-round-emph">{roundParts.fallback}</span>

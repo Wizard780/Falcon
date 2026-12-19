@@ -12,6 +12,21 @@ export interface DebateAuthStatus {
   hasCaselistToken?: boolean;
 }
 
+export type RoundOutcome = 'W' | 'L' | 'BYE' | 'SPLIT';
+
+export type RoundDecisionSource = 'tabroom' | 'report' | 'manual';
+
+export interface RoundDecision {
+  outcome: RoundOutcome;
+  /** Compact display label, e.g. "W", "L", "W 2-1", "L 1-2", "W 3-0", "BYE", "1-1". */
+  label: string;
+  ballotsWon?: number;
+  ballotsLost?: number;
+  /** Individual judge ballot letters when known, e.g. ["W", "W", "L"]. */
+  ballots?: Array<'W' | 'L'>;
+  source: RoundDecisionSource;
+}
+
 export interface TabroomRound {
   id: string | number;
   tournament: string;
@@ -22,8 +37,14 @@ export interface TabroomRound {
   judgeId?: string | null;
   room?: string;
   startTime?: string | null;
+  date?: string | null;
+  year?: number | null;
   current?: boolean;
   manual?: boolean;
+  /** Detected round decision from Tabroom, or null when unavailable / not yet released. */
+  decision?: RoundDecision | null;
+  /** Whether Tabroom was checked for this round's decision. */
+  decisionChecked?: boolean;
 }
 
 export interface ParadigmTag {
@@ -95,6 +116,34 @@ export interface CaselistRound {
   video: string | null;
   updated: string | null;
   parsed: ParsedReport;
+  /** Resolved decision (prefers Tabroom ballot record, falls back to caselist report, or null if unavailable). */
+  decision?: RoundDecision | null;
+}
+
+export interface ResolveDecisionsRequest {
+  caselist?: string;
+  school: string;
+  schoolLabel?: string;
+  team: string;
+  teamLabel?: string;
+  debaters?: string[];
+  names?: string[];
+  refresh?: boolean;
+  rounds: Array<{
+    id: string | number;
+    tournament: string;
+    round: string;
+    side: string;
+    opponent: string;
+    judge: string;
+    report?: string;
+  }>;
+}
+
+export interface ResolveDecisionsResponse {
+  decisions: Record<string, RoundDecision | null>;
+  tabroomChecked: boolean;
+  authRequired?: boolean;
 }
 
 export interface CaselistCite {
@@ -202,7 +251,8 @@ export interface DebateBridge {
   login(creds: { email: string; password: string }): Promise<DebateResult<DebateAuthStatus>>;
   loginWindow(): Promise<DebateResult<DebateAuthStatus & { cancelled?: boolean }>>;
   logout(): Promise<DebateResult<{}>>;
-  getRounds(): Promise<DebateResult<{ current: boolean; rounds: TabroomRound[] }>>;
+  getRounds(opts?: { refresh?: boolean }): Promise<DebateResult<{ current: boolean; rounds: TabroomRound[] }>>;
+  resolveDecisions?(opts: ResolveDecisionsRequest): Promise<DebateResult<ResolveDecisionsResponse>>;
   getParadigm(opts: { name?: string; judgeId?: string; refresh?: boolean }): Promise<DebateResult<{ paradigm: ParadigmLookupResult }>>;
   listCaselists(opts?: { archived?: boolean }): Promise<DebateResult<{ caselists: CaselistItem[] }>>;
   listSchools(caselist: string): Promise<DebateResult<{ schools: CaselistSchool[] }>>;

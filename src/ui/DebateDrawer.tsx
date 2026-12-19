@@ -32,6 +32,7 @@ import {
   speechPresetsForSide,
   type CaselistFilenameMissingField,
 } from '../debate/naming';
+import { formatDecisionBadge } from '../debate/decisions';
 import {
   citePreviewText,
   filterCites,
@@ -43,6 +44,7 @@ import {
   tokenizeInlineText,
 } from '../debate/scout-format';
 import {
+  formatDebateAccountLabel,
   formatCircuitLabel,
   friendlyDebateError,
   getCaselistTarget,
@@ -53,6 +55,16 @@ import {
   setScoutCaselist,
   setWikiScope as persistWikiScope,
 } from '../debate/state';
+import {
+  extractYearOptions,
+  filterTabroomRounds,
+  formatRoundDateHint,
+  formatRoundLabel,
+  getDefaultExpandedKeys,
+  groupTabroomRounds,
+  type RoundSideFilter,
+} from '../debate/rounds';
+import { Accordion, AccordionItem } from './Accordion';
 import { SvgIcon } from './icons';
 import {
   DB_PANEL_DEFAULT_W,
@@ -99,6 +111,7 @@ export interface DebateDrawerProps {
   stripHidden: boolean;
   onToggleStrip: (hidden: boolean) => void;
   loggedIn: boolean;
+  auth?: DebateAuthStatus;
   onAuthChange: (status: DebateAuthStatus) => void;
   scoutRequest: { opponent: string; nonce: number } | null;
   docs: OpenDocSummary[];
@@ -633,16 +646,62 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const panel = useDebatePanel(open);
 
   // ---------- Auth & Local Library ----------
-  const [auth, setAuth] = useState<DebateAuthStatus>({ loggedIn: props.loggedIn });
+  const [auth, setAuth] = useState<DebateAuthStatus>(() => (
+    props.auth ? { ...props.auth, loggedIn: props.loggedIn } : { loggedIn: props.loggedIn }
+  ));
   useEffect(() => {
-    setAuth((a) => (a.loggedIn === props.loggedIn ? a : { ...a, loggedIn: props.loggedIn }));
-  }, [props.loggedIn]);
+    setAuth((prev) => {
+      if (props.auth) {
+        if (
+          prev.loggedIn === props.loggedIn &&
+          prev.name === props.auth.name &&
+          prev.email === props.auth.email &&
+          prev.hasTabroomCookies === props.auth.hasTabroomCookies &&
+          prev.hasCaselistToken === props.auth.hasCaselistToken
+        ) {
+          return prev;
+        }
+        return { ...props.auth, loggedIn: props.loggedIn };
+      }
+      return prev.loggedIn === props.loggedIn ? prev : { ...prev, loggedIn: props.loggedIn };
+    });
+  }, [props.loggedIn, props.auth]);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountWrapRef = useRef<HTMLDivElement>(null);
+  const accountBtnRef = useRef<HTMLButtonElement>(null);
   const [showSignIn, setShowSignIn] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open || !auth.loggedIn) setAccountMenuOpen(false);
+  }, [open, auth.loggedIn]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!accountWrapRef.current?.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setAccountMenuOpen(false);
+        accountBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [accountMenuOpen]);
 
   const [localIndexed, setLocalIndexed] = useState<number>(0);
   const [wikiWaitDeadline, setWikiWaitDeadline] = useState<number>(0);
@@ -658,10 +717,169 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [rounds, setRounds] = useState<TabroomRound[]>([]);
   const [roundsLoading, setRoundsLoading] = useState(false);
   const [roundsError, setRoundsError] = useState<string | null>(null);
+  const [roundQuery, setRoundQuery] = useState('');
+  const [roundYearFilter, setRoundYearFilter] = useState<string>('all');
+  const [roundSideFilter, setRoundSideFilter] = useState<RoundSideFilter>('all');
+  const [expandedYears, setExpandedYears] = useState<Set<string>>(() => new Set());
+  const [expandedTournaments, setExpandedTournaments] = useState<Set<string>>(() => new Set());
+  const preSearchExpandedRef = useRef<{ years: Set<string>; tournaments: Set<string> } | null>(null);
+  const wasSearchingRef = useRef(false);
+  const activeRoundIdRef = useRef<string | number | null>(activeRound?.id ?? null);
+  activeRoundIdRef.current = activeRound?.id ?? null;
+
   const [editOpen, setEditOpen] = useState(false);
   const [draftRound, setDraftRound] = useState<{
     tournament: string; round: string; side: string; opponent: string; judge: string; room: string;
   }>({ tournament: '', round: '', side: 'Aff', opponent: '', judge: '', room: '' });
+
+  const yearOptions = useMemo(() => extractYearOptions(rounds), [rounds]);
+  const effectiveYearFilter = useMemo(
+    () => (roundYearFilter === 'all' || yearOptions.some((o) => o.key === roundYearFilter) ? roundYearFilter : 'all'),
+    [roundYearFilter, yearOptions],
+  );
+  const allGroupedRounds = useMemo(() => groupTabroomRounds(rounds), [rounds]);
+  const filteredRounds = useMemo(
+    () => filterTabroomRounds(rounds, {
+      year: effectiveYearFilter,
+      side: roundSideFilter,
+      query: roundQuery,
+    }),
+    [rounds, effectiveYearFilter, roundSideFilter, roundQuery],
+  );
+  const groupedRounds = useMemo(
+    () => groupTabroomRounds(filteredRounds, { allRounds: rounds }),
+    [filteredRounds, rounds],
+  );
+  const hasActiveRoundFilters = effectiveYearFilter !== 'all' || roundSideFilter !== 'all' || roundQuery.trim().length > 0;
+
+  // Reset default accordion expansion whenever the pulled rounds list changes
+  useEffect(() => {
+    const defaults = getDefaultExpandedKeys(allGroupedRounds, activeRoundIdRef.current);
+    setExpandedYears(defaults.years);
+    setExpandedTournaments(defaults.tournaments);
+    preSearchExpandedRef.current = null;
+    wasSearchingRef.current = false;
+  }, [allGroupedRounds]);
+
+  // Auto-expand matching groups while searching, and restore prior open state when search clears
+  const trimmedRoundQuery = roundQuery.trim();
+  useEffect(() => {
+    const isSearching = trimmedRoundQuery.length > 0;
+    if (isSearching) {
+      if (!wasSearchingRef.current) {
+        preSearchExpandedRef.current = {
+          years: new Set(expandedYears),
+          tournaments: new Set(expandedTournaments),
+        };
+        wasSearchingRef.current = true;
+      }
+      setExpandedYears(new Set(groupedRounds.map((y) => y.key)));
+      setExpandedTournaments(new Set(groupedRounds.flatMap((y) => y.tournaments.map((t) => t.key))));
+    } else if (wasSearchingRef.current) {
+      wasSearchingRef.current = false;
+      const saved = preSearchExpandedRef.current;
+      preSearchExpandedRef.current = null;
+      if (saved) {
+        const nextYears = new Set(saved.years);
+        const nextTourns = new Set(saved.tournaments);
+        const hasVisibleOpen = groupedRounds.some(
+          (y) => nextYears.has(y.key) && y.tournaments.some((t) => nextTourns.has(t.key)),
+        );
+        if (!hasVisibleOpen && groupedRounds[0]) {
+          nextYears.add(groupedRounds[0].key);
+          if (groupedRounds[0].tournaments[0]) nextTourns.add(groupedRounds[0].tournaments[0].key);
+        }
+        setExpandedYears(nextYears);
+        setExpandedTournaments(nextTourns);
+      }
+    }
+    // Intentionally react only to search text & matched groups (not manual accordion clicks)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trimmedRoundQuery, groupedRounds]);
+
+  const handleRoundYearFilterChange = (nextYear: string) => {
+    setRoundYearFilter(nextYear);
+    if (nextYear === 'all') return;
+    const matchYear = allGroupedRounds.find((y) => y.key === nextYear);
+    if (!matchYear) return;
+    setExpandedYears((prev) => {
+      const next = new Set(prev);
+      next.add(matchYear.key);
+      return next;
+    });
+    setExpandedTournaments((prev) => {
+      const hasOpenInYear = matchYear.tournaments.some((t) => prev.has(t.key));
+      if (hasOpenInYear || !matchYear.tournaments[0]) return prev;
+      const next = new Set(prev);
+      next.add(matchYear.tournaments[0].key);
+      return next;
+    });
+  };
+
+  const handleRoundSideFilterChange = (nextSide: RoundSideFilter) => {
+    setRoundSideFilter(nextSide);
+    if (nextSide === 'all') return;
+    const nextFiltered = filterTabroomRounds(rounds, {
+      year: effectiveYearFilter,
+      side: nextSide,
+      query: roundQuery,
+    });
+    const nextGroups = groupTabroomRounds(nextFiltered, { allRounds: rounds });
+    if (!nextGroups.length) return;
+    const anyVisibleOpen = nextGroups.some(
+      (y) => expandedYears.has(y.key) && y.tournaments.some((t) => expandedTournaments.has(t.key)),
+    );
+    if (!anyVisibleOpen) {
+      const firstYear = nextGroups[0];
+      setExpandedYears((prev) => new Set(prev).add(firstYear.key));
+      if (firstYear.tournaments[0]) {
+        setExpandedTournaments((prev) => new Set(prev).add(firstYear.tournaments[0].key));
+      }
+    }
+  };
+
+  const resetRoundFilters = () => {
+    setRoundQuery('');
+    setRoundYearFilter('all');
+    setRoundSideFilter('all');
+  };
+
+  const visibleYearKeys = useMemo(() => groupedRounds.map((y) => y.key), [groupedRounds]);
+  const visibleTournamentKeys = useMemo(
+    () => groupedRounds.flatMap((y) => y.tournaments.map((t) => t.key)),
+    [groupedRounds],
+  );
+  const allVisibleExpanded = visibleYearKeys.length > 0
+    && visibleYearKeys.every((k) => expandedYears.has(k))
+    && visibleTournamentKeys.every((k) => expandedTournaments.has(k));
+
+  const toggleExpandAllRounds = () => {
+    if (allVisibleExpanded) {
+      setExpandedTournaments((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleTournamentKeys) next.delete(k);
+        return next;
+      });
+      if (visibleYearKeys.length > 1) {
+        setExpandedYears((prev) => {
+          const next = new Set(prev);
+          for (const k of visibleYearKeys) next.delete(k);
+          return next;
+        });
+      }
+    } else {
+      setExpandedYears((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleYearKeys) next.add(k);
+        return next;
+      });
+      setExpandedTournaments((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleTournamentKeys) next.add(k);
+        return next;
+      });
+    }
+  };
 
   const presets = useMemo(() => speechPresetsForSide(activeRound?.side ?? ''), [activeRound?.side]);
   const [chosenSpeech, setChosenSpeech] = useState(() => defaultSpeechForSide(activeRound?.side ?? ''));
@@ -681,6 +899,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [scoutCandidates, setScoutCandidates] = useState<CaselistTeam[]>([]);
   const [scoutRounds, setScoutRounds] = useState<CaselistRound[]>([]);
   const [scoutCites, setScoutCites] = useState<CaselistCite[]>([]);
+  const [decisionsLoading, setDecisionsLoading] = useState(false);
+  const [decisionsAuthRequired, setDecisionsAuthRequired] = useState(false);
   const [scoutTeamNotes, setScoutTeamNotes] = useState('');
   const [scoutNotesMeta, setScoutNotesMeta] = useState<{ updatedBy?: string | null; updatedAt?: string | null } | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
@@ -919,10 +1139,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         return;
       }
       setRounds(r.rounds);
-      if (r.rounds.length && !activeRound) {
-        const firstCurrent = r.rounds.find((x) => x.current) ?? r.rounds[0];
-        onSetActiveRound(firstCurrent);
-        onToggleStrip(false);
+      if (r.rounds.length) {
+        if (!activeRound) {
+          const firstCurrent = r.rounds.find((x) => x.current) ?? r.rounds[0];
+          onSetActiveRound(firstCurrent);
+          onToggleStrip(false);
+        } else {
+          const refreshed = r.rounds.find((x) => String(x.id) === String(activeRound.id));
+          if (refreshed) onSetActiveRound(refreshed);
+        }
       }
       if (!r.rounds.length) {
         flash('No active or recent Tabroom rounds found.');
@@ -953,7 +1178,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setAuth(r);
       onAuthChange(r);
       setShowSignIn(false);
-      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      flash(`Signed in as ${formatDebateAccountLabel(r)}`);
       void loadCaselists();
       void refreshIndexCount();
       if (tab === 'round') void pullRounds();
@@ -978,7 +1203,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setAuth(r);
       onAuthChange(r);
       setShowSignIn(false);
-      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      flash(`Signed in as ${formatDebateAccountLabel(r)}`);
       void loadCaselists();
       void refreshIndexCount();
       if (tab === 'round') void pullRounds();
@@ -995,13 +1220,19 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     wikiSearchActiveRef.current = false;
     scoutSeqRef.current++;
     setScoutLoading(false);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setWikiStatus('idle');
     setWikiWaitDeadline(0);
     try {
       await debate.logout();
+      setAccountMenuOpen(false);
       setAuth({ loggedIn: false });
       onAuthChange({ loggedIn: false });
       setRounds([]);
+      setRoundQuery('');
+      setRoundYearFilter('all');
+      setRoundSideFilter('all');
       flash('Signed out of Tabroom & openCaselist');
     } catch { /* ignore */ }
   };
@@ -1013,6 +1244,60 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       () => flash(`Could not copy ${label}`),
     );
   }, [flash]);
+
+  const resolveScoutDecisions = useCallback(async (
+    cl: string,
+    team: CaselistTeam,
+    loadedRounds: CaselistRound[],
+    seq: number,
+    refresh = false,
+  ) => {
+    if (!debate?.resolveDecisions || !loadedRounds.length) {
+      if (scoutSeqRef.current === seq) {
+        setDecisionsLoading(false);
+        setDecisionsAuthRequired(false);
+      }
+      return;
+    }
+    setDecisionsLoading(true);
+    setDecisionsAuthRequired(false);
+    try {
+      const r = await debate.resolveDecisions({
+        caselist: cl,
+        school: team.school,
+        schoolLabel: team.schoolLabel,
+        team: team.team,
+        teamLabel: team.label,
+        debaters: team.debaters,
+        names: team.names,
+        refresh,
+        rounds: loadedRounds.map((rd) => ({
+          id: rd.id,
+          tournament: rd.tournament,
+          round: rd.round,
+          side: rd.side,
+          opponent: rd.opponent,
+          judge: rd.judge,
+          report: rd.report,
+        })),
+      });
+      if (scoutSeqRef.current !== seq) return;
+      if (!r.ok) return;
+      setDecisionsAuthRequired(Boolean(r.authRequired));
+      setScoutRounds((prev) =>
+        prev.map((rd) => {
+          const key = String(rd.id);
+          if (!(key in r.decisions)) return rd;
+          const resolved = r.decisions[key];
+          return { ...rd, decision: resolved ?? rd.decision ?? null };
+        }),
+      );
+    } catch {
+      /* keep report-derived decisions and explicit N/A fallback */
+    } finally {
+      if (scoutSeqRef.current === seq) setDecisionsLoading(false);
+    }
+  }, [debate]);
 
   const applyTeamData = useCallback(
     (teamData: CaselistTeamData, baseTeam: CaselistTeam, opts: { preserveSubtab?: boolean } = {}) => {
@@ -1051,6 +1336,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
           (teamData.rounds?.length ?? 0) === 0 && (teamData.cites?.length ?? 0) > 0 ? 'cites' : 'rounds',
         );
       }
+      return mergedTeam;
     },
     [],
   );
@@ -1059,6 +1345,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     if (!debate) return;
     const seq = ++scoutSeqRef.current;
     setScoutLoading(true);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setScoutError(null);
     setScoutLoadedCaselist(cl);
     if (!refresh) {
@@ -1084,15 +1372,16 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         setScoutError(friendlyDebateError(r.error, r.message));
         return;
       }
-      applyTeamData(r, team, { preserveSubtab: refresh });
+      const mergedTeam = applyTeamData(r, team, { preserveSubtab: refresh });
       void refreshIndexCount();
+      void resolveScoutDecisions(cl, mergedTeam, r.rounds ?? [], seq, refresh);
     } catch (e) {
       if (scoutSeqRef.current !== seq) return;
       setScoutError((e as Error).message || 'Could not load team.');
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, refreshIndexCount, applyTeamData]);
+  }, [debate, refreshIndexCount, applyTeamData, resolveScoutDecisions]);
 
   const runScout = useCallback(async (opp: string, clOverride?: string) => {
     if (!debate) return;
@@ -1100,12 +1389,15 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     if (!query) {
       scoutSeqRef.current++;
       setScoutLoading(false);
+      setDecisionsLoading(false);
       setScoutError('Enter an opponent team name to scout.');
       return;
     }
     const seq = ++scoutSeqRef.current;
     const cl = clOverride || scoutCaselist;
     setScoutLoading(true);
+    setDecisionsLoading(false);
+    setDecisionsAuthRequired(false);
     setScoutError(null);
     setTeamSuggestions([]);
     try {
@@ -1120,7 +1412,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         const resolvedCl = r.caselist?.name || cl;
         setScoutLoadedCaselist(resolvedCl);
         if (r.teamData) {
-          applyTeamData(r.teamData, r.match);
+          const mergedTeam = applyTeamData(r.teamData, r.match);
+          void resolveScoutDecisions(resolvedCl, mergedTeam, r.teamData.rounds ?? [], seq);
         } else {
           setScoutMatch(r.match);
           setScoutRounds([]);
@@ -1139,7 +1432,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
             setScoutError(friendlyDebateError(teamRes.error, teamRes.message));
             return;
           }
-          applyTeamData(teamRes, r.match);
+          const mergedTeam = applyTeamData(teamRes, r.match);
+          void resolveScoutDecisions(resolvedCl, mergedTeam, teamRes.rounds ?? [], seq);
         }
       } else {
         setScoutMatch(null);
@@ -1156,7 +1450,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     } finally {
       if (scoutSeqRef.current === seq) setScoutLoading(false);
     }
-  }, [debate, scoutCaselist, refreshIndexCount, applyTeamData]);
+  }, [debate, scoutCaselist, refreshIndexCount, applyTeamData, resolveScoutDecisions]);
 
   const citesByRound = useMemo(() => groupCitesByRound(scoutCites), [scoutCites]);
   const citeSideCounts = useMemo(() => {
@@ -1555,6 +1849,22 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     });
   };
 
+  const accountLabel = formatDebateAccountLabel(auth);
+  const accountEmail = (auth.email ?? '').trim();
+  const hasRealName = Boolean((auth.name ?? '').trim() && !(auth.name ?? '').includes('@'));
+  const accountConnectionLabel = auth.hasTabroomCookies && auth.hasCaselistToken
+    ? 'Tabroom & Caselist connected'
+    : auth.hasTabroomCookies
+      ? 'Tabroom connected'
+      : auth.hasCaselistToken
+        ? 'Caselist connected'
+        : 'Connected';
+  const accountTooltip = hasRealName && accountEmail
+    ? `${accountLabel} (${accountEmail}) — Account`
+    : accountEmail
+      ? `${accountEmail} — Account`
+      : `${accountLabel} — Account`;
+
   return (
     <aside
       ref={panel.drawerRef}
@@ -1570,6 +1880,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
+          if (accountMenuOpen) {
+            setAccountMenuOpen(false);
+            accountBtnRef.current?.focus();
+            return;
+          }
           onClose();
         }
       }}
@@ -1628,25 +1943,62 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
           <div className="db-head-meta">
             {hasBridge && (
               auth.loggedIn ? (
-                <button
-                  className="db-auth-pill"
-                  title={`Signed in as ${auth.email || auth.name || 'Tabroom user'} — click to sign out`}
-                  onClick={() => void handleLogout()}
-                >
-                  <i className="db-auth-dot" aria-hidden="true" />
-                  <span>{auth.email || auth.name || 'Signed in'}</span>
-                </button>
+                <div className="db-account-wrap" ref={accountWrapRef}>
+                  <button
+                    ref={accountBtnRef}
+                    type="button"
+                    className="db-account"
+                    data-open={accountMenuOpen || undefined}
+                    aria-haspopup="menu"
+                    aria-expanded={accountMenuOpen}
+                    title={accountTooltip}
+                    onClick={() => setAccountMenuOpen((v) => !v)}
+                  >
+                    <i className="db-auth-dot" aria-hidden="true" />
+                    <span className="db-account-name">{accountLabel}</span>
+                    <SvgIcon name="caret" />
+                  </button>
+                  {accountMenuOpen && (
+                    <div className="db-account-pop" role="menu" aria-label="Account" data-no-drag>
+                      <div className="db-account-info">
+                        <div className="db-account-pop-name">{accountLabel}</div>
+                        {accountEmail && accountEmail !== accountLabel && (
+                          <div className="db-account-pop-email" title={accountEmail}>{accountEmail}</div>
+                        )}
+                        <div className="db-account-pop-status">
+                          <i className="db-auth-dot" aria-hidden="true" />
+                          <span>{accountConnectionLabel}</span>
+                        </div>
+                      </div>
+                      <div className="db-account-sep" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="db-account-action"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          void handleLogout();
+                        }}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <button
-                  className="db-auth-pill"
+                  type="button"
+                  className="db-signin-btn"
+                  data-on={showSignIn || undefined}
                   onClick={() => setShowSignIn((v) => !v)}
                 >
-                  <span>{showSignIn ? 'Cancel' : 'Sign in'}</span>
+                  {showSignIn ? 'Cancel' : 'Sign in'}
                 </button>
               )
             )}
             {panel.isFloating && (
               <button
+                type="button"
                 className="sb-ico"
                 aria-label="Dock Tabroom panel to right"
                 title="Dock to right (or double-click header)"
@@ -1655,7 +2007,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 <SvgIcon name="dockRight" />
               </button>
             )}
-            <button className="sb-ico" aria-label="Close Tabroom drawer" title="Close (Esc)" onClick={onClose}>
+            <button
+              type="button"
+              className="sb-ico db-close"
+              aria-label="Close Tabroom drawer"
+              title="Close (Esc)"
+              onClick={onClose}
+            >
               <SvgIcon name="x" />
             </button>
           </div>
@@ -1674,7 +2032,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
               role="tab"
               aria-selected={tab === id}
               data-on={tab === id || undefined}
-              onClick={() => { setShowSignIn(false); onTab(id); }}
+              onClick={() => { setShowSignIn(false); setAccountMenuOpen(false); onTab(id); }}
             >
               {label}
             </button>
@@ -1890,6 +2248,12 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                     style={{ flex: 1 }}
                     onClick={() => {
                       const sameJudge = activeRound && activeRound.judge.trim().toLowerCase() === draftRound.judge.trim().toLowerCase();
+                      const sameIdentity = Boolean(
+                        activeRound &&
+                        activeRound.tournament.trim().toLowerCase() === draftRound.tournament.trim().toLowerCase() &&
+                        activeRound.round.trim().toLowerCase() === draftRound.round.trim().toLowerCase() &&
+                        activeRound.opponent.trim().toLowerCase() === draftRound.opponent.trim().toLowerCase(),
+                      );
                       onSetActiveRound({
                         id: activeRound?.id ?? `manual-${Date.now()}`,
                         tournament: draftRound.tournament.trim(),
@@ -1901,6 +2265,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         room: draftRound.room.trim(),
                         current: activeRound?.current ?? true,
                         manual: true,
+                        decision: sameIdentity ? (activeRound?.decision ?? null) : null,
                       });
                       onToggleStrip(false);
                       setEditOpen(false);
@@ -1913,41 +2278,214 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
               </div>
             )}
 
-            {/* Fetched Tabroom Rounds */}
+            {/* Fetched Tabroom Rounds — grouped by Year -> Tournament with filters */}
             {rounds.length > 0 && (
-              <div className="db-card">
+              <div className="db-card db-rounds-card">
                 <div className="db-sec-head">
-                  <span className="db-sec-title">Tabroom Rounds ({rounds.length})</span>
-                </div>
-                <div className="db-list">
-                  {rounds.map((r) => {
-                    const isActive = activeRound && String(activeRound.id) === String(r.id);
-                    const rdLabel = /^\d+$/.test((r.round ?? '').trim()) ? `Rd ${r.round.trim()}` : r.round;
-                    return (
+                  <span className="db-sec-title">
+                    Tabroom Rounds ({hasActiveRoundFilters ? `${filteredRounds.length} / ${rounds.length}` : rounds.length})
+                  </span>
+                  <div className="db-rounds-head-actions">
+                    {hasActiveRoundFilters && (
                       <button
-                        key={String(r.id)}
-                        className="db-item"
-                        data-on={isActive || undefined}
-                        onClick={() => {
-                          onSetActiveRound(r);
-                          onToggleStrip(false);
-                        }}
+                        type="button"
+                        className="db-btn sm ghost db-mini-action"
+                        onClick={resetRoundFilters}
                       >
-                        <div className="db-item-top">
-                          {r.current && <span className="db-badge live">Live</span>}
-                          <span className="db-item-title">
-                            {[rdLabel, normalizeSideLabel(r.side) || r.side, r.opponent ? `vs ${r.opponent}` : ''].filter(Boolean).join(' · ') || 'Round'}
-                          </span>
-                          {r.room && <span className="db-item-mut">{r.room}</span>}
-                        </div>
-                        <div className="db-item-sub">
-                          {r.tournament && <span>{r.tournament}</span>}
-                          {r.judge && <span>Judge: {r.judge}</span>}
-                        </div>
+                        Reset
                       </button>
-                    );
-                  })}
+                    )}
+                    {(visibleTournamentKeys.length > 1 || visibleYearKeys.length > 1) && (
+                      <button
+                        type="button"
+                        className="db-btn sm ghost db-mini-action"
+                        onClick={toggleExpandAllRounds}
+                      >
+                        {allVisibleExpanded ? 'Collapse all' : 'Expand all'}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Filter controls: search, year dropdown, side toggle */}
+                <div className="db-rounds-filters">
+                  <div className="db-search-wrap">
+                    <span className="db-search-ico" aria-hidden="true"><SvgIcon name="search" /></span>
+                    <input
+                      type="search"
+                      className="db-input db-search-input"
+                      aria-label="Filter Tabroom rounds"
+                      placeholder="Filter tournament, opponent, judge…"
+                      value={roundQuery}
+                      onChange={(e) => setRoundQuery(e.target.value)}
+                    />
+                    {roundQuery && (
+                      <button
+                        type="button"
+                        className="db-search-clear"
+                        aria-label="Clear round search"
+                        onClick={() => setRoundQuery('')}
+                      >
+                        <SvgIcon name="x" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="db-rounds-filter-row">
+                    <div className="db-sel-wrap db-year-sel">
+                      <select
+                        className="db-select"
+                        aria-label="Filter rounds by year"
+                        value={effectiveYearFilter}
+                        onChange={(e) => handleRoundYearFilterChange(e.target.value)}
+                      >
+                        <option value="all">All years ({rounds.length})</option>
+                        {yearOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label} ({opt.count})
+                          </option>
+                        ))}
+                      </select>
+                      <SvgIcon name="chev" />
+                    </div>
+
+                    <div className="db-seg db-side-seg" role="group" aria-label="Filter rounds by side">
+                      {([
+                        ['all', 'All'],
+                        ['aff', 'Aff'],
+                        ['neg', 'Neg'],
+                      ] as [RoundSideFilter, string][]).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          aria-pressed={roundSideFilter === val}
+                          data-on={roundSideFilter === val || undefined}
+                          onClick={() => handleRoundSideFilterChange(val)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Grouped Accordions: Years -> Tournaments -> Rounds */}
+                {groupedRounds.length === 0 ? (
+                  <div className="db-empty db-rounds-empty">
+                    <span>No rounds match your current filters.</span>
+                    <button type="button" className="db-btn sm" onClick={resetRoundFilters}>
+                      Reset filters
+                    </button>
+                  </div>
+                ) : (
+                  <Accordion
+                    variant="divided"
+                    indicator="chevron"
+                    allowsMultipleExpanded
+                    expandedKeys={expandedYears}
+                    onExpandedChange={setExpandedYears}
+                    className="db-year-acc-group"
+                    aria-label="Tabroom rounds grouped by year"
+                  >
+                    {groupedRounds.map((yearGroup) => {
+                      const tournWord = yearGroup.tournamentCount === 1 ? 'tournament' : 'tournaments';
+                      const rdWord = yearGroup.roundCount === 1 ? 'rd' : 'rds';
+                      return (
+                        <AccordionItem
+                          key={yearGroup.key}
+                          id={yearGroup.key}
+                          headingLevel={3}
+                          className="db-year-acc"
+                          title={yearGroup.label}
+                          badge={yearGroup.hasCurrent ? <span className="db-badge live">Live</span> : undefined}
+                          meta={`${yearGroup.tournamentCount} ${tournWord} · ${yearGroup.roundCount} ${rdWord}`}
+                        >
+                          <Accordion
+                            variant="contained"
+                            indicator="chevron"
+                            allowsMultipleExpanded
+                            expandedKeys={expandedTournaments}
+                            onExpandedChange={setExpandedTournaments}
+                            className="db-tourn-acc-group"
+                            aria-label={`Tournaments in ${yearGroup.label}`}
+                          >
+                            {yearGroup.tournaments.map((tournGroup) => {
+                              const roundLabel = `${tournGroup.roundCount} ${tournGroup.roundCount === 1 ? 'round' : 'rounds'}`;
+                              const desc = tournGroup.dateRange
+                                ? `${tournGroup.dateRange} · ${roundLabel}`
+                                : roundLabel;
+                              return (
+                                <AccordionItem
+                                  key={tournGroup.key}
+                                  id={tournGroup.key}
+                                  headingLevel={4}
+                                  className="db-tourn-acc"
+                                  title={tournGroup.tournament}
+                                  description={desc}
+                                  badge={tournGroup.hasCurrent ? <span className="db-badge live">Live</span> : undefined}
+                                >
+                                  <div className="db-round-list">
+                                    {tournGroup.rounds.map((r) => {
+                                      const isActive = activeRound && String(activeRound.id) === String(r.id);
+                                      const rdLabel = formatRoundLabel(r.round);
+                                      const sideLabel = normalizeSideLabel(r.side) || r.side;
+                                      const sideCode = normalizeSideCode(r.side);
+                                      const sideTone = sideCode === 'A' ? 'aff' : sideCode === 'N' ? 'neg' : '';
+                                      const dateHint = formatRoundDateHint(r);
+                                      const badge = formatDecisionBadge(r.decision, {
+                                        isCurrent: r.current,
+                                        authRequired: auth.hasTabroomCookies === false && !r.decisionChecked,
+                                      });
+                                      return (
+                                        <button
+                                          key={String(r.id)}
+                                          type="button"
+                                          className="db-round-row"
+                                          data-on={isActive || undefined}
+                                          onClick={() => {
+                                            onSetActiveRound(r);
+                                            onToggleStrip(false);
+                                          }}
+                                        >
+                                          <div className="db-round-row-top">
+                                            {r.current && <span className="db-badge live">Live</span>}
+                                            <span
+                                              className={`db-badge ${badge.tone}`}
+                                              title={badge.title}
+                                              aria-label={badge.ariaLabel}
+                                            >
+                                              {badge.label}
+                                            </span>
+                                            <span className="db-round-num">{rdLabel}</span>
+                                            {sideLabel && (
+                                              <span className={`db-side-pill${sideTone ? ` ${sideTone}` : ''}`}>
+                                                {sideLabel}
+                                              </span>
+                                            )}
+                                            <span className="db-round-opp">
+                                              {r.opponent ? `vs ${r.opponent}` : 'Opponent TBD'}
+                                            </span>
+                                            {r.room && <span className="db-item-mut db-round-room">{r.room}</span>}
+                                          </div>
+                                          {(r.judge || dateHint) && (
+                                            <div className="db-round-row-sub">
+                                              {r.judge && <span className="db-round-judge">Judge: {r.judge}</span>}
+                                              {dateHint && <span className="db-round-date">{dateHint}</span>}
+                                            </div>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </AccordionItem>
+                              );
+                            })}
+                          </Accordion>
+                        </AccordionItem>
+                      );
+                    })}
+                  </Accordion>
+                )}
               </div>
             )}
 
@@ -2115,6 +2653,8 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       onChange={(e) => {
                         scoutSeqRef.current++;
                         setScoutLoading(false);
+                        setDecisionsLoading(false);
+                        setDecisionsAuthRequired(false);
                         setScoutCaselistState(e.target.value);
                         setScoutCaselist(e.target.value);
                         setTeamSuggestions([]);
@@ -2270,6 +2810,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                       )}
                     </div>
                     <div className="db-team-head-actions">
+                      {decisionsLoading && (
+                        <span className="db-item-mut" title="Looking up Tabroom results for round decisions">
+                          Checking Tabroom…
+                        </span>
+                      )}
                       <span className="db-badge">{formatCircuitLabel(scoutLoadedCaselist)}</span>
                       <button
                         type="button"
@@ -2344,14 +2889,21 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                           const roundCites = citesByRound.get(rdKey) ?? [];
                           const roundCitesOpen = !!expandedRoundCites[rdKey];
                           const hasParsed = rd.parsed.own.length > 0 || rd.parsed.final.length > 0;
+                          const badge = formatDecisionBadge(rd.decision, {
+                            legacyResult: rd.parsed.result,
+                            checking: decisionsLoading && !rd.decision && !rd.parsed.result,
+                            authRequired: decisionsAuthRequired,
+                          });
                           return (
                             <div key={rdKey} className="db-item db-item-static">
                               <div className="db-item-top">
-                                {rd.parsed.result && (
-                                  <span className={`db-badge ${rd.parsed.result === 'W' ? 'w' : 'l'}`}>
-                                    {rd.parsed.result}
-                                  </span>
-                                )}
+                                <span
+                                  className={`db-badge ${badge.tone}`}
+                                  title={badge.title}
+                                  aria-label={badge.ariaLabel}
+                                >
+                                  {badge.label}
+                                </span>
                                 {sideLabel && <span className="db-badge">{sideLabel}</span>}
                                 <span className="db-item-title">
                                   {[rd.tournament, rd.round ? `Rd ${rd.round}` : ''].filter(Boolean).join(' · ') || 'Round'}
