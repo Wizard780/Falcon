@@ -523,6 +523,8 @@ button.jp-pill:hover { filter: brightness(1.08); }
 :root[data-db-resize="sw"], :root[data-db-resize="sw"] * { cursor: nesw-resize !important; user-select: none !important; }
 
 .db-head {
+  position: relative;
+  z-index: 2;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -537,6 +539,7 @@ button.jp-pill:hover { filter: brightness(1.08); }
   align-items: center;
   gap: 6px;
   min-width: 0;
+  min-height: 26px;
   cursor: grab;
   touch-action: none;
 }
@@ -561,6 +564,7 @@ button.jp-pill:hover { filter: brightness(1.08); }
 .db-title {
   font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--u-tx);
   white-space: nowrap;
   overflow: hidden;
@@ -572,31 +576,96 @@ button.jp-pill:hover { filter: brightness(1.08); }
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   flex: 0 1 auto;
 }
-.db-head-meta .sb-ico { flex: none; }
+.db-head-meta .sb-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  flex: none;
+}
 
-.db-auth-pill {
+.db-account-wrap {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.db-account {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 24px;
+  gap: 6px;
+  height: 26px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: 140px;
-  padding: 0 8px;
+  max-width: 176px;
+  padding: 0 7px 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--u-tx2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease-out, color 140ms ease-out;
+}
+.db-account:hover {
+  background: var(--u-hover);
+  color: var(--u-tx);
+}
+.db-account[data-open] {
+  background: var(--u-raised);
+  color: var(--u-tx);
+  box-shadow: var(--u-top);
+}
+.db-account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.db-account svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--u-mut);
+  transition: transform 150ms var(--u-ease), color 140ms ease-out;
+}
+.db-account:hover svg,
+.db-account[data-open] svg {
+  color: var(--u-tx2);
+}
+.db-account[data-open] svg {
+  transform: rotate(180deg);
+}
+
+.db-signin-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 6px;
   background: var(--u-card);
   box-shadow: inset 0 0 0 1px var(--u-line);
   color: var(--u-tx2);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 140ms ease-out, color 140ms ease-out;
 }
-.db-auth-pill:hover { background: var(--u-raised); color: var(--u-tx); }
-.db-auth-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-signin-btn:hover {
+  background: var(--u-raised);
+  color: var(--u-tx);
+}
+.db-signin-btn[data-on] {
+  background: var(--u-raised);
+  color: var(--u-tx);
+  box-shadow: var(--u-top);
+}
+
 .db-auth-dot {
   flex: none;
   width: 6px;
@@ -605,6 +674,87 @@ button.jp-pill:hover { filter: brightness(1.08); }
   background: #3fb47c;
 }
 :root[data-chrome="light"] .db-auth-dot { background: #15803d; }
+
+.db-account-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 236px;
+  z-index: 260;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--u-pop);
+  color: var(--u-tx);
+  box-shadow: inset 0 0 0 1px var(--u-line), var(--u-top), 0 12px 32px rgba(0, 0, 0, calc(.42 * var(--u-sh)));
+  transform-origin: top right;
+  animation: db-pop-in 130ms var(--u-ease) both;
+}
+@keyframes db-pop-in {
+  from { opacity: 0; transform: translateY(-3px) scale(.98); }
+}
+
+.db-account-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 8px;
+  min-width: 0;
+}
+.db-account-pop-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--u-tx);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-account-pop-email {
+  font-size: 11.5px;
+  color: var(--u-mut);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.db-account-pop-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--u-tx2);
+}
+
+.db-account-sep {
+  height: 1px;
+  margin: 2px 4px 4px;
+  background: var(--u-line);
+}
+
+.db-account-action {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--u-tx2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease-out, color 140ms ease-out;
+}
+.db-account-action:hover {
+  background: color-mix(in srgb, #e5484d 14%, transparent);
+  color: #f49b9b;
+}
+:root[data-chrome="light"] .db-account-action:hover {
+  background: color-mix(in srgb, #dc2626 10%, transparent);
+  color: #b91c1c;
+}
 
 /* Segmented 4-tab bar */
 .db-tabs {
@@ -1475,16 +1625,16 @@ button.jp-pill:hover { filter: brightness(1.08); }
   .db-head { padding: 10px 10px 8px; gap: 8px; }
   .db-body { padding: 10px 10px 16px; }
   .db-head-top { gap: 5px; }
-  .db-auth-pill { max-width: 96px; padding: 0 6px; }
-  .db-rl-mini { padding: 0 5px; font-size: 10.5px; }
+  .db-account { max-width: 124px; padding: 0 5px 0 6px; }
+  .db-signin-btn { padding: 0 7px; }
   .db-tab { font-size: 12px; }
   .db-seg button { padding: 0 6px; font-size: 11.5px; }
 }
 
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  .db-drawer, .db-drawer[data-open], .db-resize::after, .db-drag-grip, .db-corner-cue, .jp-round, .jp-btn, .jp-ico, .db-btn, .db-item, .db-tab, .db-chip, .db-note-btn, .db-inline-email, .db-round-cite-btn, .db-cite-toggle { transition: none !important; }
-  .db-spin { animation: none !important; }
+  .db-drawer, .db-drawer[data-open], .db-resize::after, .db-drag-grip, .db-corner-cue, .jp-round, .jp-btn, .jp-ico, .db-btn, .db-item, .db-tab, .db-chip, .db-account, .db-account svg, .db-signin-btn, .db-account-action, .db-note-btn, .db-inline-email, .db-round-cite-btn, .db-cite-toggle { transition: none !important; }
+  .db-spin, .db-account-pop { animation: none !important; }
 }
 .reduce-motion .db-drawer,
 .reduce-motion .db-drawer[data-open],
@@ -1498,8 +1648,13 @@ button.jp-pill:hover { filter: brightness(1.08); }
 .reduce-motion .db-item,
 .reduce-motion .db-tab,
 .reduce-motion .db-chip,
+.reduce-motion .db-account,
+.reduce-motion .db-account svg,
+.reduce-motion .db-signin-btn,
+.reduce-motion .db-account-action,
 .reduce-motion .db-note-btn,
 .reduce-motion .db-inline-email,
 .reduce-motion .db-round-cite-btn,
 .reduce-motion .db-cite-toggle { transition: none !important; }
-.reduce-motion .db-spin { animation: none !important; }
+.reduce-motion .db-spin,
+.reduce-motion .db-account-pop { animation: none !important; }

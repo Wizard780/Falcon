@@ -14,6 +14,8 @@ const ipcMod = require('../electron/debate/ipc.cjs');
 const { createDebateStore } = storeMod;
 const {
   TABROOM_PARTITION,
+  parseTabroomProfileHtml,
+  parseCaselistStudentsName,
   parseStudentRoundsHtml,
   parseStudentHistoryHtml,
   parseEntryRecordHtml,
@@ -25,6 +27,7 @@ const {
   resolveTeamDecisionsFromTabroom,
   parseParadigmHtml,
   summarizeParadigm,
+  loginTabroom,
   resetTabroomQueue,
 } = tabroomMod;
 const {
@@ -437,6 +440,167 @@ describe('Tabroom HTML parsers (tabroom.cjs)', () => {
       </body></html>
     `;
     expect(() => parseParadigmHtml(loginHtml)).toThrow('login_expired');
+  });
+
+  it('parses Tabroom profile HTML inputs with multiline spaced attributes, entities, and email fallback', () => {
+    const profileHtml = `
+      <html>
+        <body>
+          <span id="toprow">
+            <a href="/user/login/logout.mhtml">Logout</a>
+            <a href="/user/login/profile.mhtml">Profile</a>
+            <a href="/user/home.mhtml">alex.kim@example.com</a>
+          </span>
+          <div class="main">
+            <h2>Your Tabroom.com Account</h2>
+            <h4>Edit Your Details:</h4>
+            <form action="profile_save.mhtml" method="post">
+              <input
+                type  = "text"
+                name  = "email"
+                value = "alex.kim@example.com"
+                size  = "32"
+              >
+              <input
+                value = "Alex"
+                type  = "text"
+                name  = "first"
+              >
+              <input
+                type  = "text"
+                name  = "last"
+                value = "O&#39;Kim"
+              >
+            </form>
+          </div>
+        </body>
+      </html>
+    `;
+
+    expect(parseTabroomProfileHtml(profileHtml)).toEqual({
+      name: "Alex O'Kim",
+      first: 'Alex',
+      last: "O'Kim",
+      email: 'alex.kim@example.com',
+    });
+
+    // Rejects login redirects and generic/tournament/email headings as display names
+    const loginRedirectHtml = `
+      <html><body>
+        <form action="/user/login/login_save.mhtml" method="post">
+          <input type="text" name="first" value="Should Not Read">
+          <p>Please log in</p>
+        </form>
+      </body></html>
+    `;
+    expect(parseTabroomProfileHtml(loginRedirectHtml)).toEqual({
+      name: '',
+      first: '',
+      last: '',
+      email: '',
+    });
+
+    const headerOnlyHtml = `
+      <html><body>
+        <span id="toprow">
+          <a href="/user/login/profile.mhtml">Profile</a>
+          <a href="/user/home.mhtml">alex.kim@example.com</a>
+        </span>
+        <div class="main">
+          <h2>Your Tabroom.com Account</h2>
+          <h3>TOC 2026</h3>
+        </div>
+      </body></html>
+    `;
+    expect(parseTabroomProfileHtml(headerOnlyHtml)).toEqual({
+      name: '',
+      first: '',
+      last: '',
+      email: 'alex.kim@example.com',
+    });
+  });
+
+  it('extracts an unambiguous display name from openCaselist /v1/tabroom/students while protecting coach accounts', () => {
+    expect(parseCaselistStudentsName([{ id: 101, first: 'Alex', last: 'Kim' }])).toBe('Alex Kim');
+    // Same student across two chapters/schools still resolves cleanly
+    expect(
+      parseCaselistStudentsName([
+        { id: 101, first: 'Alex', last: 'Kim' },
+        { id: 102, first: 'alex', last: 'kim' },
+      ]),
+    ).toBe('Alex Kim');
+    // Multiple distinct students (e.g. coach account) returns empty instead of picking a random student
+    expect(
+      parseCaselistStudentsName([
+        { id: 101, first: 'Alex', last: 'Kim' },
+        { id: 102, first: 'Jane', last: 'Doe' },
+      ]),
+    ).toBe('');
+    expect(parseCaselistStudentsName([])).toBe('');
+  });
+
+  it('submits Tabroom login salt/sha and fetches display name from profile.mhtml or /v1/tabroom/students on sign-in', async () => {
+    let loginSaveBody = '';
+    const fetchProfileFlow = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('api.opencaselist.com/v1/login')) {
+        return mockResponse({ token: 'cl-tok-1', userId: 77 });
+      }
+      if (url.includes('/user/login/login.mhtml')) {
+        return mockResponse(`
+          <form action="/user/login/login_save.mhtml" method="post">
+            <input type="hidden" name="salt" value="Salt123">
+            <input type="hidden" name="sha" value="ShaHash456">
+          </form>
+        `);
+      }
+      if (url.includes('/user/login/login_save.mhtml')) {
+        loginSaveBody = String(init?.body || '');
+        return mockResponse('', {
+          status: 302,
+          headers: { 'set-cookie': 'TabroomToken=tab-tok-1; Path=/; Secure' },
+        });
+      }
+      if (url.includes('/user/login/profile.mhtml')) {
+        return mockResponse(`
+          <form action="profile_save.mhtml" method="post">
+            <input type="text" name="email" value="alex.kim@example.com">
+            <input type="text" name="first" value="Alex">
+            <input type="text" name="last" value="Kim">
+          </form>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const res = await loginTabroom(
+      { email: 'alex.kim@example.com', password: 'secret' },
+      { fetchImpl: fetchProfileFlow },
+    );
+    expect(res.name).toBe('Alex Kim');
+    expect(res.tabroomCookies).toBe('TabroomToken=tab-tok-1');
+    expect(loginSaveBody).toContain('salt=Salt123');
+    expect(loginSaveBody).toContain('sha=ShaHash456');
+
+    // Fallback to openCaselist /v1/tabroom/students when Tabroom cookie login yields no cookie
+    const fetchApiFallback = vi.fn(async (url: string) => {
+      if (url.includes('api.opencaselist.com/v1/login')) {
+        return mockResponse({ token: 'cl-tok-2', userId: 88 });
+      }
+      if (url.includes('/user/login/')) {
+        return mockResponse('', { status: 302 });
+      }
+      if (url.includes('api.opencaselist.com/v1/tabroom/students')) {
+        return mockResponse([{ id: 88, first: 'Alex', last: 'Kim' }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const resFallback = await loginTabroom(
+      { email: 'alex.kim@example.com', password: 'secret' },
+      { fetchImpl: fetchApiFallback },
+    );
+    expect(resFallback.name).toBe('Alex Kim');
+    expect(resFallback.tabroomCookies).toBe('');
   });
 });
 
@@ -1840,6 +2004,128 @@ describe('debate IPC registration and error formatting (ipc.cjs)', () => {
     expect(ss.isEncryptionAvailable).not.toHaveBeenCalled();
     expect(ss.encryptString).not.toHaveBeenCalled();
     expect(ss.decryptString).not.toHaveBeenCalled();
+  });
+
+  it('hydrates and persists missing user display name on session restore without repeat fetches', async () => {
+    const dir = makeTempDir();
+    const safeStorage = makeMockSafeStorage();
+    const seedStore = createDebateStore(dir, { safeStorage });
+    await seedStore.setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      userId: 42,
+      caselistToken: 'saved-caselist-tok',
+      tabroomCookies: 'TabroomToken=saved-tr-cookie',
+    });
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/user/login/profile.mhtml')) {
+        return mockResponse(`
+          <form action="profile_save.mhtml" method="post">
+            <input type="text" name="email" value="alex.kim@example.com">
+            <input type="text" name="first" value="Alex">
+            <input type="text" name="last" value="Kim">
+          </form>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: dir, fetchImpl, safeStorage },
+    );
+
+    // First authStatus hydrates name from Tabroom profile page and persists it
+    const first = await handlers.get('falcon:debate-auth-status')!({}, {});
+    expect(first).toEqual(
+      expect.objectContaining({
+        ok: true,
+        loggedIn: true,
+        email: 'alex.kim@example.com',
+        name: 'Alex Kim',
+      }),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Subsequent authStatus (and restart) serves persisted name with zero extra network calls
+    const second = await handlers.get('falcon:debate-auth-status')!({}, {});
+    expect(second).toEqual(expect.objectContaining({ ok: true, name: 'Alex Kim' }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const reloaded = await createDebateStore(dir, { safeStorage }).getAuth();
+    expect(reloaded?.name).toBe('Alex Kim');
+  });
+
+  it('hydrates missing display name via /v1/tabroom/students when only caselistToken is stored, and ignores stale hydration after logout', async () => {
+    // 1. Token-only session hydrates display name via /v1/tabroom/students and persists it
+    const dirOk = makeTempDir();
+    const safeStorage = makeMockSafeStorage();
+    await createDebateStore(dirOk, { safeStorage }).setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      caselistToken: 'only-cl-token',
+      tabroomCookies: '',
+    });
+
+    const okHandlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { okHandlers.set(ch, fn); } },
+      {
+        userDataDir: dirOk,
+        fetchImpl: vi.fn(async (url: string) => {
+          if (url.includes('/v1/tabroom/students')) {
+            return mockResponse([{ id: 7, first: 'Alex', last: 'Kim' }]);
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        }),
+        safeStorage,
+      },
+    );
+
+    const hydratedRes = await okHandlers.get('falcon:debate-auth-status')!({}, {});
+    expect(hydratedRes).toEqual(expect.objectContaining({ ok: true, loggedIn: true, name: 'Alex Kim' }));
+    expect((await createDebateStore(dirOk, { safeStorage }).getAuth())?.name).toBe('Alex Kim');
+
+    // 2. Logging out while profile hydration is in-flight must never restore stale auth
+    const dir = makeTempDir();
+    await createDebateStore(dir, { safeStorage }).setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      caselistToken: 'only-cl-token',
+      tabroomCookies: '',
+    });
+
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => { markFetchStarted = resolve; });
+    let resolveStudents!: (value: unknown) => void;
+    const studentsGate = new Promise((resolve) => { resolveStudents = resolve; });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/v1/tabroom/students')) {
+        markFetchStarted();
+        await studentsGate;
+        return mockResponse([{ id: 7, first: 'Alex', last: 'Kim' }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: dir, fetchImpl, safeStorage },
+    );
+
+    // Kick off authStatus, wait until hydration fetch is in-flight, then log out
+    const pendingStatus = handlers.get('falcon:debate-auth-status')!({}, {});
+    await fetchStarted;
+    await handlers.get('falcon:debate-logout')!({}, {});
+    resolveStudents(undefined);
+    const statusAfterLogout = await pendingStatus;
+    expect(statusAfterLogout).toEqual(expect.objectContaining({ ok: true, loggedIn: false }));
+
+    // Logout must stay clean and not be overwritten by the stale hydration
+    expect(await createDebateStore(dir, { safeStorage }).getAuth()).toBeNull();
   });
 
   it('fetches, normalizes, caches, and refreshes team notes and cites via getTeam and IPC', async () => {

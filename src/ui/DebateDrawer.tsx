@@ -44,6 +44,7 @@ import {
   tokenizeInlineText,
 } from '../debate/scout-format';
 import {
+  formatDebateAccountLabel,
   formatCircuitLabel,
   friendlyDebateError,
   getCaselistTarget,
@@ -100,6 +101,7 @@ export interface DebateDrawerProps {
   stripHidden: boolean;
   onToggleStrip: (hidden: boolean) => void;
   loggedIn: boolean;
+  auth?: DebateAuthStatus;
   onAuthChange: (status: DebateAuthStatus) => void;
   scoutRequest: { opponent: string; nonce: number } | null;
   docs: OpenDocSummary[];
@@ -634,16 +636,62 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const panel = useDebatePanel(open);
 
   // ---------- Auth & Local Library ----------
-  const [auth, setAuth] = useState<DebateAuthStatus>({ loggedIn: props.loggedIn });
+  const [auth, setAuth] = useState<DebateAuthStatus>(() => (
+    props.auth ? { ...props.auth, loggedIn: props.loggedIn } : { loggedIn: props.loggedIn }
+  ));
   useEffect(() => {
-    setAuth((a) => (a.loggedIn === props.loggedIn ? a : { ...a, loggedIn: props.loggedIn }));
-  }, [props.loggedIn]);
+    setAuth((prev) => {
+      if (props.auth) {
+        if (
+          prev.loggedIn === props.loggedIn &&
+          prev.name === props.auth.name &&
+          prev.email === props.auth.email &&
+          prev.hasTabroomCookies === props.auth.hasTabroomCookies &&
+          prev.hasCaselistToken === props.auth.hasCaselistToken
+        ) {
+          return prev;
+        }
+        return { ...props.auth, loggedIn: props.loggedIn };
+      }
+      return prev.loggedIn === props.loggedIn ? prev : { ...prev, loggedIn: props.loggedIn };
+    });
+  }, [props.loggedIn, props.auth]);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountWrapRef = useRef<HTMLDivElement>(null);
+  const accountBtnRef = useRef<HTMLButtonElement>(null);
   const [showSignIn, setShowSignIn] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open || !auth.loggedIn) setAccountMenuOpen(false);
+  }, [open, auth.loggedIn]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!accountWrapRef.current?.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setAccountMenuOpen(false);
+        accountBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [accountMenuOpen]);
 
   const [localIndexed, setLocalIndexed] = useState<number>(0);
   const [wikiWaitDeadline, setWikiWaitDeadline] = useState<number>(0);
@@ -961,7 +1009,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setAuth(r);
       onAuthChange(r);
       setShowSignIn(false);
-      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      flash(`Signed in as ${formatDebateAccountLabel(r)}`);
       void loadCaselists();
       void refreshIndexCount();
       if (tab === 'round') void pullRounds();
@@ -986,7 +1034,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setAuth(r);
       onAuthChange(r);
       setShowSignIn(false);
-      flash(`Signed in as ${r.email || r.name || 'Tabroom user'}`);
+      flash(`Signed in as ${formatDebateAccountLabel(r)}`);
       void loadCaselists();
       void refreshIndexCount();
       if (tab === 'round') void pullRounds();
@@ -1009,6 +1057,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     setWikiWaitDeadline(0);
     try {
       await debate.logout();
+      setAccountMenuOpen(false);
       setAuth({ loggedIn: false });
       onAuthChange({ loggedIn: false });
       setRounds([]);
@@ -1628,6 +1677,22 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     });
   };
 
+  const accountLabel = formatDebateAccountLabel(auth);
+  const accountEmail = (auth.email ?? '').trim();
+  const hasRealName = Boolean((auth.name ?? '').trim() && !(auth.name ?? '').includes('@'));
+  const accountConnectionLabel = auth.hasTabroomCookies && auth.hasCaselistToken
+    ? 'Tabroom & Caselist connected'
+    : auth.hasTabroomCookies
+      ? 'Tabroom connected'
+      : auth.hasCaselistToken
+        ? 'Caselist connected'
+        : 'Connected';
+  const accountTooltip = hasRealName && accountEmail
+    ? `${accountLabel} (${accountEmail}) — Account`
+    : accountEmail
+      ? `${accountEmail} — Account`
+      : `${accountLabel} — Account`;
+
   return (
     <aside
       ref={panel.drawerRef}
@@ -1643,6 +1708,11 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
+          if (accountMenuOpen) {
+            setAccountMenuOpen(false);
+            accountBtnRef.current?.focus();
+            return;
+          }
           onClose();
         }
       }}
@@ -1701,25 +1771,62 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
           <div className="db-head-meta">
             {hasBridge && (
               auth.loggedIn ? (
-                <button
-                  className="db-auth-pill"
-                  title={`Signed in as ${auth.email || auth.name || 'Tabroom user'} — click to sign out`}
-                  onClick={() => void handleLogout()}
-                >
-                  <i className="db-auth-dot" aria-hidden="true" />
-                  <span>{auth.email || auth.name || 'Signed in'}</span>
-                </button>
+                <div className="db-account-wrap" ref={accountWrapRef}>
+                  <button
+                    ref={accountBtnRef}
+                    type="button"
+                    className="db-account"
+                    data-open={accountMenuOpen || undefined}
+                    aria-haspopup="menu"
+                    aria-expanded={accountMenuOpen}
+                    title={accountTooltip}
+                    onClick={() => setAccountMenuOpen((v) => !v)}
+                  >
+                    <i className="db-auth-dot" aria-hidden="true" />
+                    <span className="db-account-name">{accountLabel}</span>
+                    <SvgIcon name="caret" />
+                  </button>
+                  {accountMenuOpen && (
+                    <div className="db-account-pop" role="menu" aria-label="Account" data-no-drag>
+                      <div className="db-account-info">
+                        <div className="db-account-pop-name">{accountLabel}</div>
+                        {accountEmail && accountEmail !== accountLabel && (
+                          <div className="db-account-pop-email" title={accountEmail}>{accountEmail}</div>
+                        )}
+                        <div className="db-account-pop-status">
+                          <i className="db-auth-dot" aria-hidden="true" />
+                          <span>{accountConnectionLabel}</span>
+                        </div>
+                      </div>
+                      <div className="db-account-sep" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="db-account-action"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          void handleLogout();
+                        }}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <button
-                  className="db-auth-pill"
+                  type="button"
+                  className="db-signin-btn"
+                  data-on={showSignIn || undefined}
                   onClick={() => setShowSignIn((v) => !v)}
                 >
-                  <span>{showSignIn ? 'Cancel' : 'Sign in'}</span>
+                  {showSignIn ? 'Cancel' : 'Sign in'}
                 </button>
               )
             )}
             {panel.isFloating && (
               <button
+                type="button"
                 className="sb-ico"
                 aria-label="Dock Tabroom panel to right"
                 title="Dock to right (or double-click header)"
@@ -1728,7 +1835,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                 <SvgIcon name="dockRight" />
               </button>
             )}
-            <button className="sb-ico" aria-label="Close Tabroom drawer" title="Close (Esc)" onClick={onClose}>
+            <button
+              type="button"
+              className="sb-ico db-close"
+              aria-label="Close Tabroom drawer"
+              title="Close (Esc)"
+              onClick={onClose}
+            >
               <SvgIcon name="x" />
             </button>
           </div>
@@ -1747,7 +1860,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
               role="tab"
               aria-selected={tab === id}
               data-on={tab === id || undefined}
-              onClick={() => { setShowSignIn(false); onTab(id); }}
+              onClick={() => { setShowSignIn(false); setAccountMenuOpen(false); onTab(id); }}
             >
               {label}
             </button>
