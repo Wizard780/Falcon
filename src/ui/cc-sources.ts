@@ -275,7 +275,7 @@ export function settingDefs(ctx: Ctx): SettingDef[] {
     tog(P.usageStats, 'Share usage statistics', 'general', 'Send anonymous counts of which features get used. Never file names or anything you type.'),
     // Appearance
     pick(P.theme, 'Theme', 'appearance', themes, 'The colors of Falcon and the page.'),
-    pick(P.uiFont, 'Interface font', 'appearance', UI_FONTS, 'Menus, tooltips, drawers, Settings and the top bar.'),
+    pick(P.uiFont, 'Interface font', 'appearance', UI_FONTS, 'Menus, sidebars, tooltips, drawers, Settings and the top bar.'),
     pick(P.paper, 'Document paper', 'appearance', [['theme', 'Theme'], ['white', 'White'], ['dark', 'Dark']], 'Dark to read at night in any theme.'),
     { id: 'app.highlight', label: 'Highlighter', page: 'appearance', hint: 'Your highlight color.', options: PENS, get: () => ctx.highlight ?? '', set: (v) => ctx.setHighlight(v as string) },
     tog(P.richToasts, 'Colored toasts', 'appearance', 'Tint toast notifications by status instead of matching the chrome.'),

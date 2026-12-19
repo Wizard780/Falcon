@@ -631,7 +631,7 @@ export const Settings = memo(function Settings(props: Props) {
         tog(P.richToasts, 'Colored toasts', 'Tint toast notifications green, red, or blue by status instead of matching the chrome.'),
       ]],
       ['Fonts', [
-        fontTiles(P.uiFont, 'Interface font', 'Menus, tooltips, drawers, Settings and the top bar. The editor and sidebars use Editor font under Formatting.', UI_FONTS, "system-ui, 'Segoe UI', sans-serif"),
+        fontTiles(P.uiFont, 'Interface font', 'Menus, sidebars, tooltips, drawers, Settings and the top bar. The document\'s font is under Formatting.', UI_FONTS, "system-ui, 'Segoe UI', sans-serif"),
       ]],
       ['Layout', [
         { label: 'Zoom', hint: `How big the page is. Also ${keyLabel('zoomIn')} and ${keyLabel('zoomOut')}.`, control: (
@@ -724,7 +724,7 @@ export const Settings = memo(function Settings(props: Props) {
           select('Shrink down to', pref(P.shrinkMin), [[4, '4 pt'], [6, '6 pt'], [8, '8 pt']], (o) => setPref(P.shrinkMin, Number(o))), 'The smallest size Shrink steps down to.'),
       ]],
       ['Look', [
-        fontTiles(P.font, 'Editor font', 'The document, outline sidebar and open-files sidebar. Verdana and Comic Sans are easier for some readers with dyslexia.', FONTS, 'Calibri, Carlito, Arial, sans-serif'),
+        fontTiles(P.font, 'Editor font', 'The document\'s text. Verdana and Comic Sans are easier for some readers with dyslexia.', FONTS, 'Calibri, Carlito, Arial, sans-serif'),
         pick(P.lineHeight, 'Line spacing', 'Space between the lines of a paragraph.', [['1', '1.0'], ['1.2', '1.2'], ['1.3', '1.3'], ['1.5', '1.5'], ['2', '2.0']]),
         tog(P.pocketBox, 'Box around pockets', 'Draw the box around pocket headings.'),
         pick(P.hatLine, 'Hat underline', 'Hats are underlined twice, or once.', [['double', 'Double'], ['single', 'Single']]),

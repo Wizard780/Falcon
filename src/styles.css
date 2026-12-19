@@ -40,7 +40,7 @@ svg { flex: none; }
 .fstrip .grow { flex: 1; }
 .fstrip svg, .olp svg, .home svg, .tools svg { width: 16px; height: 16px; }
 /* one button per open document: hovering them opens the files panel */
-.fs-docs { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 12px 10px 4px; margin: 8px -10px 0; font-family: var(--doc-font); }
+.fs-docs { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 12px 10px 4px; margin: 8px -10px 0; }
 .fs-docs::-webkit-scrollbar { width: 0; }
 .doc-row { position: relative; }
 .doc-row .dot { position: absolute; right: 7px; bottom: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--u-tx2); box-shadow: 0 0 0 2px var(--u-deep); }
@@ -76,11 +76,11 @@ svg { flex: none; }
 .doc-x:hover { color: var(--u-tx); background: var(--u-ctl-on); }
 /* the files panel: hovering the file icons slides it out beside the rail, every row level with its icon */
 .files { position: fixed; z-index: 1; top: 8px; bottom: 8px; left: calc(var(--strip-w) + 4px); width: 280px; border-radius: 20px; background: var(--u-deep);
-  box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-family: var(--doc-font); font-size: 14px;
+  box-shadow: inset 0 0 0 1px var(--u-hover), 0 8px 24px rgba(0, 0, 0, calc(.35 * var(--u-sh))); color: var(--u-tx); font-size: 14px;
   opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 150ms ease-out, visibility 0s 150ms; }
 .files[data-open] { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 150ms ease-out, visibility 0s; }
 .files-h { position: absolute; left: 22px; right: 22px; height: 36px; display: flex; align-items: center; justify-content: space-between; }
-.files-h b { font-family: var(--ui-font); font-size: 16px; font-weight: 500; }
+.files-h b { font-size: 16px; font-weight: 500; }
 .files-h span { font: 12px var(--mono); color: var(--u-mut); }
 /* same 12px top padding, 36px rows and 4px gaps as the icons in .fs-docs */
 .files-l { position: absolute; left: 0; right: 0; bottom: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 12px 12px 4px; }
@@ -198,7 +198,7 @@ svg { flex: none; }
 .sb-row .ct { font: 12px var(--mono); color: var(--u-mut); font-variant-numeric: tabular-nums; }
 
 /* the outline: attached to the document, docked on the page's left edge */
-.olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: var(--ol-w); z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); font-family: var(--doc-font); user-select: none; contain: layout style;
+.olp { position: absolute; top: var(--bar-h); bottom: var(--status-h); left: var(--strip-w); width: var(--ol-w); z-index: 240; display: flex; flex-direction: column; background: var(--u-deep); color: var(--u-tx); user-select: none; contain: layout style;
   transform: translateX(-100%); opacity: 0; pointer-events: none; visibility: hidden; content-visibility: hidden;
   transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s 220ms, content-visibility 0s 220ms allow-discrete; }
 .olp.shown { transform: none; opacity: 1; pointer-events: auto; visibility: visible; content-visibility: visible;
@@ -219,7 +219,7 @@ svg { flex: none; }
 .lv-hl { position: absolute; top: 2px; left: 2px; width: 26px; height: 22px; border-radius: 6px; background: var(--u-raised); box-shadow: var(--u-top); transition: transform 250ms var(--u-ease); }
 .ol-q { display: block; width: 100%; height: 32px; margin: 0 0 8px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--u-card); color: var(--u-tx); font: 13.5px var(--ui-font); outline: none; }
 .ol-q::placeholder { color: var(--u-mut); }
-.ol-none { padding: 8px 10px; color: var(--u-mut); font-family: var(--ui-font); font-size: 13px; line-height: 1.4; }
+.ol-none { padding: 8px 10px; color: var(--u-mut); font-size: 13px; line-height: 1.4; }
 /* the spine: a line down the list's left edge, in the pane's padding, that bends out beside the lit row (outline-spine.ts) */
 .ol-spine { position: absolute; left: -8px; top: 0; overflow: visible; pointer-events: none; }
 .ol-spine path { fill: none; stroke-width: 1.5; stroke-linecap: round; }

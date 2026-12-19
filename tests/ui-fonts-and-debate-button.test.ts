@@ -30,16 +30,17 @@ describe('Strict UI font vs Editor font boundary', () => {
   const timer = read('src/ui/timer-window.css');
   const collab = read('src/ui/collab.css');
 
-  it('scopes editor font (--doc-font) to the editor, outline sidebar, and open-files side-sidebar', () => {
+  it('scopes editor font (--doc-font) to the editor and keeps outline and open-files sidebars on --ui-font', () => {
     expect(styles).toMatch(/\.ProseMirror\s*\{[^}]*font-family:\s*var\(--doc-font\)/);
-    expect(styles).toMatch(/\.olp\s*\{[^}]*font-family:\s*var\(--doc-font\)/);
-    expect(outline).toMatch(/\.sb-row\.ol\s+\.cite\s*\{[^}]*var\(--doc-font\)/);
-    expect(styles).toMatch(/\.files\s*\{[^}]*font-family:\s*var\(--doc-font\)/);
-    expect(styles).toMatch(/\.fs-docs\s*\{[^}]*font-family:\s*var\(--doc-font\)/);
+    expect(styles).not.toMatch(/\.olp\s*\{[^}]*var\(--doc-font\)/);
+    expect(outline).toMatch(/\.sb-row\.ol\s+\.cite\s*\{[^}]*var\(--ui-font\)/);
+    expect(styles).not.toMatch(/\.files\s*\{[^}]*var\(--doc-font\)/);
+    expect(styles).not.toMatch(/\.fs-docs\s*\{[^}]*var\(--doc-font\)/);
   });
 
   it('keeps app chrome strictly on --ui-font (no hardcoded system-ui/Inter overrides on toolbar or timer)', () => {
     expect(styles).toMatch(/input,\s*select,\s*textarea\s*\{\s*font-family:\s*inherit;/);
+    expect(styles).toMatch(/\.bar\s*\{[^}]*var\(--ui-font\)/);
     expect(styles).toMatch(/\.b\s+\.pv\s*\{\s*font:\s*700\s+14px\/1\s+var\(--ui-font\)/);
     expect(styles).not.toMatch(/\.b\s+\.pv\s*\{[^}]*system-ui/);
     expect(timer).toMatch(/body\s*\{[^}]*var\(--ui-font,/);
