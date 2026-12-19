@@ -55,6 +55,16 @@ import {
   setScoutCaselist,
   setWikiScope as persistWikiScope,
 } from '../debate/state';
+import {
+  extractYearOptions,
+  filterTabroomRounds,
+  formatRoundDateHint,
+  formatRoundLabel,
+  getDefaultExpandedKeys,
+  groupTabroomRounds,
+  type RoundSideFilter,
+} from '../debate/rounds';
+import { Accordion, AccordionItem } from './Accordion';
 import { SvgIcon } from './icons';
 import {
   DB_PANEL_DEFAULT_W,
@@ -707,10 +717,169 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [rounds, setRounds] = useState<TabroomRound[]>([]);
   const [roundsLoading, setRoundsLoading] = useState(false);
   const [roundsError, setRoundsError] = useState<string | null>(null);
+  const [roundQuery, setRoundQuery] = useState('');
+  const [roundYearFilter, setRoundYearFilter] = useState<string>('all');
+  const [roundSideFilter, setRoundSideFilter] = useState<RoundSideFilter>('all');
+  const [expandedYears, setExpandedYears] = useState<Set<string>>(() => new Set());
+  const [expandedTournaments, setExpandedTournaments] = useState<Set<string>>(() => new Set());
+  const preSearchExpandedRef = useRef<{ years: Set<string>; tournaments: Set<string> } | null>(null);
+  const wasSearchingRef = useRef(false);
+  const activeRoundIdRef = useRef<string | number | null>(activeRound?.id ?? null);
+  activeRoundIdRef.current = activeRound?.id ?? null;
+
   const [editOpen, setEditOpen] = useState(false);
   const [draftRound, setDraftRound] = useState<{
     tournament: string; round: string; side: string; opponent: string; judge: string; room: string;
   }>({ tournament: '', round: '', side: 'Aff', opponent: '', judge: '', room: '' });
+
+  const yearOptions = useMemo(() => extractYearOptions(rounds), [rounds]);
+  const effectiveYearFilter = useMemo(
+    () => (roundYearFilter === 'all' || yearOptions.some((o) => o.key === roundYearFilter) ? roundYearFilter : 'all'),
+    [roundYearFilter, yearOptions],
+  );
+  const allGroupedRounds = useMemo(() => groupTabroomRounds(rounds), [rounds]);
+  const filteredRounds = useMemo(
+    () => filterTabroomRounds(rounds, {
+      year: effectiveYearFilter,
+      side: roundSideFilter,
+      query: roundQuery,
+    }),
+    [rounds, effectiveYearFilter, roundSideFilter, roundQuery],
+  );
+  const groupedRounds = useMemo(
+    () => groupTabroomRounds(filteredRounds, { allRounds: rounds }),
+    [filteredRounds, rounds],
+  );
+  const hasActiveRoundFilters = effectiveYearFilter !== 'all' || roundSideFilter !== 'all' || roundQuery.trim().length > 0;
+
+  // Reset default accordion expansion whenever the pulled rounds list changes
+  useEffect(() => {
+    const defaults = getDefaultExpandedKeys(allGroupedRounds, activeRoundIdRef.current);
+    setExpandedYears(defaults.years);
+    setExpandedTournaments(defaults.tournaments);
+    preSearchExpandedRef.current = null;
+    wasSearchingRef.current = false;
+  }, [allGroupedRounds]);
+
+  // Auto-expand matching groups while searching, and restore prior open state when search clears
+  const trimmedRoundQuery = roundQuery.trim();
+  useEffect(() => {
+    const isSearching = trimmedRoundQuery.length > 0;
+    if (isSearching) {
+      if (!wasSearchingRef.current) {
+        preSearchExpandedRef.current = {
+          years: new Set(expandedYears),
+          tournaments: new Set(expandedTournaments),
+        };
+        wasSearchingRef.current = true;
+      }
+      setExpandedYears(new Set(groupedRounds.map((y) => y.key)));
+      setExpandedTournaments(new Set(groupedRounds.flatMap((y) => y.tournaments.map((t) => t.key))));
+    } else if (wasSearchingRef.current) {
+      wasSearchingRef.current = false;
+      const saved = preSearchExpandedRef.current;
+      preSearchExpandedRef.current = null;
+      if (saved) {
+        const nextYears = new Set(saved.years);
+        const nextTourns = new Set(saved.tournaments);
+        const hasVisibleOpen = groupedRounds.some(
+          (y) => nextYears.has(y.key) && y.tournaments.some((t) => nextTourns.has(t.key)),
+        );
+        if (!hasVisibleOpen && groupedRounds[0]) {
+          nextYears.add(groupedRounds[0].key);
+          if (groupedRounds[0].tournaments[0]) nextTourns.add(groupedRounds[0].tournaments[0].key);
+        }
+        setExpandedYears(nextYears);
+        setExpandedTournaments(nextTourns);
+      }
+    }
+    // Intentionally react only to search text & matched groups (not manual accordion clicks)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trimmedRoundQuery, groupedRounds]);
+
+  const handleRoundYearFilterChange = (nextYear: string) => {
+    setRoundYearFilter(nextYear);
+    if (nextYear === 'all') return;
+    const matchYear = allGroupedRounds.find((y) => y.key === nextYear);
+    if (!matchYear) return;
+    setExpandedYears((prev) => {
+      const next = new Set(prev);
+      next.add(matchYear.key);
+      return next;
+    });
+    setExpandedTournaments((prev) => {
+      const hasOpenInYear = matchYear.tournaments.some((t) => prev.has(t.key));
+      if (hasOpenInYear || !matchYear.tournaments[0]) return prev;
+      const next = new Set(prev);
+      next.add(matchYear.tournaments[0].key);
+      return next;
+    });
+  };
+
+  const handleRoundSideFilterChange = (nextSide: RoundSideFilter) => {
+    setRoundSideFilter(nextSide);
+    if (nextSide === 'all') return;
+    const nextFiltered = filterTabroomRounds(rounds, {
+      year: effectiveYearFilter,
+      side: nextSide,
+      query: roundQuery,
+    });
+    const nextGroups = groupTabroomRounds(nextFiltered, { allRounds: rounds });
+    if (!nextGroups.length) return;
+    const anyVisibleOpen = nextGroups.some(
+      (y) => expandedYears.has(y.key) && y.tournaments.some((t) => expandedTournaments.has(t.key)),
+    );
+    if (!anyVisibleOpen) {
+      const firstYear = nextGroups[0];
+      setExpandedYears((prev) => new Set(prev).add(firstYear.key));
+      if (firstYear.tournaments[0]) {
+        setExpandedTournaments((prev) => new Set(prev).add(firstYear.tournaments[0].key));
+      }
+    }
+  };
+
+  const resetRoundFilters = () => {
+    setRoundQuery('');
+    setRoundYearFilter('all');
+    setRoundSideFilter('all');
+  };
+
+  const visibleYearKeys = useMemo(() => groupedRounds.map((y) => y.key), [groupedRounds]);
+  const visibleTournamentKeys = useMemo(
+    () => groupedRounds.flatMap((y) => y.tournaments.map((t) => t.key)),
+    [groupedRounds],
+  );
+  const allVisibleExpanded = visibleYearKeys.length > 0
+    && visibleYearKeys.every((k) => expandedYears.has(k))
+    && visibleTournamentKeys.every((k) => expandedTournaments.has(k));
+
+  const toggleExpandAllRounds = () => {
+    if (allVisibleExpanded) {
+      setExpandedTournaments((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleTournamentKeys) next.delete(k);
+        return next;
+      });
+      if (visibleYearKeys.length > 1) {
+        setExpandedYears((prev) => {
+          const next = new Set(prev);
+          for (const k of visibleYearKeys) next.delete(k);
+          return next;
+        });
+      }
+    } else {
+      setExpandedYears((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleYearKeys) next.add(k);
+        return next;
+      });
+      setExpandedTournaments((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleTournamentKeys) next.add(k);
+        return next;
+      });
+    }
+  };
 
   const presets = useMemo(() => speechPresetsForSide(activeRound?.side ?? ''), [activeRound?.side]);
   const [chosenSpeech, setChosenSpeech] = useState(() => defaultSpeechForSide(activeRound?.side ?? ''));
@@ -1061,6 +1230,9 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       setAuth({ loggedIn: false });
       onAuthChange({ loggedIn: false });
       setRounds([]);
+      setRoundQuery('');
+      setRoundYearFilter('all');
+      setRoundSideFilter('all');
       flash('Signed out of Tabroom & openCaselist');
     } catch { /* ignore */ }
   };
@@ -2106,52 +2278,214 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
               </div>
             )}
 
-            {/* Fetched Tabroom Rounds */}
+            {/* Fetched Tabroom Rounds — grouped by Year -> Tournament with filters */}
             {rounds.length > 0 && (
-              <div className="db-card">
+              <div className="db-card db-rounds-card">
                 <div className="db-sec-head">
-                  <span className="db-sec-title">Tabroom Rounds ({rounds.length})</span>
-                </div>
-                <div className="db-list">
-                  {rounds.map((r) => {
-                    const isActive = activeRound && String(activeRound.id) === String(r.id);
-                    const rdLabel = /^\d+$/.test((r.round ?? '').trim()) ? `Rd ${r.round.trim()}` : r.round;
-                    const badge = formatDecisionBadge(r.decision, {
-                      isCurrent: r.current,
-                      authRequired: auth.hasTabroomCookies === false && !r.decisionChecked,
-                    });
-                    return (
+                  <span className="db-sec-title">
+                    Tabroom Rounds ({hasActiveRoundFilters ? `${filteredRounds.length} / ${rounds.length}` : rounds.length})
+                  </span>
+                  <div className="db-rounds-head-actions">
+                    {hasActiveRoundFilters && (
                       <button
-                        key={String(r.id)}
-                        className="db-item"
-                        data-on={isActive || undefined}
-                        onClick={() => {
-                          onSetActiveRound(r);
-                          onToggleStrip(false);
-                        }}
+                        type="button"
+                        className="db-btn sm ghost db-mini-action"
+                        onClick={resetRoundFilters}
                       >
-                        <div className="db-item-top">
-                          {r.current && <span className="db-badge live">Live</span>}
-                          <span
-                            className={`db-badge ${badge.tone}`}
-                            title={badge.title}
-                            aria-label={badge.ariaLabel}
-                          >
-                            {badge.label}
-                          </span>
-                          <span className="db-item-title">
-                            {[rdLabel, normalizeSideLabel(r.side) || r.side, r.opponent ? `vs ${r.opponent}` : ''].filter(Boolean).join(' · ') || 'Round'}
-                          </span>
-                          {r.room && <span className="db-item-mut">{r.room}</span>}
-                        </div>
-                        <div className="db-item-sub">
-                          {r.tournament && <span>{r.tournament}</span>}
-                          {r.judge && <span>Judge: {r.judge}</span>}
-                        </div>
+                        Reset
                       </button>
-                    );
-                  })}
+                    )}
+                    {(visibleTournamentKeys.length > 1 || visibleYearKeys.length > 1) && (
+                      <button
+                        type="button"
+                        className="db-btn sm ghost db-mini-action"
+                        onClick={toggleExpandAllRounds}
+                      >
+                        {allVisibleExpanded ? 'Collapse all' : 'Expand all'}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Filter controls: search, year dropdown, side toggle */}
+                <div className="db-rounds-filters">
+                  <div className="db-search-wrap">
+                    <span className="db-search-ico" aria-hidden="true"><SvgIcon name="search" /></span>
+                    <input
+                      type="search"
+                      className="db-input db-search-input"
+                      aria-label="Filter Tabroom rounds"
+                      placeholder="Filter tournament, opponent, judge…"
+                      value={roundQuery}
+                      onChange={(e) => setRoundQuery(e.target.value)}
+                    />
+                    {roundQuery && (
+                      <button
+                        type="button"
+                        className="db-search-clear"
+                        aria-label="Clear round search"
+                        onClick={() => setRoundQuery('')}
+                      >
+                        <SvgIcon name="x" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="db-rounds-filter-row">
+                    <div className="db-sel-wrap db-year-sel">
+                      <select
+                        className="db-select"
+                        aria-label="Filter rounds by year"
+                        value={effectiveYearFilter}
+                        onChange={(e) => handleRoundYearFilterChange(e.target.value)}
+                      >
+                        <option value="all">All years ({rounds.length})</option>
+                        {yearOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label} ({opt.count})
+                          </option>
+                        ))}
+                      </select>
+                      <SvgIcon name="chev" />
+                    </div>
+
+                    <div className="db-seg db-side-seg" role="group" aria-label="Filter rounds by side">
+                      {([
+                        ['all', 'All'],
+                        ['aff', 'Aff'],
+                        ['neg', 'Neg'],
+                      ] as [RoundSideFilter, string][]).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          aria-pressed={roundSideFilter === val}
+                          data-on={roundSideFilter === val || undefined}
+                          onClick={() => handleRoundSideFilterChange(val)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Grouped Accordions: Years -> Tournaments -> Rounds */}
+                {groupedRounds.length === 0 ? (
+                  <div className="db-empty db-rounds-empty">
+                    <span>No rounds match your current filters.</span>
+                    <button type="button" className="db-btn sm" onClick={resetRoundFilters}>
+                      Reset filters
+                    </button>
+                  </div>
+                ) : (
+                  <Accordion
+                    variant="divided"
+                    indicator="chevron"
+                    allowsMultipleExpanded
+                    expandedKeys={expandedYears}
+                    onExpandedChange={setExpandedYears}
+                    className="db-year-acc-group"
+                    aria-label="Tabroom rounds grouped by year"
+                  >
+                    {groupedRounds.map((yearGroup) => {
+                      const tournWord = yearGroup.tournamentCount === 1 ? 'tournament' : 'tournaments';
+                      const rdWord = yearGroup.roundCount === 1 ? 'rd' : 'rds';
+                      return (
+                        <AccordionItem
+                          key={yearGroup.key}
+                          id={yearGroup.key}
+                          headingLevel={3}
+                          className="db-year-acc"
+                          title={yearGroup.label}
+                          badge={yearGroup.hasCurrent ? <span className="db-badge live">Live</span> : undefined}
+                          meta={`${yearGroup.tournamentCount} ${tournWord} · ${yearGroup.roundCount} ${rdWord}`}
+                        >
+                          <Accordion
+                            variant="contained"
+                            indicator="chevron"
+                            allowsMultipleExpanded
+                            expandedKeys={expandedTournaments}
+                            onExpandedChange={setExpandedTournaments}
+                            className="db-tourn-acc-group"
+                            aria-label={`Tournaments in ${yearGroup.label}`}
+                          >
+                            {yearGroup.tournaments.map((tournGroup) => {
+                              const roundLabel = `${tournGroup.roundCount} ${tournGroup.roundCount === 1 ? 'round' : 'rounds'}`;
+                              const desc = tournGroup.dateRange
+                                ? `${tournGroup.dateRange} · ${roundLabel}`
+                                : roundLabel;
+                              return (
+                                <AccordionItem
+                                  key={tournGroup.key}
+                                  id={tournGroup.key}
+                                  headingLevel={4}
+                                  className="db-tourn-acc"
+                                  title={tournGroup.tournament}
+                                  description={desc}
+                                  badge={tournGroup.hasCurrent ? <span className="db-badge live">Live</span> : undefined}
+                                >
+                                  <div className="db-round-list">
+                                    {tournGroup.rounds.map((r) => {
+                                      const isActive = activeRound && String(activeRound.id) === String(r.id);
+                                      const rdLabel = formatRoundLabel(r.round);
+                                      const sideLabel = normalizeSideLabel(r.side) || r.side;
+                                      const sideCode = normalizeSideCode(r.side);
+                                      const sideTone = sideCode === 'A' ? 'aff' : sideCode === 'N' ? 'neg' : '';
+                                      const dateHint = formatRoundDateHint(r);
+                                      const badge = formatDecisionBadge(r.decision, {
+                                        isCurrent: r.current,
+                                        authRequired: auth.hasTabroomCookies === false && !r.decisionChecked,
+                                      });
+                                      return (
+                                        <button
+                                          key={String(r.id)}
+                                          type="button"
+                                          className="db-round-row"
+                                          data-on={isActive || undefined}
+                                          onClick={() => {
+                                            onSetActiveRound(r);
+                                            onToggleStrip(false);
+                                          }}
+                                        >
+                                          <div className="db-round-row-top">
+                                            {r.current && <span className="db-badge live">Live</span>}
+                                            <span
+                                              className={`db-badge ${badge.tone}`}
+                                              title={badge.title}
+                                              aria-label={badge.ariaLabel}
+                                            >
+                                              {badge.label}
+                                            </span>
+                                            <span className="db-round-num">{rdLabel}</span>
+                                            {sideLabel && (
+                                              <span className={`db-side-pill${sideTone ? ` ${sideTone}` : ''}`}>
+                                                {sideLabel}
+                                              </span>
+                                            )}
+                                            <span className="db-round-opp">
+                                              {r.opponent ? `vs ${r.opponent}` : 'Opponent TBD'}
+                                            </span>
+                                            {r.room && <span className="db-item-mut db-round-room">{r.room}</span>}
+                                          </div>
+                                          {(r.judge || dateHint) && (
+                                            <div className="db-round-row-sub">
+                                              {r.judge && <span className="db-round-judge">Judge: {r.judge}</span>}
+                                              {dateHint && <span className="db-round-date">{dateHint}</span>}
+                                            </div>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </AccordionItem>
+                              );
+                            })}
+                          </Accordion>
+                        </AccordionItem>
+                      );
+                    })}
+                  </Accordion>
+                )}
               </div>
             )}
 

@@ -8,6 +8,8 @@ const {
   decisionFromCounts,
   fetchStudentHistory,
   fetchTabroomPage,
+  normalizeRoundDate,
+  extractRoundYear,
   isTabroomLoginWall,
   matchTabroomRoundDecision,
   normalizeRoundName,
@@ -801,7 +803,18 @@ function normalizeApiRound(r, idx = 0) {
     ? String(r.judge_person_id)
     : (r.judgeId != null ? String(r.judgeId) : null);
   const room = String(r.room || r.room_name || '').trim();
-  const startTime = String(r.start_time || r.startTime || r.time || r.date || '').trim();
+  const rawStart = r.start_time ?? r.startTime ?? r.time ?? '';
+  const rawDate = r.date ?? r.round_date ?? r.tourn_start ?? r.start_date ?? r.created_at ?? '';
+  const startTime = typeof rawStart === 'number' && Number.isFinite(rawStart)
+    ? new Date(rawStart > 1e12 ? rawStart : rawStart * 1000).toISOString()
+    : String(rawStart || rawDate || '').trim();
+  const date = normalizeRoundDate(rawDate) || normalizeRoundDate(rawStart) || normalizeRoundDate(startTime) || null;
+  const year = extractRoundYear(r.year)
+    ?? extractRoundYear(date)
+    ?? extractRoundYear(rawDate)
+    ?? extractRoundYear(rawStart)
+    ?? extractRoundYear(startTime)
+    ?? extractRoundYear(tournament);
   const id = String(r.id || r.round_id || `cl:${tournament}|${round}|${opponent}|${idx}`);
   const decision = normalizeApiRoundDecision(r, side);
   return {
@@ -814,6 +827,8 @@ function normalizeApiRound(r, idx = 0) {
     judgeId,
     room,
     startTime,
+    date,
+    year,
     current: Boolean(r.current),
     decision,
     decisionChecked: Boolean(decision),
@@ -824,7 +839,8 @@ function roundMatchKey(r) {
   const t = String(r.tournament || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const rd = normalizeRoundName(r.round);
   const opp = String(r.opponent || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return { t, rd, opp };
+  const year = r.year != null ? Number(r.year) : null;
+  return { t, rd, opp, year };
 }
 
 function roundsLikelyMatch(a, b) {
@@ -834,6 +850,7 @@ function roundsLikelyMatch(a, b) {
   }
   const ka = roundMatchKey(a);
   const kb = roundMatchKey(b);
+  if (ka.year && kb.year && ka.year !== kb.year) return false;
   if (ka.rd && kb.rd && ka.rd !== kb.rd) return false;
   if (ka.opp && kb.opp && (ka.opp === kb.opp || ka.opp.includes(kb.opp) || kb.opp.includes(ka.opp))) {
     return true;
@@ -877,7 +894,7 @@ async function getRounds(
     }
   }
 
-  // Enrich with Tabroom student HTML (room, judgeId, decisions, and past tournament history.mhtml records)
+  // Enrich with Tabroom student HTML (room, judgeId, date/year, decisions, and past tournament history.mhtml records)
   let tabroomChecked = false;
   if (auth.tabroomCookies) {
     try {
@@ -900,6 +917,8 @@ async function getRounds(
               if (!match.judgeId && hr.judgeId) match.judgeId = hr.judgeId;
               if (!match.judge && hr.judge) match.judge = hr.judge;
               if (!match.startTime && hr.startTime) match.startTime = hr.startTime;
+              if (!match.date && hr.date) match.date = hr.date;
+              if (match.year == null && hr.year != null) match.year = hr.year;
               if (!match.side && hr.side) match.side = hr.side;
               if (!match.decision && hr.decision) match.decision = hr.decision;
               if (hr.current) match.current = true;
@@ -915,9 +934,12 @@ async function getRounds(
             const matchedLinks = [];
             const seenUrls = new Set();
             for (const ur of undecidedRounds) {
-              const link = parsed.historyLinks.find(
-                (hl) => hl.tournament && tournamentsLikelyMatch(ur.tournament, hl.tournament),
-              );
+              const link = parsed.historyLinks.find((hl) => {
+                if (!hl.tournament || !tournamentsLikelyMatch(ur.tournament, hl.tournament)) return false;
+                const hlYear = extractRoundYear(hl.date) ?? extractRoundYear(hl.tournament);
+                if (ur.year != null && hlYear != null && ur.year !== hlYear) return false;
+                return true;
+              });
               if (link && !seenUrls.has(link.url)) {
                 seenUrls.add(link.url);
                 matchedLinks.push(link);
@@ -936,9 +958,13 @@ async function getRounds(
                   refresh,
                 });
                 if (!hist?.rounds?.length) continue;
+                const linkYear = extractRoundYear(link.date) ?? extractRoundYear(link.tournament);
                 for (const ar of apiRounds) {
                   if (ar.decision) continue;
                   if (ar.tournament && link.tournament && !tournamentsLikelyMatch(ar.tournament, link.tournament)) {
+                    continue;
+                  }
+                  if (ar.year != null && linkYear != null && ar.year !== linkYear) {
                     continue;
                   }
                   const hit = matchTabroomRoundDecision(ar, hist.rounds, { sameTournamentContext: true });
@@ -948,6 +974,7 @@ async function getRounds(
                     if (!ar.judgeId && hit.judgeId) ar.judgeId = hit.judgeId;
                     if (!ar.judge && hit.judge) ar.judge = hit.judge;
                     if (!ar.side && hit.side) ar.side = hit.side;
+                    if (ar.year == null && linkYear != null) ar.year = linkYear;
                     ar.decisionChecked = true;
                   }
                 }
