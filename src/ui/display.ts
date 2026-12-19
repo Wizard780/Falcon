@@ -9,7 +9,7 @@ export const FONTS: [string, string, string][] = [
   ['georgia', 'Georgia', 'Georgia, serif'], ['times', 'Times', "'Times New Roman', Times, serif"],
   ['comic', 'Comic Sans', "'Comic Sans MS', 'Comic Sans', 'Chalkboard SE', sans-serif"],
 ];
-/** Interface fonts: app chrome everywhere outside the editor and document sidebars. '' keeps the system font from styles.css. */
+/** Interface fonts: all app chrome outside the editor (menus, sidebars, tooltips, drawers, Settings, the bar). '' keeps the system font from styles.css. */
 export const UI_FONTS: [string, string, string][] = [
   ['system', 'System', ''], ['geist', 'Geist', "'Geist Variable'"], ['inter', 'Inter', "'Inter Variable'"],
   ['switzer', 'Switzer', "'Switzer'"], ['figtree', 'Figtree', "'Figtree Variable'"], ['halden', 'Halden', "'Halden'"],
