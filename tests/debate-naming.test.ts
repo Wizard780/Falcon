@@ -17,6 +17,7 @@ import {
   speechPresetsForSide,
 } from '../src/debate/naming';
 import {
+  formatDebateAccountLabel,
   formatCircuitLabel,
   friendlyDebateError,
   getActiveRound,
@@ -524,5 +525,14 @@ describe('friendlyDebateError and debate state helpers', () => {
     expect(formatCircuitLabel('openev')).toBe('OpenEv');
     expect(formatCircuitLabel('openev-2026')).toBe('OpenEv');
     expect(formatCircuitLabel('custom26', 'Custom Circuit 25–26')).toBe('Custom Circuit');
+  });
+
+  it('formats the debate account label with display name first and clean email-prefix fallback', () => {
+    expect(formatDebateAccountLabel({ name: 'Alex Kim', email: 'alex.kim@example.com' })).toBe('Alex Kim');
+    expect(formatDebateAccountLabel({ name: '  Alex Kim  ', email: '' })).toBe('Alex Kim');
+    expect(formatDebateAccountLabel({ name: '', email: 'alex.kim@example.com' })).toBe('alex.kim');
+    expect(formatDebateAccountLabel({ name: 'alex.kim@example.com', email: 'alex.kim@example.com' })).toBe('alex.kim');
+    expect(formatDebateAccountLabel({ name: '', email: '' })).toBe('Signed in');
+    expect(formatDebateAccountLabel(null)).toBe('Signed in');
   });
 });

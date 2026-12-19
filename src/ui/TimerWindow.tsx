@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { pick, reset, roundSpeeches, tick, toggle, freshClocks, type ClockId, type Clocks, type RoundFormat, type Speech } from './round-clock';
+import { fontFaceCss } from './theme';
 import css from './timer-window.css?inline';
 
 export const TIMER_WINDOW = 'falcon-timer'; // the window's name: electron/main.cjs lets only this one open
@@ -60,8 +61,8 @@ export function useRoundClocks(format: RoundFormat, speechMin: number, prepMin: 
 export type RoundClocks = ReturnType<typeof useRoundClocks>;
 
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-// the theme's colors the window uses, read off the main window as they are now
-const VARS = ['--u-panel', '--u-well', '--u-ctl', '--u-ctl2', '--u-ctl-on', '--u-line', '--u-tx', '--u-tx2', '--u-top', '--u-sh', '--ink-ui'];
+// the theme's colors and fonts the window uses, read off the main window as they are now
+const VARS = ['--u-panel', '--u-well', '--u-ctl', '--u-ctl2', '--u-ctl-on', '--u-line', '--u-tx', '--u-tx2', '--u-top', '--u-sh', '--ink-ui', '--ui-font', '--mono'];
 
 /**
  * Each new `req` opens the timer window, or brings it forward when it's already open. `onOpen` hears
@@ -85,15 +86,20 @@ export function TimerWindow(props: { req: number; onOpen: (open: boolean) => voi
     const style = d.createElement('style');
     style.textContent = css;
     d.head.appendChild(style);
+    const fontStyle = d.createElement('style');
+    d.head.appendChild(fontStyle);
     const root = d.createElement('div');
     root.id = 'tw-root';
     d.body.replaceChildren(root);
-    // follow the theme: copy its colors now and whenever Settings changes them
+    // follow the theme: copy its colors and UI font now and whenever Settings changes them
     // read off .app, where App sets --ink to the highlighter (the root's is the stylesheet's cyan)
     const app = () => document.querySelector<HTMLElement>('.app') ?? document.documentElement;
+    let lastFont = '';
     const paint = () => {
       const cs = getComputedStyle(app());
       for (const v of VARS) d.documentElement.style.setProperty(v, cs.getPropertyValue(v));
+      const fam = cs.getPropertyValue('--ui-font').split(',')[0].trim();
+      if (fam !== lastFont) { lastFont = fam; fontStyle.textContent = fontFaceCss(fam); }
       d.documentElement.dataset.chrome = document.documentElement.dataset.chrome ?? 'dark';
       d.documentElement.style.colorScheme = document.documentElement.style.colorScheme;
     };

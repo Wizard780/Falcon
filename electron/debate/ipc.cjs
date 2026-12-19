@@ -3,19 +3,20 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createDebateStore } = require('./store.cjs');
 const {
-  TABROOM_STUDENT_URL,
   getTabroomSession,
   syncCookiesToPartition,
   clearPartitionCookies,
   loginTabroom,
   openInteractiveTabroomLogin,
+  fetchTabroomUserProfile,
   fetchJudgeParadigm,
-  fetchTabroomPage,
-  parseStudentRoundsHtml,
+  isValidDisplayName,
+  resolveTeamDecisionsFromTabroom,
 } = require('./tabroom.cjs');
 const {
   getRateLimitStatus,
   getRounds,
+  decisionFromReport,
   listCaselists,
   listSchools,
   listTeams,
@@ -80,14 +81,83 @@ function toAuthStatus(auth) {
   };
 }
 
+const PROFILE_RETRY_COOLDOWN_MS = 60_000;
+const PROFILE_HYDRATE_TIMEOUT_MS = 6_000;
+
 function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindow, fetchImpl, flushDelayMs = 1500, safeStorage, localKey } = {}) {
   const store = createDebateStore(userDataDir, { flushDelayMs, safeStorage, localKey });
   const fetchOpt = fetchImpl ? { fetchImpl } : {};
   let partitionSynced = false;
   let legacyPartitionCleaned = false;
   let activeSearchSeq = 0;
+  let authEpoch = 0;
+  let profileHydration = null;
+  let lastProfileAttempt = { key: '', at: 0 };
 
   const getSess = () => getTabroomSession(session);
+
+  function resetProfileHydration() {
+    authEpoch++;
+    profileHydration = null;
+    lastProfileAttempt = { key: '', at: 0 };
+  }
+
+  function needsProfileHydration(auth) {
+    if (!auth || (!auth.caselistToken && !auth.tabroomCookies)) return false;
+    const hasValidName = Boolean(isValidDisplayName(auth.name));
+    const missingEmail = !auth.email && Boolean(auth.tabroomCookies);
+    return !hasValidName || missingEmail;
+  }
+
+  async function hydrateAuthProfile(auth, startEpoch = authEpoch) {
+    if (startEpoch !== authEpoch) return null;
+    if (!needsProfileHydration(auth)) return auth;
+    const key = `${startEpoch}:${auth.updatedAt || 0}:${auth.email || ''}:${Boolean(auth.tabroomCookies)}:${Boolean(auth.caselistToken)}`;
+    if (profileHydration && profileHydration.key === key) {
+      return profileHydration.promise;
+    }
+    const now = Date.now();
+    if (lastProfileAttempt.key === key && now - lastProfileAttempt.at < PROFILE_RETRY_COOLDOWN_MS) {
+      return auth;
+    }
+
+    const promise = (async () => {
+      try {
+        const profile = await fetchTabroomUserProfile(
+          { tabroomCookies: auth.tabroomCookies, caselistToken: auth.caselistToken },
+          { ...fetchOpt, timeoutMs: PROFILE_HYDRATE_TIMEOUT_MS },
+        );
+        if (startEpoch !== authEpoch) return null;
+
+        const nextName = isValidDisplayName(auth.name) || profile.name || '';
+        const nextEmail = auth.email || profile.email || '';
+        if (nextName !== (auth.name || '') || nextEmail !== (auth.email || '')) {
+          const merged = {
+            ...auth,
+            name: nextName,
+            email: nextEmail,
+          };
+          if (startEpoch !== authEpoch) return null;
+          await store.setAuth(merged);
+          return merged;
+        }
+        lastProfileAttempt = { key, at: Date.now() };
+        return auth;
+      } catch {
+        if (startEpoch === authEpoch) {
+          lastProfileAttempt = { key, at: Date.now() };
+        }
+        return auth;
+      }
+    })().finally(() => {
+      if (profileHydration && profileHydration.promise === promise) {
+        profileHydration = null;
+      }
+    });
+
+    profileHydration = { key, promise };
+    return promise;
+  }
 
   // Remove any legacy persisted Chromium partition left behind by older Falcon builds.
   async function cleanupLegacyPartition(force = false) {
@@ -126,12 +196,17 @@ function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindo
 
   // ---- Auth ----
   handle('falcon:debate-auth-status', async () => {
+    const startEpoch = authEpoch;
     const auth = await loadAuthSynced();
-    return toAuthStatus(auth);
+    if (startEpoch !== authEpoch) return toAuthStatus(await loadAuthSynced());
+    const hydrated = await hydrateAuthProfile(auth, startEpoch);
+    if (startEpoch !== authEpoch) return toAuthStatus(await loadAuthSynced());
+    return toAuthStatus(hydrated);
   });
 
   handle('falcon:debate-login', async ({ email, password }) => {
     await cleanupLegacyPartition();
+    resetProfileHydration();
     const sess = getSess();
     const result = await loginTabroom({ email, password }, { sess, ...fetchOpt });
     const saved = await store.setAuth(result);
@@ -151,22 +226,23 @@ function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindo
       return { cancelled: true, ...toAuthStatus(existing) };
     }
 
-    let name = existing?.name || '';
-    if (!name && res.tabroomCookies) {
+    resetProfileHydration();
+    let name = isValidDisplayName(existing?.name) || '';
+    let email = existing?.email || '';
+    if ((!name || !email) && (res.tabroomCookies || existing?.caselistToken)) {
       try {
-        const stuRes = await fetchTabroomPage(TABROOM_STUDENT_URL, {
-          cookies: res.tabroomCookies,
-          ...fetchOpt,
-        });
-        if (stuRes.ok) {
-          const parsed = parseStudentRoundsHtml(await stuRes.text());
-          if (parsed.name) name = parsed.name;
-        }
+        const profile = await fetchTabroomUserProfile(
+          { tabroomCookies: res.tabroomCookies, caselistToken: existing?.caselistToken || '' },
+          { ...fetchOpt },
+        );
+        if (!name && profile.name) name = profile.name;
+        if (!email && profile.email) email = profile.email;
       } catch { /* best-effort */ }
     }
 
     const saved = await store.setAuth({
       ...(existing || {}),
+      email,
       name,
       tabroomCookies: res.tabroomCookies,
       updatedAt: Date.now(),
@@ -177,6 +253,7 @@ function registerDebateIpc(ipcMain, { getWin, userDataDir, session, BrowserWindo
 
   handle('falcon:debate-logout', async () => {
     activeSearchSeq++;
+    resetProfileHydration();
     cancelSearch();
     await store.clearAuth();
     await clearPartitionCookies(getSess());
@@ -242,6 +319,7 @@ function toRoundItem(r) {
     video: r.video || null,
     updated: r.updated_at || r.created_at || r.updated || null,
     parsed: r.parsedReport || r.parsed || { own: [], final: [], result: null },
+    decision: r.decision ?? decisionFromReport(r.report, r.side) ?? null,
   };
 }
 
@@ -316,13 +394,39 @@ function formatRateLimit(localIndexed = 0) {
   };
 }
 
-  // ---- Tabroom Rounds & Judge Paradigms ----
-  handle('falcon:debate-rounds', async () => {
+  // ---- Tabroom Rounds, Decisions & Judge Paradigms ----
+  handle('falcon:debate-rounds', async ({ refresh } = {}) => {
     const auth = await loadAuthSynced();
     if (!auth || (!auth.caselistToken && !auth.tabroomCookies)) {
       throw new Error('not_logged_in');
     }
-    return getRounds(auth, fetchOpt);
+    return getRounds(auth, { store, refresh: refresh === true, ...fetchOpt });
+  });
+
+  handle('falcon:debate-resolve-decisions', async (payload) => {
+    const auth = await loadAuthSynced();
+    const res = await resolveTeamDecisionsFromTabroom(payload, {
+      auth,
+      store,
+      refresh: payload?.refresh === true,
+      ...fetchOpt,
+    });
+    const decisions = { ...(res.decisions || {}) };
+    const rounds = Array.isArray(payload?.rounds) ? payload.rounds : [];
+    for (const r of rounds) {
+      if (!r || r.id == null) continue;
+      const key = String(r.id);
+      if (!decisions[key] && r.report) {
+        const fromRep = decisionFromReport(r.report, r.side);
+        if (fromRep) decisions[key] = fromRep;
+      }
+      if (!(key in decisions)) decisions[key] = null;
+    }
+    return {
+      decisions,
+      tabroomChecked: Boolean(res.tabroomChecked),
+      authRequired: Boolean(res.authRequired),
+    };
   });
 
   handle('falcon:debate-paradigm', async ({ name, judgeId, refresh }) => {

@@ -16,9 +16,21 @@ const {
   TABROOM_PARTITION,
   normalizeRoundDate,
   extractRoundYear,
+  parseTabroomProfileHtml,
+  parseCaselistStudentsName,
   parseStudentRoundsHtml,
+  parseStudentHistoryHtml,
+  parseEntryRecordHtml,
+  parseLifetimeRecordHtml,
+  parseDecisionText,
+  parseDecisionCellHtml,
+  normalizeRoundName,
+  tournamentsLikelyMatch,
+  resolveTeamDecisionsFromTabroom,
   parseParadigmHtml,
   summarizeParadigm,
+  loginTabroom,
+  resetTabroomQueue,
 } = tabroomMod;
 const {
   MAX_UPLOAD_BYTES,
@@ -30,6 +42,7 @@ const {
   schoolScore,
   pickTeam,
   parseReport,
+  decisionFromReport,
   getRounds,
   formatSearchQuery,
   parseOpenEvTags,
@@ -91,6 +104,7 @@ function makeTempDir() {
 
 beforeEach(() => {
   resetRateLimiter();
+  resetTabroomQueue();
 });
 
 afterEach(() => {
@@ -592,6 +606,167 @@ describe('Tabroom HTML parsers (tabroom.cjs)', () => {
       </body></html>
     `;
     expect(() => parseParadigmHtml(loginHtml)).toThrow('login_expired');
+  });
+
+  it('parses Tabroom profile HTML inputs with multiline spaced attributes, entities, and email fallback', () => {
+    const profileHtml = `
+      <html>
+        <body>
+          <span id="toprow">
+            <a href="/user/login/logout.mhtml">Logout</a>
+            <a href="/user/login/profile.mhtml">Profile</a>
+            <a href="/user/home.mhtml">alex.kim@example.com</a>
+          </span>
+          <div class="main">
+            <h2>Your Tabroom.com Account</h2>
+            <h4>Edit Your Details:</h4>
+            <form action="profile_save.mhtml" method="post">
+              <input
+                type  = "text"
+                name  = "email"
+                value = "alex.kim@example.com"
+                size  = "32"
+              >
+              <input
+                value = "Alex"
+                type  = "text"
+                name  = "first"
+              >
+              <input
+                type  = "text"
+                name  = "last"
+                value = "O&#39;Kim"
+              >
+            </form>
+          </div>
+        </body>
+      </html>
+    `;
+
+    expect(parseTabroomProfileHtml(profileHtml)).toEqual({
+      name: "Alex O'Kim",
+      first: 'Alex',
+      last: "O'Kim",
+      email: 'alex.kim@example.com',
+    });
+
+    // Rejects login redirects and generic/tournament/email headings as display names
+    const loginRedirectHtml = `
+      <html><body>
+        <form action="/user/login/login_save.mhtml" method="post">
+          <input type="text" name="first" value="Should Not Read">
+          <p>Please log in</p>
+        </form>
+      </body></html>
+    `;
+    expect(parseTabroomProfileHtml(loginRedirectHtml)).toEqual({
+      name: '',
+      first: '',
+      last: '',
+      email: '',
+    });
+
+    const headerOnlyHtml = `
+      <html><body>
+        <span id="toprow">
+          <a href="/user/login/profile.mhtml">Profile</a>
+          <a href="/user/home.mhtml">alex.kim@example.com</a>
+        </span>
+        <div class="main">
+          <h2>Your Tabroom.com Account</h2>
+          <h3>TOC 2026</h3>
+        </div>
+      </body></html>
+    `;
+    expect(parseTabroomProfileHtml(headerOnlyHtml)).toEqual({
+      name: '',
+      first: '',
+      last: '',
+      email: 'alex.kim@example.com',
+    });
+  });
+
+  it('extracts an unambiguous display name from openCaselist /v1/tabroom/students while protecting coach accounts', () => {
+    expect(parseCaselistStudentsName([{ id: 101, first: 'Alex', last: 'Kim' }])).toBe('Alex Kim');
+    // Same student across two chapters/schools still resolves cleanly
+    expect(
+      parseCaselistStudentsName([
+        { id: 101, first: 'Alex', last: 'Kim' },
+        { id: 102, first: 'alex', last: 'kim' },
+      ]),
+    ).toBe('Alex Kim');
+    // Multiple distinct students (e.g. coach account) returns empty instead of picking a random student
+    expect(
+      parseCaselistStudentsName([
+        { id: 101, first: 'Alex', last: 'Kim' },
+        { id: 102, first: 'Jane', last: 'Doe' },
+      ]),
+    ).toBe('');
+    expect(parseCaselistStudentsName([])).toBe('');
+  });
+
+  it('submits Tabroom login salt/sha and fetches display name from profile.mhtml or /v1/tabroom/students on sign-in', async () => {
+    let loginSaveBody = '';
+    const fetchProfileFlow = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('api.opencaselist.com/v1/login')) {
+        return mockResponse({ token: 'cl-tok-1', userId: 77 });
+      }
+      if (url.includes('/user/login/login.mhtml')) {
+        return mockResponse(`
+          <form action="/user/login/login_save.mhtml" method="post">
+            <input type="hidden" name="salt" value="Salt123">
+            <input type="hidden" name="sha" value="ShaHash456">
+          </form>
+        `);
+      }
+      if (url.includes('/user/login/login_save.mhtml')) {
+        loginSaveBody = String(init?.body || '');
+        return mockResponse('', {
+          status: 302,
+          headers: { 'set-cookie': 'TabroomToken=tab-tok-1; Path=/; Secure' },
+        });
+      }
+      if (url.includes('/user/login/profile.mhtml')) {
+        return mockResponse(`
+          <form action="profile_save.mhtml" method="post">
+            <input type="text" name="email" value="alex.kim@example.com">
+            <input type="text" name="first" value="Alex">
+            <input type="text" name="last" value="Kim">
+          </form>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const res = await loginTabroom(
+      { email: 'alex.kim@example.com', password: 'secret' },
+      { fetchImpl: fetchProfileFlow },
+    );
+    expect(res.name).toBe('Alex Kim');
+    expect(res.tabroomCookies).toBe('TabroomToken=tab-tok-1');
+    expect(loginSaveBody).toContain('salt=Salt123');
+    expect(loginSaveBody).toContain('sha=ShaHash456');
+
+    // Fallback to openCaselist /v1/tabroom/students when Tabroom cookie login yields no cookie
+    const fetchApiFallback = vi.fn(async (url: string) => {
+      if (url.includes('api.opencaselist.com/v1/login')) {
+        return mockResponse({ token: 'cl-tok-2', userId: 88 });
+      }
+      if (url.includes('/user/login/')) {
+        return mockResponse('', { status: 302 });
+      }
+      if (url.includes('api.opencaselist.com/v1/tabroom/students')) {
+        return mockResponse([{ id: 88, first: 'Alex', last: 'Kim' }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const resFallback = await loginTabroom(
+      { email: 'alex.kim@example.com', password: 'secret' },
+      { fetchImpl: fetchApiFallback },
+    );
+    expect(resFallback.name).toBe('Alex Kim');
+    expect(resFallback.tabroomCookies).toBe('');
   });
 });
 
@@ -1997,6 +2172,128 @@ describe('debate IPC registration and error formatting (ipc.cjs)', () => {
     expect(ss.decryptString).not.toHaveBeenCalled();
   });
 
+  it('hydrates and persists missing user display name on session restore without repeat fetches', async () => {
+    const dir = makeTempDir();
+    const safeStorage = makeMockSafeStorage();
+    const seedStore = createDebateStore(dir, { safeStorage });
+    await seedStore.setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      userId: 42,
+      caselistToken: 'saved-caselist-tok',
+      tabroomCookies: 'TabroomToken=saved-tr-cookie',
+    });
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/user/login/profile.mhtml')) {
+        return mockResponse(`
+          <form action="profile_save.mhtml" method="post">
+            <input type="text" name="email" value="alex.kim@example.com">
+            <input type="text" name="first" value="Alex">
+            <input type="text" name="last" value="Kim">
+          </form>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: dir, fetchImpl, safeStorage },
+    );
+
+    // First authStatus hydrates name from Tabroom profile page and persists it
+    const first = await handlers.get('falcon:debate-auth-status')!({}, {});
+    expect(first).toEqual(
+      expect.objectContaining({
+        ok: true,
+        loggedIn: true,
+        email: 'alex.kim@example.com',
+        name: 'Alex Kim',
+      }),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Subsequent authStatus (and restart) serves persisted name with zero extra network calls
+    const second = await handlers.get('falcon:debate-auth-status')!({}, {});
+    expect(second).toEqual(expect.objectContaining({ ok: true, name: 'Alex Kim' }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const reloaded = await createDebateStore(dir, { safeStorage }).getAuth();
+    expect(reloaded?.name).toBe('Alex Kim');
+  });
+
+  it('hydrates missing display name via /v1/tabroom/students when only caselistToken is stored, and ignores stale hydration after logout', async () => {
+    // 1. Token-only session hydrates display name via /v1/tabroom/students and persists it
+    const dirOk = makeTempDir();
+    const safeStorage = makeMockSafeStorage();
+    await createDebateStore(dirOk, { safeStorage }).setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      caselistToken: 'only-cl-token',
+      tabroomCookies: '',
+    });
+
+    const okHandlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { okHandlers.set(ch, fn); } },
+      {
+        userDataDir: dirOk,
+        fetchImpl: vi.fn(async (url: string) => {
+          if (url.includes('/v1/tabroom/students')) {
+            return mockResponse([{ id: 7, first: 'Alex', last: 'Kim' }]);
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        }),
+        safeStorage,
+      },
+    );
+
+    const hydratedRes = await okHandlers.get('falcon:debate-auth-status')!({}, {});
+    expect(hydratedRes).toEqual(expect.objectContaining({ ok: true, loggedIn: true, name: 'Alex Kim' }));
+    expect((await createDebateStore(dirOk, { safeStorage }).getAuth())?.name).toBe('Alex Kim');
+
+    // 2. Logging out while profile hydration is in-flight must never restore stale auth
+    const dir = makeTempDir();
+    await createDebateStore(dir, { safeStorage }).setAuth({
+      email: 'alex.kim@example.com',
+      name: '',
+      caselistToken: 'only-cl-token',
+      tabroomCookies: '',
+    });
+
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => { markFetchStarted = resolve; });
+    let resolveStudents!: (value: unknown) => void;
+    const studentsGate = new Promise((resolve) => { resolveStudents = resolve; });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/v1/tabroom/students')) {
+        markFetchStarted();
+        await studentsGate;
+        return mockResponse([{ id: 7, first: 'Alex', last: 'Kim' }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: dir, fetchImpl, safeStorage },
+    );
+
+    // Kick off authStatus, wait until hydration fetch is in-flight, then log out
+    const pendingStatus = handlers.get('falcon:debate-auth-status')!({}, {});
+    await fetchStarted;
+    await handlers.get('falcon:debate-logout')!({}, {});
+    resolveStudents(undefined);
+    const statusAfterLogout = await pendingStatus;
+    expect(statusAfterLogout).toEqual(expect.objectContaining({ ok: true, loggedIn: false }));
+
+    // Logout must stay clean and not be overwritten by the stale hydration
+    expect(await createDebateStore(dir, { safeStorage }).getAuth()).toBeNull();
+  });
+
   it('fetches, normalizes, caches, and refreshes team notes and cites via getTeam and IPC', async () => {
     const dir = makeTempDir();
     const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
@@ -2179,5 +2476,725 @@ describe('debate IPC registration and error formatting (ipc.cjs)', () => {
         notes: 'Updated during TOC elim',
       }),
     }));
+  });
+});
+
+describe('Tabroom win/loss/decision detection (tabroom.cjs & caselist.cjs)', () => {
+  it('parses single-judge, panel, split, bye, forfeit, and side-based decisions while rejecting non-decisions', () => {
+    expect(parseDecisionText('W')).toEqual({
+      outcome: 'W',
+      label: 'W',
+      ballotsWon: 1,
+      ballotsLost: 0,
+      ballots: ['W'],
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('Loss')).toEqual({
+      outcome: 'L',
+      label: 'L',
+      ballotsWon: 0,
+      ballotsLost: 1,
+      ballots: ['L'],
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('WWL')).toEqual({
+      outcome: 'W',
+      label: 'W 2-1',
+      ballotsWon: 2,
+      ballotsLost: 1,
+      ballots: ['W', 'W', 'L'],
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('WLL')).toEqual({
+      outcome: 'L',
+      label: 'L 1-2',
+      ballotsWon: 1,
+      ballotsLost: 2,
+      ballots: ['W', 'L', 'L'],
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('WL')).toEqual({
+      outcome: 'SPLIT',
+      label: '1-1',
+      ballotsWon: 1,
+      ballotsLost: 1,
+      ballots: ['W', 'L'],
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('Loss 2-1')).toEqual({
+      outcome: 'L',
+      label: 'L 1-2',
+      ballotsWon: 1,
+      ballotsLost: 2,
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('Bye')).toEqual({
+      outcome: 'BYE',
+      label: 'BYE',
+      ballotsWon: 1,
+      ballotsLost: 0,
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('W FFT')).toEqual({
+      outcome: 'W',
+      label: 'W (FFT)',
+      ballotsWon: 1,
+      ballotsLost: 0,
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('L Forfeit')).toEqual({
+      outcome: 'L',
+      label: 'L (FFT)',
+      ballotsWon: 0,
+      ballotsLost: 1,
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('Aff 2-1', { side: 'Neg' })).toEqual({
+      outcome: 'L',
+      label: 'L 1-2',
+      ballotsWon: 1,
+      ballotsLost: 2,
+      source: 'tabroom',
+    });
+    expect(parseDecisionText('Aff 2-1', { side: 'Aff' })).toEqual({
+      outcome: 'W',
+      label: 'W 2-1',
+      ballotsWon: 2,
+      ballotsLost: 1,
+      source: 'tabroom',
+    });
+
+    // Multi-judge classic Tabroom result cell HTML with speaker points and RFD links
+    const panelHtml = `
+      <div class="smallish"><span class="sixth">W</span><span class="twothird">29.5 - Fong</span><a href="rfd_view.mhtml">RFD</a></div>
+      <div class="smallish"><span class="sixth">W</span><span class="twothird">29.0 - Fong</span></div>
+      <div class="smallish"><span class="sixth">L</span><span class="twothird">28.5 - Fong</span></div>
+    `;
+    expect(parseDecisionCellHtml(panelHtml)).toEqual({
+      outcome: 'W',
+      label: 'W 2-1',
+      ballotsWon: 2,
+      ballotsLost: 1,
+      ballots: ['W', 'W', 'L'],
+      source: 'tabroom',
+    });
+
+    // Unreleased / ambiguous / non-decision values must return null (never guess)
+    for (const nonDec of ['', '-', '—', 'N/A', 'Pending', 'TBD', 'No Decision', 'RFD & Comments', '29.5 - Smith', 'Williams', 'FFT', 'Room W204']) {
+      expect(parseDecisionText(nonDec)).toBeNull();
+    }
+    expect(parseDecisionCellHtml('<div class="smallish"><a href="rfd_view.mhtml">RFD</a></div>')).toBeNull();
+    expect(parseDecisionCellHtml('<a href="/index/paradigm.mhtml?judge_person_id=15555">William Lee</a>', { combinedJudgeCell: true })).toBeNull();
+  });
+
+  it('parses student rounds decisions, Judging headers, unreleased nulls, and past tournament history links without fake rows', () => {
+    const html = `
+      <html><body>
+        <a class="username">Ryan Chan</a>
+        <div class="current">
+          <h3>TOC 2026</h3>
+          <h4>Upcoming Rounds</h4>
+          <table>
+            <tr><th>Round</th><th>Start</th><th>Room</th><th>Pos</th><th>Opponent</th><th>Judging</th></tr>
+            <tr><td>Round 5</td><td>2:00 PM</td><td>Rm 301</td><td>FFT</td><td>Lexington AB</td><td>Jane Doe</td></tr>
+          </table>
+          <h4>Current Results</h4>
+          <table>
+            <tr><th>Round</th><th>Pos</th><th>Opponent</th><th>Judging</th><th>Result</th></tr>
+            <tr>
+              <td>Round 4</td>
+              <td>Aff</td>
+              <td>Horace Mann ErCh</td>
+              <td><a href="/index/paradigm.mhtml?judge_person_id=15555">Anthony Trufanov</a></td>
+              <td><div class="smallish"><span class="sixth">W</span><span class="twothird">29.5 - Chan</span></div></td>
+            </tr>
+            <tr>
+              <td>Round 3</td>
+              <td>Bye</td>
+              <td>BYE</td>
+              <td></td>
+              <td></td>
+            </tr>
+          </table>
+        </div>
+        <div class="screens results">
+          <table>
+            <thead><tr><th>Tourn</th><th>Date</th><th>Code</th><th>Division</th><th>Results</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Glenbrooks Speech and Debate Tournament</td>
+                <td>11/22/2025</td>
+                <td>Cranbrook FZ</td>
+                <td>Varsity PF</td>
+                <td><a href="/user/student/history.mhtml?tourn_id=35020&amp;student_id=999">Record</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </body></html>
+    `;
+
+    const parsed = parseStudentRoundsHtml(html);
+    expect(parsed.rounds).toHaveLength(3);
+    // Upcoming round with PF "FFT" (Flip For Side) has NO decision (must NOT be misread as forfeit!)
+    expect(parsed.rounds[0]).toEqual(
+      expect.objectContaining({
+        tournament: 'TOC 2026',
+        round: 'Round 5',
+        judge: 'Jane Doe',
+        decision: null,
+      }),
+    );
+    expect(parsed.rounds[1]).toEqual(
+      expect.objectContaining({
+        tournament: 'TOC 2026',
+        round: 'Round 4',
+        judge: 'Anthony Trufanov',
+        judgeId: '15555',
+        decision: expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }),
+      }),
+    );
+    expect(parsed.rounds[2].decision).toEqual(
+      expect.objectContaining({ outcome: 'BYE', label: 'BYE', source: 'tabroom' }),
+    );
+    expect(parsed.historyLinks).toEqual([
+      expect.objectContaining({
+        tournament: 'Glenbrooks Speech and Debate Tournament',
+        tournId: '35020',
+        studentId: '999',
+        url: 'https://www.tabroom.com/user/student/history.mhtml?tourn_id=35020&student_id=999',
+      }),
+    ]);
+  });
+
+  it('parses classic and modern Tabroom student history.mhtml pages and rejects login walls', () => {
+    const modernHtml = `
+      <html><body>
+        <div class="main">
+          <h2>Your Glenbrooks Results</h2>
+          <div class="full">
+            <table>
+              <tbody>
+                <tr class="row">
+                  <td><span>Octafinals</span></td>
+                  <td>Sun 10:00 AM</td>
+                  <td>Rm 112</td>
+                  <td>Neg</td>
+                  <td>Lexington AB</td>
+                  <td><a href="#">Share</a></td>
+                  <td>
+                    <div><div>
+                      <div><div><span><a href="/index/paradigm.mhtml?judge_person_id=11">P</a></span><span>Trufanov, Anthony</span></div><div><span>W</span><span>29.5</span></div></div>
+                      <div><div><span>Smith, Jane</span></div><div><span>L</span><span>28.5</span></div></div>
+                      <div><div><span>Doe, John</span></div><div><span>L</span><span>28.0</span></div></div>
+                    </div></div>
+                  </td>
+                </tr>
+                <tr class="feedback"><td colspan="7">Great debate on framing.</td></tr>
+                <tr class="row">
+                  <td><span>Round 6</span></td>
+                  <td>Sat 5:00 PM</td>
+                  <td>Rm 105</td>
+                  <td>Aff</td>
+                  <td>Greenhill XY</td>
+                  <td></td>
+                  <td>
+                    <div><div>
+                      <div><div><span>Williams, Alex</span></div><div><span></span></div></div>
+                    </div></div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </body></html>
+    `;
+
+    const parsed = parseStudentHistoryHtml(modernHtml);
+    expect(parsed.tournament).toBe('Glenbrooks');
+    expect(parsed.rounds).toHaveLength(2);
+    expect(parsed.rounds[0]).toEqual(
+      expect.objectContaining({
+        round: 'Octafinals',
+        side: 'Neg',
+        opponent: 'Lexington AB',
+        judgeId: '11',
+        decision: {
+          outcome: 'L',
+          label: 'L 1-2',
+          ballotsWon: 1,
+          ballotsLost: 2,
+          ballots: ['W', 'L', 'L'],
+          source: 'tabroom',
+        },
+      }),
+    );
+    expect(parsed.rounds[1]).toEqual(
+      expect.objectContaining({
+        round: 'Round 6',
+        opponent: 'Greenhill XY',
+        decision: null,
+      }),
+    );
+
+    const loginWallHtml = `<html><script>alertify.alert("Your request had an issue!", \`You must log in to access this area\`);</script></html>`;
+    expect(() => parseStudentHistoryHtml(loginWallHtml)).toThrow('login_expired');
+  });
+
+  it('parses Tabroom entry_record.mhtml (with multi-judge rowspan panels) and team_lifetime_record.mhtml (var panels JSON + HTML)', () => {
+    const entryRecordHtml = `
+      <html><body>
+        <div class="main">
+          <h2>Cranbrook FoZh Record</h2>
+          <h4>Pairings</h4>
+          <table>
+            <tr class="row"><td>Round 5</td><td>Rm 202</td><td>Aff</td><td>vs Greenhill XY</td><td>Alex Lee</td></tr>
+            <tr class="row"><td>Octas</td><td>Rm 305</td><td>Neg</td><td>vs Lexington AB</td><td>Panel</td></tr>
+          </table>
+          <h4>Results</h4>
+          <table>
+            <tr class="yellowrow"><td colspan="10"></td></tr>
+            <tr class="row">
+              <td rowspan="3">Octas</td>
+              <td rowspan="3">Neg</td>
+              <td rowspan="3"><a href="entry_record.mhtml?tourn_id=35020&entry_id=222">vs Lexington AB</a></td>
+              <td><a href="judge.mhtml?judge_id=1">Trufanov, Anthony</a></td>
+              <td>W</td>
+              <td>Fong</td><td>29.5</td>
+            </tr>
+            <tr class="row">
+              <td><a href="judge.mhtml?judge_id=2">Smith, Jane</a></td>
+              <td>W</td>
+              <td>Fong</td><td>29.0</td>
+            </tr>
+            <tr class="row">
+              <td><a href="judge.mhtml?judge_id=3">Doe, John</a></td>
+              <td>L</td>
+              <td>Fong</td><td>28.5</td>
+            </tr>
+            <tr class="yellowrow"><td colspan="10"></td></tr>
+          </table>
+        </div>
+      </body></html>
+    `;
+
+    const rec = parseEntryRecordHtml(entryRecordHtml, { tournament: 'Glenbrooks' });
+    expect(rec.rounds).toHaveLength(2);
+    const rd5 = rec.rounds.find((r: { round: string }) => r.round === 'Round 5');
+    const octas = rec.rounds.find((r: { round: string }) => r.round === 'Octas');
+    // Round 5 is in Pairings only (ballot not released) -> decision must be null
+    expect(rd5?.decision).toBeNull();
+    // Octas has 3-judge panel (W, W, L) -> W 2-1
+    expect(octas?.decision).toEqual({
+      outcome: 'W',
+      label: 'W 2-1',
+      ballotsWon: 2,
+      ballotsLost: 1,
+      ballots: ['W', 'W', 'L'],
+      source: 'tabroom',
+    });
+
+    // team_lifetime_record.mhtml embedded JSON (with semicolon in tournament name + unreleased 0-ballot entry)
+    const lifetimeHtml = `
+      <html><body>
+        <h3>Alex Fong &amp; Grace Zhou</h3>
+        <script>
+          var panels = {
+            "101": {"tourn":"Glenbrooks; Fall Classic","round_label":"Rd 4","side":"Aff","opponent":"Horace Mann EC","judge_raw":"Trufanov, Anthony","decision_str":"W","ballots_won":1,"ballots_lost":0,"total_ballots":1},
+            "102": {"tourn":"TOC 2026","round_label":"Quarters","side":"Neg","opponent":"Lexington AB","judge_raw":"Panel","decision_str":"WLL","ballots_won":1,"ballots_lost":2,"total_ballots":3},
+            "103": {"tourn":"TOC 2026","round_label":"Semis","side":"Aff","opponent":"Greenhill XY","judge_raw":"Panel","decision_str":"","ballots_won":0,"ballots_lost":0,"total_ballots":0}
+          };
+        </script>
+      </body></html>
+    `;
+    const life = parseLifetimeRecordHtml(lifetimeHtml);
+    expect(life.rounds).toHaveLength(3);
+    expect(life.rounds[0].decision).toEqual(expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }));
+    expect(life.rounds[1].decision).toEqual(expect.objectContaining({ outcome: 'L', label: 'L 1-2', source: 'tabroom' }));
+    // Unreleased 0-ballot panel must remain null (never default to L)
+    expect(life.rounds[2].decision).toBeNull();
+  });
+
+  it('normalizes round names and tournament names cleanly for cross-source matching', () => {
+    expect(normalizeRoundName('Round 4')).toBe('4');
+    expect(normalizeRoundName('Rd. 4')).toBe('4');
+    expect(normalizeRoundName('Octafinals')).toBe('octas');
+    expect(normalizeRoundName('Double Octafinals')).toBe('doubles');
+    expect(normalizeRoundName('Quarterfinals')).toBe('quarters');
+    expect(normalizeRoundName('Finals')).toBe('finals');
+    expect(tournamentsLikelyMatch('TOC 2026', '2026 Tournament of Champions')).toBe(true);
+    expect(tournamentsLikelyMatch('Glenbrooks', 'Glenbrooks Speech and Debate Tournament')).toBe(true);
+    expect(tournamentsLikelyMatch('TOC 2026', 'TOC 2023')).toBe(false);
+    expect(tournamentsLikelyMatch('Glenbrooks', 'Harvard Invitational')).toBe(false);
+  });
+
+  it('enriches getRounds from student index + cached history.mhtml and falls back to null when ballots are unavailable', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+    let historyFetches = 0;
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/tabroom/rounds?current=true')) {
+        return mockResponse([]);
+      }
+      if (url.includes('/tabroom/rounds')) {
+        return mockResponse([
+          { id: 1, tournament: 'TOC 2026', round: '4', side: 'A', opponent: 'Horace Mann ErCh', judge: 'Trufanov' },
+          { id: 2, tournament: 'Glenbrooks', round: 'Octas', side: 'N', opponent: 'Lexington AB', judge: 'Smith' },
+          { id: 3, tournament: 'Glenbrooks', round: '5', side: 'A', opponent: 'Greenhill XY', judge: 'Williams' },
+        ]);
+      }
+      if (url.includes('/user/student/index.mhtml')) {
+        return mockResponse(`
+          <html><body>
+            <a class="username">Ryan Chan</a>
+            <div class="current">
+              <h3>TOC 2026</h3>
+              <table>
+                <tr><th>Round</th><th>Pos</th><th>Opponent</th><th>Judging</th><th>Result</th></tr>
+                <tr>
+                  <td>Round 4</td><td>Aff</td><td>Horace Mann ErCh</td>
+                  <td><a href="/index/paradigm.mhtml?judge_person_id=15555">Anthony Trufanov</a></td>
+                  <td><div class="smallish"><span class="sixth">W</span></div></td>
+                </tr>
+              </table>
+            </div>
+            <div class="screens results">
+              <table>
+                <tr><th>Tourn</th><th>Date</th><th>Code</th><th>Division</th><th>Results</th></tr>
+                <tr>
+                  <td>Glenbrooks Speech and Debate Tournament</td>
+                  <td>11/22/2025</td>
+                  <td>Cranbrook FZ</td>
+                  <td>Varsity PF</td>
+                  <td><a href="history.mhtml?tourn_id=35020&student_id=999">Record</a></td>
+                </tr>
+              </table>
+            </div>
+          </body></html>
+        `);
+      }
+      if (url.includes('/user/student/history.mhtml?tourn_id=35020')) {
+        historyFetches++;
+        return mockResponse(`
+          <html><body>
+            <h2>Your Glenbrooks Speech and Debate Tournament Results</h2>
+            <table>
+              <tr><th>Round</th><th>Pos</th><th>Opponent</th><th>Judging</th><th>Result</th></tr>
+              <tr>
+                <td>Octafinals</td><td>Neg</td><td>Lexington AB</td><td>Jane Smith</td>
+                <td>
+                  <div class="smallish"><span class="sixth">W</span></div>
+                  <div class="smallish"><span class="sixth">W</span></div>
+                  <div class="smallish"><span class="sixth">L</span></div>
+                </td>
+              </tr>
+              <tr>
+                <td>Round 5</td><td>Aff</td><td>Greenhill XY</td><td>Alex Williams</td>
+                <td></td>
+              </tr>
+            </table>
+          </body></html>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const auth = { caselistToken: 'tok', tabroomCookies: 'TabroomToken=abc' };
+    const res1 = await getRounds(auth, { store, fetchImpl, minGapMs: 0 });
+    expect(res1.rounds).toHaveLength(3);
+    expect(res1.rounds[0].decision).toEqual(expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }));
+    expect(res1.rounds[0].judgeId).toBe('15555');
+    expect(res1.rounds[1].decision).toEqual(expect.objectContaining({ outcome: 'W', label: 'W 2-1', ballotsWon: 2, ballotsLost: 1, source: 'tabroom' }));
+    // Unreleased Round 5 ballot must stay null (not guessed)
+    expect(res1.rounds[2].decision).toBeNull();
+    expect(res1.rounds[2].decisionChecked).toBe(true);
+    expect(historyFetches).toBe(1);
+
+    // Second call uses cached history.mhtml (no redundant Tabroom history fetch)
+    const res2 = await getRounds(auth, { store, fetchImpl, minGapMs: 0 });
+    expect(res2.rounds[1].decision?.label).toBe('W 2-1');
+    expect(historyFetches).toBe(1);
+  });
+
+  it('resolves scouted team decisions from Tabroom search -> events -> entries -> entry_record with disk caching and graceful fallbacks', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+    let tabroomCalls = 0;
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      tabroomCalls++;
+      if (url.includes('/index/search.mhtml')) {
+        return mockResponse(`
+          <html><body>
+            <table>
+              <tr><td>Tournament</td><td><a href="/index/tourn/main.mhtml?tourn_id=35020">Glenbrooks Speech and Debate Tournament</a></td><td>IL</td><td>11/22/2025</td></tr>
+              <tr><td>Tournament</td><td><a href="/index/tourn/main.mhtml?tourn_id=20143">Glenbrooks Speech and Debate Tournament</a></td><td>IL</td><td>11/20/2021</td></tr>
+            </table>
+          </body></html>
+        `);
+      }
+      if (url.includes('/index/tourn/results/index.mhtml?tourn_id=35020')) {
+        return mockResponse(`
+          <html><body>
+            <select name="event_id">
+              <option value="1001">Varsity Policy</option>
+              <option value="1002">Varsity Public Forum</option>
+              <option value="1003">Novice Public Forum</option>
+            </select>
+          </body></html>
+        `);
+      }
+      if (url.includes('/index/tourn/results/ranked_list.mhtml?event_id=1002&tourn_id=35020')) {
+        return mockResponse(`
+          <html><body>
+            <table>
+              <thead><tr><th>Wins</th><th>Name</th><th>Code</th><th>School</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>5</td>
+                  <td><a href="/index/tourn/postings/entry_record.mhtml?tourn_id=35020&entry_id=777">Fong &amp; Zhou</a></td>
+                  <td><a href="/index/tourn/postings/entry_record.mhtml?tourn_id=35020&entry_id=777">Cranbrook FZ</a></td>
+                  <td>Cranbrook</td>
+                </tr>
+              </tbody>
+            </table>
+          </body></html>
+        `);
+      }
+      if (url.includes('/index/tourn/postings/entry_record.mhtml?tourn_id=35020&entry_id=777')) {
+        return mockResponse(`
+          <html><body>
+            <h4>Results</h4>
+            <table>
+              <tr class="yellowrow"><td colspan="10"></td></tr>
+              <tr class="row">
+                <td rowspan="1">Round 4</td>
+                <td rowspan="1">Aff</td>
+                <td rowspan="1">vs Lexington AB</td>
+                <td>Trufanov, Anthony</td>
+                <td>W</td>
+              </tr>
+              <tr class="row">
+                <td rowspan="3">Octas</td>
+                <td rowspan="3">Neg</td>
+                <td rowspan="3">vs Greenhill XY</td>
+                <td>Smith, Jane</td>
+                <td>L</td>
+              </tr>
+              <tr class="row"><td>Doe, John</td><td>L</td></tr>
+              <tr class="row"><td>Lee, Mia</td><td>W</td></tr>
+            </table>
+          </body></html>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const query = {
+      caselist: 'hspf26',
+      school: 'Cranbrook',
+      schoolLabel: 'Cranbrook',
+      team: 'FoZh',
+      debaters: ['Fong', 'Zhou'],
+      rounds: [
+        { id: 'r1', tournament: 'Glenbrooks', round: '4', side: 'A', opponent: 'Lexington AB', judge: 'Anthony Trufanov' },
+        { id: 'r2', tournament: 'Glenbrooks', round: 'Octas', side: 'N', opponent: 'Greenhill XY', judge: 'Jane Smith' },
+        { id: 'r3', tournament: 'Glenbrooks', round: 'Quarters', side: 'A', opponent: 'Unknown Team', judge: 'Nobody' },
+      ],
+    };
+
+    const res1 = await resolveTeamDecisionsFromTabroom(query, {
+      auth: { tabroomCookies: 'TabroomToken=valid' },
+      store,
+      fetchImpl,
+      minGapMs: 0,
+    });
+    expect(res1.tabroomChecked).toBe(true);
+    expect(res1.authRequired).toBe(false);
+    expect(res1.decisions.r1).toEqual(expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }));
+    expect(res1.decisions.r2).toEqual(expect.objectContaining({ outcome: 'L', label: 'L 1-2', source: 'tabroom' }));
+    // Unmatched / unreleased round cleanly falls back to null
+    expect(res1.decisions.r3).toBeNull();
+    expect(tabroomCalls).toBe(4);
+
+    // Second call hits disk cache with 0 extra Tabroom network requests
+    const res2 = await resolveTeamDecisionsFromTabroom(query, {
+      auth: { tabroomCookies: 'TabroomToken=valid' },
+      store,
+      fetchImpl,
+      minGapMs: 0,
+    });
+    expect(res2.decisions.r1?.label).toBe('W');
+    expect(res2.decisions.r2?.label).toBe('L 1-2');
+    expect(tabroomCalls).toBe(4);
+
+    // Without Tabroom cookies -> authRequired: true and clean null fallback with 0 network calls
+    const noAuthFetch = vi.fn();
+    const noAuthRes = await resolveTeamDecisionsFromTabroom(query, {
+      auth: { caselistToken: 'only-caselist', tabroomCookies: '' },
+      store,
+      fetchImpl: noAuthFetch,
+      minGapMs: 0,
+    });
+    expect(noAuthRes.authRequired).toBe(true);
+    expect(noAuthRes.decisions).toEqual({ r1: null, r2: null, r3: null });
+    expect(noAuthFetch).not.toHaveBeenCalled();
+
+    // Login wall on Tabroom -> graceful authRequired: true and null fallback without throwing
+    const wallFetch = vi.fn(async (url: string) => {
+      if (url.includes('/index/search.mhtml')) {
+        return mockResponse(`<table><tr><td><a href="/index/tourn/main.mhtml?tourn_id=99999">Harvard</a></td><td>2026</td></tr></table>`);
+      }
+      return mockResponse(`<script>alertify.alert("Your request had an issue!", \`You must log in to access this area\`);</script>`);
+    });
+    const wallRes = await resolveTeamDecisionsFromTabroom(
+      {
+        ...query,
+        rounds: [{ id: 'h1', tournament: 'Harvard', round: '1', side: 'A', opponent: 'Opp AB', judge: 'Judge' }],
+      },
+      { auth: { tabroomCookies: 'TabroomToken=expired' }, store, fetchImpl: wallFetch, minGapMs: 0 },
+    );
+    expect(wallRes.authRequired).toBe(true);
+    expect(wallRes.decisions).toEqual({ h1: null });
+  });
+
+  it('uses team_lifetime_record.mhtml from fields.mhtml to resolve multiple tournaments without redundant searches', async () => {
+    const dir = makeTempDir();
+    const store = createDebateStore(dir, { safeStorage: makeMockSafeStorage() });
+    const searchUrls: string[] = [];
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/index/search.mhtml')) {
+        searchUrls.push(url);
+        return mockResponse(`<table><tr><td><a href="/index/tourn/main.mhtml?tourn_id=35020">Glenbrooks</a></td><td>2025</td></tr></table>`);
+      }
+      if (url.includes('/index/tourn/results/index.mhtml?tourn_id=35020')) {
+        return mockResponse('<html></html>');
+      }
+      if (url.includes('/index/tourn/fields.mhtml?tourn_id=35020&event_id=2002')) {
+        return mockResponse(`
+          <table>
+            <tr><th>School</th><th>Locale</th><th>Entry</th><th>Code</th><th>Results</th></tr>
+            <tr>
+              <td>Cranbrook</td><td>MI</td><td>Alex Fong &amp; Grace Zhou</td><td>Cranbrook FZ</td>
+              <td><a href="/index/results/team_lifetime_record.mhtml?id1=111&amp;id2=222">Record</a></td>
+            </tr>
+          </table>
+        `);
+      }
+      if (url.includes('/index/tourn/fields.mhtml?tourn_id=35020')) {
+        return mockResponse(`<div class="sidenote"><a href="/index/tourn/fields.mhtml?tourn_id=35020&event_id=2002">Varsity Public Forum</a></div>`);
+      }
+      if (url.includes('/index/tourn/results/ranked_list.mhtml')) {
+        return mockResponse('<html><p>Please do not try to access information tournaments don\'t want published</p></html>');
+      }
+      if (url.includes('/index/results/team_lifetime_record.mhtml?id1=111&id2=222')) {
+        return mockResponse(`
+          <html><body>
+            <h3>Alex Fong &amp; Grace Zhou</h3>
+            <script>
+              var panels = {
+                "1": {"tourn":"Glenbrooks","round_label":"Rd 3","side":"Aff","opponent":"Lexington AB","judge_raw":"Smith, Jane","decision_str":"W","ballots_won":1,"ballots_lost":0,"total_ballots":1},
+                "2": {"tourn":"Harvard Invitational","round_label":"Finals","side":"Neg","opponent":"Greenhill XY","judge_raw":"Panel","decision_str":"WWL","ballots_won":2,"ballots_lost":1,"total_ballots":3}
+              };
+            </script>
+          </body></html>
+        `);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const res = await resolveTeamDecisionsFromTabroom(
+      {
+        caselist: 'hspf26',
+        school: 'Cranbrook',
+        team: 'FoZh',
+        debaters: ['Fong', 'Zhou'],
+        rounds: [
+          { id: 'g3', tournament: 'Glenbrooks', round: '3', side: 'A', opponent: 'Lexington AB', judge: 'Jane Smith' },
+          { id: 'hf', tournament: 'Harvard', round: 'Finals', side: 'N', opponent: 'Greenhill XY', judge: 'Panel' },
+        ],
+      },
+      { auth: { tabroomCookies: 'TabroomToken=ok' }, store, fetchImpl, minGapMs: 0 },
+    );
+
+    expect(res.tabroomChecked).toBe(true);
+    expect(res.decisions.g3).toEqual(expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }));
+    expect(res.decisions.hf).toEqual(expect.objectContaining({ outcome: 'W', label: 'W 2-1', source: 'tabroom' }));
+    // Harvard was already covered by the lifetime record -> only 1 Tabroom tournament search was needed!
+    expect(searchUrls).toHaveLength(1);
+  });
+
+  it('prefers Tabroom decisions over caselist report in falcon:debate-resolve-decisions IPC and falls back to report or null', async () => {
+    const dir = makeTempDir();
+    const handlers = new Map<string, (ev: unknown, payload: unknown) => Promise<unknown>>();
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes('/index/search.mhtml')) {
+        return mockResponse(`<table><tr><td><a href="/index/tourn/main.mhtml?tourn_id=41000">TOC 2026</a></td><td>2026</td></tr></table>`);
+      }
+      if (url.includes('/index/tourn/results/index.mhtml?tourn_id=41000')) {
+        return mockResponse(`<select name="event_id"><option value="501">Public Forum</option></select>`);
+      }
+      if (url.includes('/index/tourn/results/ranked_list.mhtml?event_id=501&tourn_id=41000')) {
+        return mockResponse(`
+          <table>
+            <tr><th>Wins</th><th>Name</th><th>Code</th><th>School</th></tr>
+            <tr><td>4</td><td><a href="/index/tourn/postings/entry_record.mhtml?tourn_id=41000&entry_id=888">Fong &amp; Zhou</a></td><td>Cranbrook FZ</td><td>Cranbrook</td></tr>
+          </table>
+        `);
+      }
+      if (url.includes('/index/tourn/postings/entry_record.mhtml?tourn_id=41000&entry_id=888')) {
+        return mockResponse(`
+          <h4>Results</h4>
+          <table>
+            <tr class="row"><td>Round 1</td><td>Aff</td><td>vs Opp A</td><td>Judge A</td><td>W</td></tr>
+          </table>
+        `);
+      }
+      return mockResponse('<html></html>');
+    });
+
+    const { store } = registerDebateIpc(
+      { handle: (ch: string, fn: (ev: unknown, payload: unknown) => Promise<unknown>) => { handlers.set(ch, fn); } },
+      { userDataDir: dir, fetchImpl, safeStorage: makeMockSafeStorage() },
+    );
+    await store.setAuth({
+      email: 'debater@example.com',
+      caselistToken: 'tok',
+      tabroomCookies: 'TabroomToken=xyz',
+    });
+
+    // Verify decisionFromReport helper directly too
+    expect(decisionFromReport('1AC -- Warming\n[WWL]', 'Aff')).toEqual({
+      outcome: 'W',
+      label: 'W 2-1',
+      ballotsWon: 2,
+      ballotsLost: 1,
+      ballots: ['W', 'W', 'L'],
+      source: 'report',
+    });
+    expect(decisionFromReport('1AC -- Warming', 'Aff')).toBeNull();
+
+    const ipcRes = (await handlers.get('falcon:debate-resolve-decisions')!({}, {
+      caselist: 'hspf26',
+      school: 'Cranbrook',
+      team: 'FoZh',
+      debaters: ['Fong', 'Zhou'],
+      rounds: [
+        { id: '1', tournament: 'TOC 2026', round: '1', side: 'A', opponent: 'Opp A', judge: 'Judge A', report: '1AC -- Econ\n[L]' },
+        { id: '2', tournament: 'TOC 2026', round: '2', side: 'N', opponent: 'Opp B', judge: 'Judge B', report: '1NC -- Cap K\n[WLL]' },
+        { id: '3', tournament: 'TOC 2026', round: '3', side: 'A', opponent: 'Opp C', judge: 'Judge C', report: '1AC -- Warming' },
+      ],
+    })) as { ok: boolean; decisions: Record<string, { outcome: string; label: string; source: string } | null> };
+
+    expect(ipcRes.ok).toBe(true);
+    // Round 1: Tabroom W overrides contradictory caselist report [L]
+    expect(ipcRes.decisions['1']).toEqual(expect.objectContaining({ outcome: 'W', label: 'W', source: 'tabroom' }));
+    // Round 2: Not found on Tabroom -> falls back to caselist report [WLL] -> L 1-2
+    expect(ipcRes.decisions['2']).toEqual(expect.objectContaining({ outcome: 'L', label: 'L 1-2', source: 'report' }));
+    // Round 3: Neither Tabroom nor report has a decision -> null (rendered as N/A / No Decision)
+    expect(ipcRes.decisions['3']).toBeNull();
   });
 });

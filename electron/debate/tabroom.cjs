@@ -1,10 +1,19 @@
 // Tabroom authentication, Electron session cookie jar, polite rate-limited fetching, and HTML parsers.
 const TABROOM_ORIGIN = 'https://www.tabroom.com';
 const CASELIST_LOGIN_URL = 'https://api.opencaselist.com/v1/login';
+const CASELIST_STUDENTS_URL = 'https://api.opencaselist.com/v1/tabroom/students';
 const TABROOM_LOGIN_URL = `${TABROOM_ORIGIN}/user/login/login.mhtml`;
 const TABROOM_LOGIN_SAVE_URL = `${TABROOM_ORIGIN}/user/login/login_save.mhtml`;
+const TABROOM_PROFILE_URL = `${TABROOM_ORIGIN}/user/login/profile.mhtml`;
 const TABROOM_STUDENT_URL = `${TABROOM_ORIGIN}/user/student/index.mhtml`;
+const TABROOM_HISTORY_URL = `${TABROOM_ORIGIN}/user/student/history.mhtml`;
 const TABROOM_PARADIGM_URL = `${TABROOM_ORIGIN}/index/paradigm.mhtml`;
+const TABROOM_SEARCH_URL = `${TABROOM_ORIGIN}/index/search.mhtml`;
+const TABROOM_TOURN_RESULTS_URL = `${TABROOM_ORIGIN}/index/tourn/results/index.mhtml`;
+const TABROOM_RANKED_LIST_URL = `${TABROOM_ORIGIN}/index/tourn/results/ranked_list.mhtml`;
+const TABROOM_FIELDS_URL = `${TABROOM_ORIGIN}/index/tourn/fields.mhtml`;
+const TABROOM_ENTRY_RECORD_URL = `${TABROOM_ORIGIN}/index/tourn/postings/entry_record.mhtml`;
+const TABROOM_LIFETIME_RECORD_URL = `${TABROOM_ORIGIN}/index/results/team_lifetime_record.mhtml`;
 // Non-persistent (in-memory) partition: auth cookies are persisted exclusively in our encrypted
 // debate store (local AES-256-GCM vault on macOS, safeStorage elsewhere) so Chromium's on-disk
 // cookie store never prompts macOS Keychain for "<app> Safe Storage".
@@ -50,21 +59,49 @@ const KNOWN_EMAIL_DOMAINS = {
 const GENERIC_HEADINGS = new Set([
   'tabroom',
   'tabroom.com',
+  'your tabroom.com account',
+  'your account',
+  'edit your details',
+  'profile',
+  'my profile',
+  'profile information',
+  'account',
+  'account settings',
   'current entries',
   'current rounds',
+  'current results',
   'upcoming tournaments',
+  'upcoming rounds',
   'upcoming',
+  'future tournaments',
   'past tournaments',
+  'past rounds',
   'past results',
+  'published results',
+  'recent rounds',
+  'recent results',
+  'rounds w/o results',
   'results',
   'pairings',
   'rounds',
   'entries',
   'student',
+  'students',
+  'institutions',
+  'judging',
+  'notifications',
+  'nsda',
+  'nsda membership',
   'dashboard',
+  'home',
   'my account',
   'sign in',
+  'sign up',
   'login',
+  'login to tabroom',
+  'logout',
+  'log out',
+  'sign out',
 ]);
 
 // ---- Cookie Helpers & Electron Partition ----
@@ -257,33 +294,615 @@ function normalizeDisplaySide(raw) {
   const low = s.toLowerCase();
   if (low === 'a' || low === 'aff' || low === 'affirmative' || low === 'pro' || low === 'gov') return 'Aff';
   if (low === 'n' || low === 'neg' || low === 'negative' || low === 'con' || low === 'opp') return 'Neg';
+  if (low === 'bye') return 'Bye';
   return s;
 }
 
+function parseTagAttributes(tagStr) {
+  const attrs = {};
+  const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  // Skip opening tag name
+  const spaceIdx = tagStr.search(/\s/);
+  if (spaceIdx < 0) return attrs;
+  const body = tagStr.slice(spaceIdx);
+  let m;
+  while ((m = attrRe.exec(body)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!(key in attrs)) attrs[key] = decodeEntities(val);
+  }
+  return attrs;
+}
+
+function extractInputValue(html, fieldName, { includeHidden = false } = {}) {
+  const target = String(fieldName || '').trim().toLowerCase();
+  if (!target || !html) return '';
+  const inputRe = /<input\b[^>]*>/gi;
+  let m;
+  while ((m = inputRe.exec(String(html))) !== null) {
+    const attrs = parseTagAttributes(m[0]);
+    const type = String(attrs.type || 'text').trim().toLowerCase();
+    if (!includeHidden && type === 'hidden') continue;
+    const name = String(attrs.name || '').trim().toLowerCase();
+    const id = String(attrs.id || '').trim().toLowerCase();
+    if (name !== target && id !== target) continue;
+    if (typeof attrs.value === 'string') {
+      const val = attrs.value.trim();
+      if (val) return val;
+    }
+  }
+  return '';
+}
+
+function isValidDisplayName(raw) {
+  const cleaned = String(raw || '')
+    .replace(/^student\s*[:\-–]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[:\-–]+$/, '')
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 80) return '';
+  if (cleaned.includes('@') || /^https?:\/\//i.test(cleaned)) return '';
+  if (/^\d+$/.test(cleaned)) return '';
+  const low = cleaned.toLowerCase();
+  if (GENERIC_HEADINGS.has(low)) return '';
+  if (/\btabroom\.com\b/.test(low)) return '';
+  if (/\b(?:19|20)\d{2}\b/.test(cleaned)) return '';
+  if (/\b(?:invitational|tournament|championships?|classic|nationals|prelims|elims|finals)\b/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+function isLoginRedirectHtml(html) {
+  const source = String(html || '');
+  if (!source) return false;
+  if (/profile_save\.mhtml/i.test(source)) return false;
+  const withoutPopup = source.replace(/<div\b[^>]*id=["']login-box["'][^>]*>[\s\S]*?<\/div>/gi, '');
+  return (
+    /\/user\/login\/login_save\.mhtml/i.test(withoutPopup) ||
+    /<form[^>]*action\s*=\s*["'][^"']*login_save/i.test(withoutPopup) ||
+    /please\s+log\s*in/i.test(withoutPopup) ||
+    /you\s+must\s+(?:now\s+)?log\s*in/i.test(withoutPopup) ||
+    /you\s+must\s+be\s+logged\s+in/i.test(withoutPopup) ||
+    /account\s+does\s+not\s+appear\s+to\s+exist/i.test(withoutPopup)
+  );
+}
+
+// ---- Decision Normalization & Parsing ----
+
+function buildRoundDecision({ outcome, ballotsWon, ballotsLost, ballots, detail, source = 'tabroom' } = {}) {
+  if (!['W', 'L', 'BYE', 'SPLIT'].includes(outcome)) return null;
+  const cleanBallots = Array.isArray(ballots)
+    ? ballots.map((b) => String(b).toUpperCase()).filter((b) => b === 'W' || b === 'L')
+    : undefined;
+  let won = Number.isFinite(Number(ballotsWon)) ? Number(ballotsWon) : undefined;
+  let lost = Number.isFinite(Number(ballotsLost)) ? Number(ballotsLost) : undefined;
+  if (cleanBallots && cleanBallots.length) {
+    if (won === undefined) won = cleanBallots.filter((b) => b === 'W').length;
+    if (lost === undefined) lost = cleanBallots.filter((b) => b === 'L').length;
+  }
+
+  let label = outcome;
+  if (outcome === 'BYE') {
+    label = 'BYE';
+  } else if (outcome === 'SPLIT') {
+    label = won !== undefined && lost !== undefined ? `${won}-${lost}` : 'Split';
+  } else if (detail) {
+    label = `${outcome} (${detail})`;
+  } else if (won !== undefined && lost !== undefined && won + lost > 1) {
+    label = `${outcome} ${won}-${lost}`;
+  }
+
+  const out = { outcome, label, source };
+  if (won !== undefined) out.ballotsWon = won;
+  if (lost !== undefined) out.ballotsLost = lost;
+  if (cleanBallots && cleanBallots.length) out.ballots = cleanBallots;
+  return out;
+}
+
+function decisionFromBallotLetters(input, { source = 'tabroom' } = {}) {
+  const list = Array.isArray(input)
+    ? input.map((b) => String(b || '').toUpperCase()).filter((b) => b === 'W' || b === 'L')
+    : String(input || '').toUpperCase().split('').filter((b) => b === 'W' || b === 'L');
+  if (!list.length) return null;
+  const won = list.filter((b) => b === 'W').length;
+  const lost = list.length - won;
+  const outcome = won > lost ? 'W' : lost > won ? 'L' : 'SPLIT';
+  return buildRoundDecision({ outcome, ballotsWon: won, ballotsLost: lost, ballots: list, source });
+}
+
+function decisionFromCounts(won, lost, { outcomeHint, ballots, source = 'tabroom' } = {}) {
+  const w = Number(won);
+  const l = Number(lost);
+  if (!Number.isFinite(w) || !Number.isFinite(l) || w < 0 || l < 0 || w + l < 1 || w + l > 15) return null;
+  let finalW = w;
+  let finalL = l;
+  let outcome;
+  if (outcomeHint === 'W') {
+    finalW = Math.max(w, l);
+    finalL = Math.min(w, l);
+    outcome = finalW === finalL ? 'SPLIT' : 'W';
+  } else if (outcomeHint === 'L') {
+    finalW = Math.min(w, l);
+    finalL = Math.max(w, l);
+    outcome = finalW === finalL ? 'SPLIT' : 'L';
+  } else {
+    outcome = finalW > finalL ? 'W' : finalL > finalW ? 'L' : 'SPLIT';
+  }
+  return buildRoundDecision({ outcome, ballotsWon: finalW, ballotsLost: finalL, ballots, source });
+}
+
+const NON_DECISION_RE = /^(?:-|–|—|--|n\/a|na|none|null|pending|tbd|tba|no\s+decision|not\s+released|unreleased|hidden|rfd(?:\s*(?:&|and)\s*comments?)?|comments?)$/i;
+
+function parseDecisionText(raw, { side = '', source = 'tabroom' } = {}) {
+  const text = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!text || NON_DECISION_RE.test(text)) return null;
+
+  // Compact single-line representation for whole-value patterns
+  const compact = text.replace(/\s+/g, ' ').trim();
+
+  // Bye patterns
+  if (
+    /^(?:l|loss)\s*[-–:\s]*\(?\s*bye\s*\)?$/i.test(compact) ||
+    /^\(?\s*bye\s*\)?\s*[-–:\s]*\(?\s*(?:l|loss)\s*\)?$/i.test(compact)
+  ) {
+    return buildRoundDecision({ outcome: 'L', ballotsWon: 0, ballotsLost: 1, detail: 'BYE', source });
+  }
+  if (/^(?:(?:w|win)\s*[-–:\s]*)?\(?\s*bye\s*\)?(?:\s*[-–:\s]*\(?\s*(?:w|win)\s*\)?)?$/i.test(compact)) {
+    return buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source });
+  }
+
+  // Forfeit patterns (only valid inside a Decision/Result field, never a Side column)
+  if (
+    /^(?:w|win)\s*[-–:\s]*\(?\s*(?:fft|forfeit)\s*\)?$/i.test(compact) ||
+    /^(?:fft|forfeit)\s*[-–:\s]*\(?\s*(?:w|win)\s*\)?$/i.test(compact)
+  ) {
+    return buildRoundDecision({ outcome: 'W', ballotsWon: 1, ballotsLost: 0, detail: 'FFT', source });
+  }
+  if (
+    /^(?:l|loss)\s*[-–:\s]*\(?\s*(?:fft|forfeit)\s*\)?$/i.test(compact) ||
+    /^(?:fft|forfeit)\s*[-–:\s]*\(?\s*(?:l|loss)\s*\)?$/i.test(compact)
+  ) {
+    return buildRoundDecision({ outcome: 'L', ballotsWon: 0, ballotsLost: 1, detail: 'FFT', source });
+  }
+
+  // Explicit W/L + ballot ratio: "W 2-1", "Win (3-0)", "L 1-2", "Loss 2-1"
+  let m = /^(W|L|Win|Loss)\s*(?:[-–:]\s*)?\(?(\d{1,2})\s*[-–]\s*(\d{1,2})\)?(?:\s|$|[.,;])/i.exec(compact);
+  if (m) {
+    return decisionFromCounts(Number(m[2]), Number(m[3]), {
+      outcomeHint: /^w/i.test(m[1]) ? 'W' : 'L',
+      source,
+    });
+  }
+  m = /^(\d{1,2})\s*[-–]\s*(\d{1,2})\s*\(?(W|L|Win|Loss)\)?(?:\s|$|[.,;])/i.exec(compact);
+  if (m) {
+    return decisionFromCounts(Number(m[1]), Number(m[2]), {
+      outcomeHint: /^w/i.test(m[3]) ? 'W' : 'L',
+      source,
+    });
+  }
+
+  // Pure ballot ratio: "2-1", "3-0", "1-2", "1-1"
+  m = /^(\d{1,2})\s*[-–]\s*(\d{1,2})$/.exec(compact);
+  if (m) {
+    return decisionFromCounts(Number(m[1]), Number(m[2]), { source });
+  }
+
+  // Pure word or ballot letter string: "Win", "Loss", "W", "L", "WWL", "[WLL]"
+  if (/^(?:win|won)$/i.test(compact)) {
+    return buildRoundDecision({ outcome: 'W', ballotsWon: 1, ballotsLost: 0, ballots: ['W'], source });
+  }
+  if (/^(?:loss|lost)$/i.test(compact)) {
+    return buildRoundDecision({ outcome: 'L', ballotsWon: 0, ballotsLost: 1, ballots: ['L'], source });
+  }
+  m = /^\[?([WL]{1,9})\]?$/i.exec(compact);
+  if (m) {
+    return decisionFromBallotLetters(m[1], { source });
+  }
+
+  // Space-separated uppercase single ballots: "W W L" or "W L"
+  if (/^[WL](?:\s+[WL]){1,8}$/.test(compact)) {
+    return decisionFromBallotLetters(compact.replace(/\s+/g, ''), { source });
+  }
+
+  // Side-based winning label (e.g. round_results.mhtml "Win" column says "Aff", "Neg 2-1", "Pro")
+  const normSide = normalizeDisplaySide(side);
+  if (normSide === 'Aff' || normSide === 'Neg') {
+    m = /^(aff|affirmative|pro|gov|neg|negative|con|opp)(?:\s+\(?(\d{1,2})\s*[-–]\s*(\d{1,2})\)?)?$/i.exec(compact);
+    if (m) {
+      const winnerSide = normalizeDisplaySide(m[1]);
+      if (winnerSide === 'Aff' || winnerSide === 'Neg') {
+        const wonRound = winnerSide === normSide;
+        if (m[2] !== undefined && m[3] !== undefined) {
+          return decisionFromCounts(Number(m[2]), Number(m[3]), {
+            outcomeHint: wonRound ? 'W' : 'L',
+            source,
+          });
+        }
+        return buildRoundDecision({
+          outcome: wonRound ? 'W' : 'L',
+          ballotsWon: wonRound ? 1 : 0,
+          ballotsLost: wonRound ? 0 : 1,
+          ballots: [wonRound ? 'W' : 'L'],
+          source,
+        });
+      }
+    }
+  }
+
+  // Multi-line or prefix ballot with speaker points / RFD:
+  // e.g. "W 29.5 - Fong\nW 29.0 - Fong\nL 28.5 - Fong" or "W 29.5 - Smith RFD"
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const collected = [];
+  for (const line of lines) {
+    if (NON_DECISION_RE.test(line)) continue;
+    const lm = /^\[?([WL]{1,9})\]?(?:\s+(?:\d|\(|[-–—]|rfd\b)|$)/.exec(line);
+    if (lm) {
+      for (const ch of lm[1]) collected.push(ch);
+      continue;
+    }
+    const wordM = /^(Win|Loss)\b(?:\s+\d|\s*[-–—:(]|$)/i.exec(line);
+    if (wordM) {
+      collected.push(/^w/i.test(wordM[1]) ? 'W' : 'L');
+    }
+  }
+  if (collected.length) {
+    return decisionFromBallotLetters(collected, { source });
+  }
+
+  return null;
+}
+
+function parseDecisionCellHtml(cellHtml, { side = '', source = 'tabroom', combinedJudgeCell = false } = {}) {
+  const rawHtml = String(cellHtml || '');
+  if (!rawHtml.trim()) return null;
+
+  // Strip <a> tags (RFD links, paradigm links, etc.) before scanning for standalone ballot tokens
+  // so link text or URLs never masquerade as ballot decisions.
+  const withoutLinks = rawHtml.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ');
+
+  // 1. Scan leaf <span> / <div> / <b> / <strong> tags whose text is an exact ballot token.
+  //    This handles BOTH classic Tabroom (<div class="smallish"><span class="sixth">W</span>...</div>)
+  //    AND modern Tabroom's combined judge+ballot flex cells (<div><span>W</span><span>29.5</span></div>).
+  const leafRe = /<(span|div|b|strong)\b([^>]*)>([^<>]+)<\/\1>/gi;
+  const leafBallots = [];
+  let leafBye = false;
+  let leafForfeit = null;
+  let lm;
+  while ((lm = leafRe.exec(withoutLinks)) !== null) {
+    const attrs = lm[2] || '';
+    if (/\b(?:judge|paradigm|rfd|room|school|opp|opponent)\b/i.test(attrs)) continue;
+    const token = decodeEntities(lm[3]).replace(/\s+/g, ' ').trim();
+    if (!token) continue;
+    if (/^\[?([WL]{1,9})\]?$/.test(token)) {
+      const letters = token.replace(/[\[\]]/g, '');
+      for (const ch of letters) leafBallots.push(ch);
+    } else if (/^(?:win|won)$/i.test(token)) {
+      leafBallots.push('W');
+    } else if (/^(?:loss|lost)$/i.test(token)) {
+      leafBallots.push('L');
+    } else if (/^(?:(?:w|win)\s+)?bye$/i.test(token)) {
+      leafBye = true;
+    } else if (/^(?:w|win)\s*\(?(?:fft|forfeit)\)?$/i.test(token)) {
+      leafForfeit = 'W';
+    } else if (/^(?:l|loss)\s*\(?(?:fft|forfeit)\)?$/i.test(token)) {
+      leafForfeit = 'L';
+    }
+  }
+
+  if (leafBallots.length) {
+    return decisionFromBallotLetters(leafBallots, { source });
+  }
+  if (leafBye) {
+    return buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source });
+  }
+  if (leafForfeit) {
+    return buildRoundDecision({
+      outcome: leafForfeit,
+      ballotsWon: leafForfeit === 'W' ? 1 : 0,
+      ballotsLost: leafForfeit === 'L' ? 1 : 0,
+      detail: 'FFT',
+      source,
+    });
+  }
+
+  // In a combined judge+ballot cell (no dedicated Result column), do NOT fall back to loose text
+  // parsing so judge names or affiliations can never be misinterpreted.
+  if (combinedJudgeCell) return null;
+
+  return parseDecisionText(stripHtml(withoutLinks, { preserveNewlines: true }), { side, source });
+}
+
+// ---- Round & Tournament Normalization / Matching ----
+
+function normalizeRoundName(raw) {
+  const s = String(raw || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+
+  // Check elimination rounds in specificity order so "quarterfinals" doesn't match "finals"
+  if (/\b(?:quad(?:ruple)?(?:\s*octa(?:finals?|s|os)?)?|qd|qo|round\s*of\s*128|r128|128)\b/.test(s)) return 'quads';
+  if (/\b(?:triple(?:\s*octa(?:finals?|s|os)?)?|triples?|trp|tof|round\s*of\s*64|r64|64)\b/.test(s)) return 'triples';
+  if (/\b(?:double(?:\s*octa(?:finals?|s|os)?)?|doubles?|dbl|doub|dof|round\s*of\s*32|r32|32)\b/.test(s)) return 'doubles';
+  if (/\b(?:octa(?:finals?|s)?|octo(?:finals?|s)?|oct|of|round\s*of\s*16|r16)\b/.test(s)) return 'octas';
+  if (/\b(?:quarter(?:finals?|s)?|qrt|quars?|qf)\b/.test(s)) return 'quarters';
+  if (/\b(?:semi(?:finals?|s)?|sf)\b/.test(s)) return 'semis';
+  if (/\b(?:finals?|fin|championship|champ)\b/.test(s)) return 'finals';
+
+  // Single-letter elim shorthands
+  if (s === 'f') return 'finals';
+  if (s === 's') return 'semis';
+  if (s === 'q') return 'quarters';
+  if (s === 'o') return 'octas';
+  if (s === 'd' || s === 'do') return 'doubles';
+  if (s === 't' || s === 'to') return 'triples';
+
+  // Numeric prelim rounds: "Round 4", "Rd 4", "R4", "Prelim 4", "4"
+  const numMatch = /^(?:(?:round|rd|r|prelim(?:inary)?|flight)\s*)?(\d{1,2})$/.exec(s);
+  if (numMatch) return String(Number(numMatch[1]));
+
+  return s.replace(/\s+/g, '');
+}
+
+const TOURN_STOP_WORDS = new Set([
+  'the', 'of', 'at', 'and', 'for', 'in', 'to', 'a', 'an',
+  'tournament', 'invitational', 'classic', 'speech', 'debate', 'forensics', 'forensic',
+  'national', 'nationals', 'annual', 'high', 'school', 'hs', 'open', 'championship', 'championships',
+  'memorial', 'cup', 'round', 'robin',
+]);
+
+const TOURN_ALIASES = [
+  ['toc', 'tournament of champions'],
+  ['uk', 'university of kentucky'],
+  ['ukso', 'uk season opener'],
+  ['nsda', 'national speech debate'],
+  ['cal', 'berkeley'],
+  ['uc berkeley', 'berkeley'],
+  ['gds', 'georgetown day'],
+  ['mba', 'montgomery bell'],
+  ['ndt', 'national debate tournament'],
+];
+
+function extractYearFromText(str) {
+  const m = /\b(20\d{2})\b/.exec(String(str || ''));
+  return m ? Number(m[1]) : null;
+}
+
+function seasonYearFromCaselist(caselist) {
+  const m = /(\d{2})$/.exec(String(caselist || '').trim());
+  if (!m) return null;
+  const yy = Number(m[1]);
+  return yy >= 15 && yy <= 50 ? 2000 + yy : null;
+}
+
+function expandTournamentText(raw) {
+  let s = String(raw || '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/\b20\d{2}\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  for (const [shortForm, longForm] of TOURN_ALIASES) {
+    const re = new RegExp(`\\b${shortForm.replace(/\s+/g, '\\s+')}\\b`, 'g');
+    if (re.test(s) && !s.includes(longForm)) {
+      s = `${s} ${longForm}`;
+    }
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function tournamentCoreTokens(raw) {
+  const expanded = expandTournamentText(raw);
+  const toks = expanded.split(/\s+/).filter(Boolean);
+  const core = toks.filter((t) => !TOURN_STOP_WORDS.has(t) && t.length >= 2);
+  return core.length ? Array.from(new Set(core)) : Array.from(new Set(toks));
+}
+
+function scoreTournamentName(query, candidate, { seasonYear = null, candidateDate = '' } = {}) {
+  const rawQ = String(query || '').trim();
+  const rawC = String(candidate || '').trim();
+  if (!rawQ || !rawC) return 0;
+
+  const qYear = extractYearFromText(rawQ);
+  const cYear = extractYearFromText(rawC) || extractYearFromText(candidateDate);
+
+  // Explicit conflicting years (e.g. "TOC 2026" vs "TOC 2024")
+  if (qYear && cYear && Math.abs(qYear - cYear) > 1) return 0;
+
+  const qClean = rawQ.toLowerCase().replace(/\b20\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const cClean = rawC.toLowerCase().replace(/\b20\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+  let score = 0;
+  if (qClean && cClean && qClean === cClean) {
+    score = 100;
+  } else {
+    const qToks = tournamentCoreTokens(rawQ);
+    const cToks = tournamentCoreTokens(rawC);
+    if (!qToks.length || !cToks.length) return 0;
+
+    const qJoined = qToks.join(' ');
+    const cJoined = cToks.join(' ');
+    if (qJoined === cJoined) {
+      score = 96;
+    } else if (qJoined.length >= 4 && cJoined.includes(qJoined)) {
+      score = 86;
+    } else if (cJoined.length >= 4 && qJoined.includes(cJoined)) {
+      score = 84;
+    } else {
+      let matched = 0;
+      for (const qt of qToks) {
+        let best = 0;
+        for (const ct of cToks) {
+          if (qt === ct) { best = 1; break; }
+          if (qt.length >= 4 && ct.length >= 4 && (ct.startsWith(qt) || qt.startsWith(ct))) {
+            if (0.8 > best) best = 0.8;
+          }
+        }
+        matched += best;
+      }
+      if (matched === 0) return 0;
+      const recall = matched / qToks.length;
+      const precision = matched / cToks.length;
+      const f1 = (2 * recall * precision) / (recall + precision);
+      score = Math.round(Math.max(recall * 78, f1 * 85));
+    }
+  }
+
+  // Year / season bonus or penalty
+  if (qYear && cYear) {
+    if (qYear === cYear) score += 15;
+    else score -= 30;
+  } else if (seasonYear && cYear) {
+    // Debate season e.g. hspf26 runs Aug 2025 – Jul 2026
+    if (cYear === seasonYear || cYear === seasonYear - 1) score += 10;
+    else score -= Math.min(40, Math.abs(cYear - seasonYear) * 15);
+  }
+
+  return Math.max(0, score);
+}
+
+function tournamentsLikelyMatch(a, b) {
+  return scoreTournamentName(a, b) >= 55;
+}
+
+function isTabroomLoginWall(html, url = '') {
+  const source = String(html || '');
+  const u = String(url || '');
+  if (/\/user\/login\//i.test(u)) return true;
+  if (
+    /you\s+must\s+(?:now\s+)?log\s*in\s+to\s+access/i.test(source) ||
+    /please\s+log\s*in\s+to\s+view/i.test(source) ||
+    /you\s+must\s+be\s+logged\s+in/i.test(source)
+  ) {
+    return true;
+  }
+  // Ignore the site-wide top-nav hidden login popup modal when checking for login form redirects.
+  const withoutPopup = source.replace(/<div\b[^>]*id=["']login-box["'][^>]*>[\s\S]*?<\/div>/gi, '');
+  if (/<form\b[^>]*action=["'][^"']*\/user\/login\/login_save\.mhtml/i.test(withoutPopup)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveTabroomUrl(href, basePath = '/') {
+  const clean = decodeEntities(String(href || '')).trim();
+  if (!clean) return '';
+  try {
+    return new URL(clean, `${TABROOM_ORIGIN}${basePath}`).toString();
+  } catch {
+    return '';
+  }
+}
+
 function extractStudentName(html) {
+  const source = String(html || '');
+  if (!source || isLoginRedirectHtml(source)) return '';
   const candidates = [];
   const patterns = [
-    /<a[^>]*class=["'][^"']*\busername\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i,
-    /<span[^>]*class=["'][^"']*\busername\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
-    /<div[^>]*class=["'][^"']*\bmain\b[^"']*["'][^>]*>[\s\S]{0,400}?<h[123][^>]*>([\s\S]*?)<\/h[123]>/i,
+    /<a[^>]*class\s*=\s*["'][^"']*\b(?:username|account-name|user-name)\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i,
+    /<span[^>]*class\s*=\s*["'][^"']*\b(?:username|account-name|user-name)\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
+    /<div[^>]*class\s*=\s*["'][^"']*\bmain\b[^"']*["'][^>]*>[\s\S]{0,400}?<h[123][^>]*>([\s\S]*?)<\/h[123]>/i,
     /<h2[^>]*>([\s\S]*?)<\/h2>/gi,
     /<h3[^>]*>([\s\S]*?)<\/h3>/gi,
   ];
   for (const re of patterns) {
     if (re.global) {
       let m;
-      while ((m = re.exec(html)) !== null) candidates.push(stripHtml(m[1]));
+      while ((m = re.exec(source)) !== null) candidates.push(stripHtml(m[1]));
     } else {
-      const m = re.exec(html);
+      const m = re.exec(source);
       if (m) candidates.push(stripHtml(m[1]));
     }
   }
   for (const c of candidates) {
-    const cleaned = c.replace(/^student\s*[:\-–]\s*/i, '').trim();
-    if (!cleaned || cleaned.length < 2 || cleaned.length > 80) continue;
-    if (GENERIC_HEADINGS.has(cleaned.toLowerCase())) continue;
-    if (/^\d+$/.test(cleaned)) continue;
-    return cleaned;
+    const valid = isValidDisplayName(c);
+    if (valid) return valid;
+  }
+  return '';
+}
+
+function extractHeaderEmail(html) {
+  const source = String(html || '');
+  if (!source) return '';
+  const homeLinkRe = /<a\b[^>]*href\s*=\s*["'][^"']*\/user\/home\.mhtml[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = homeLinkRe.exec(source)) !== null) {
+    const txt = stripHtml(m[1]).trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(txt)) return txt;
+  }
+  return '';
+}
+
+function parseTabroomProfileHtml(html) {
+  const source = String(html || '');
+  if (!source || isLoginRedirectHtml(source)) {
+    return { name: '', first: '', last: '', email: '' };
+  }
+
+  const first = extractInputValue(source, 'first');
+  const last = extractInputValue(source, 'last');
+  const rawEmail = extractInputValue(source, 'email') || extractHeaderEmail(source);
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+
+  const combined = [first, last].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  let name = isValidDisplayName(combined);
+
+  if (!name) {
+    // Check explicit profile link label if it holds a real name (not "Profile" or an email)
+    const profileLinkRe = /<a\b[^>]*href\s*=\s*["'][^"']*\/user\/login\/profile\.mhtml[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let pm;
+    while ((pm = profileLinkRe.exec(source)) !== null) {
+      const valid = isValidDisplayName(stripHtml(pm[1]));
+      if (valid) {
+        name = valid;
+        break;
+      }
+    }
+  }
+
+  if (!name) {
+    name = extractStudentName(source);
+  }
+
+  return { name, first, last, email };
+}
+
+function parseCaselistStudentsName(data) {
+  const list = Array.isArray(data) ? data : (Array.isArray(data?.students) ? data.students : []);
+  if (!list.length) return '';
+  const uniqueNames = new Map();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const combined = [item.first, item.last].filter((s) => typeof s === 'string' && s.trim()).join(' ');
+    const valid = isValidDisplayName(combined) || isValidDisplayName(item.name);
+    if (!valid) continue;
+    const key = valid.toLowerCase();
+    const prev = uniqueNames.get(key);
+    const hasMixedCase = valid !== valid.toLowerCase() && valid !== valid.toUpperCase();
+    const prevMixedCase = prev ? (prev !== prev.toLowerCase() && prev !== prev.toUpperCase()) : false;
+    if (!prev || (hasMixedCase && !prevMixedCase)) {
+      uniqueNames.set(key, valid);
+    }
+  }
+  // Only adopt the student name when every linked student record shares one unambiguous name
+  // (avoids picking a random student's name for coach accounts linked to multiple students).
+  return uniqueNames.size === 1 ? Array.from(uniqueNames.values())[0] : '';
+}
+
+function extractLoginBodyName(body) {
+  if (!body || typeof body !== 'object') return '';
+  const user = body.user && typeof body.user === 'object' ? body.user : null;
+  const candidates = [
+    body.name,
+    body.display_name,
+    body.displayName,
+    user?.name,
+    user?.display_name,
+    user?.displayName,
+    [body.first ?? body.first_name ?? user?.first, body.last ?? body.last_name ?? user?.last]
+      .filter((s) => typeof s === 'string' && s.trim())
+      .join(' '),
+  ];
+  for (const c of candidates) {
+    const valid = isValidDisplayName(c);
+    if (valid) return valid;
   }
   return '';
 }
@@ -417,27 +1036,113 @@ function mapRoundColumns(headerCells) {
     startTime: -1,
     date: -1,
     year: -1,
+    result: -1,
+    division: -1,
+    code: -1,
   };
   headerCells.forEach((raw, idx) => {
     const h = raw.toLowerCase();
     if (cols.tournament < 0 && /\b(tourn|tournament)\b/.test(h)) cols.tournament = idx;
     else if (cols.round < 0 && /\b(round|rd|event)\b/.test(h)) cols.round = idx;
     else if (cols.side < 0 && /\b(side|aff|neg|pos|position)\b/.test(h)) cols.side = idx;
-    else if (cols.opponent < 0 && /\b(opp|opponent|vs|versus|entries|entry|pairing|code)\b/.test(h)) cols.opponent = idx;
-    else if (cols.judge < 0 && /\b(judge|judges|panel|critic)\b/.test(h)) cols.judge = idx;
+    else if (cols.opponent < 0 && /\b(opp|opponent|vs|versus|entries|entry|pairing)\b/.test(h)) cols.opponent = idx;
+    else if (cols.judge < 0 && /\b(judge|judges|judging|panel|critic)\b/.test(h)) cols.judge = idx;
     else if (cols.room < 0 && /\b(room|loc|location|flight)\b/.test(h)) cols.room = idx;
+    else if (cols.result < 0 && /\b(result|results|decision|decisions|ballot|ballots|win|wins|outcome|w\/l|wl)\b/.test(h)) cols.result = idx;
     else if (cols.year < 0 && /\b(year|season)\b/.test(h)) cols.year = idx;
     else if (cols.date < 0 && /\b(date|dates)\b/.test(h)) cols.date = idx;
     else if (cols.startTime < 0 && /\b(start|time|sched)\b/.test(h)) cols.startTime = idx;
+    else if (cols.division < 0 && /\b(division|div)\b/.test(h)) cols.division = idx;
+    else if (cols.code < 0 && /\b(code)\b/.test(h)) cols.code = idx;
   });
+  // Fallback: if a round table used "Code" for the opponent column (and has a Round column)
+  if (cols.opponent < 0 && cols.round >= 0 && cols.code >= 0) {
+    cols.opponent = cols.code;
+  }
   return cols;
+}
+
+function extractHistoryLinksFromTable(rows, headerRowIdx, cols) {
+  const links = [];
+  for (let i = headerRowIdx + 1; i < rows.length; i++) {
+    const rowHtml = rows[i];
+    if (/<th\b/i.test(rowHtml) && !/<td\b/i.test(rowHtml)) continue;
+    const hrefMatch = rowHtml.match(/href=["']([^"']*(?:history\.mhtml|entry_record\.mhtml)[^"']*)["']/i);
+    if (!hrefMatch) continue;
+    const url = resolveTabroomUrl(hrefMatch[1], '/user/student/');
+    if (!url) continue;
+
+    const cellRaw = [];
+    const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+    let dm;
+    while ((dm = tdRe.exec(rowHtml)) !== null) cellRaw.push(dm[1]);
+    const cellText = cellRaw.map((c) => stripHtml(c));
+    const getText = (idx) => (idx >= 0 && idx < cellText.length ? cellText[idx] : '');
+
+    let tournId = '';
+    let studentId = '';
+    let entryId = '';
+    try {
+      const u = new URL(url);
+      tournId = u.searchParams.get('tourn_id') || '';
+      studentId = u.searchParams.get('student_id') || '';
+      entryId = u.searchParams.get('entry_id') || '';
+    } catch { /* ignore */ }
+
+    const tournament = getText(cols.tournament) || cellText.find((t) => t && !/^(record|results|view|\d{1,2}\/\d{1,2}\/\d{2,4})$/i.test(t)) || '';
+    const date = getText(cols.date) || getText(cols.startTime);
+    const code = getText(cols.code);
+    const division = getText(cols.division);
+
+    links.push({
+      tournament,
+      tournId,
+      studentId,
+      entryId,
+      code,
+      division,
+      date,
+      url,
+    });
+  }
+  return links;
+}
+
+function extractJudgesFromCell(cellHtml) {
+  const raw = String(cellHtml || '');
+  const jidMatch = raw.match(/judge_person_id=(\d+)/i);
+  const judgeId = jidMatch ? jidMatch[1] : null;
+
+  // If cell contains nested judge+ballot structure, strip pure W/L/point tokens when reading judge text
+  const stripped = stripHtml(raw, { preserveNewlines: true });
+  const names = [];
+  const seen = new Set();
+  for (const line of stripped.split('\n')) {
+    const clean = line
+      .replace(/^\s*(?:W|L|Win|Loss|BYE)\s*$/i, '')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .replace(/\b\d{2}(?:\.\d+)?\b/g, '')
+      .replace(/\b(?:RFD|Comments?)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean || clean.length < 2) continue;
+    if (/^(?:W|L|BYE|N\/A|-+)$/i.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(clean);
+    }
+  }
+  return { judge: names.join(', '), judgeId };
 }
 
 function parseStudentRoundsHtml(html) {
   const source = String(html || '');
   const name = extractStudentName(source);
   const rounds = [];
+  const historyLinks = [];
   const seen = new Set();
+  const seenLinks = new Set();
 
   // Locate current-section spans if present
   const currentChunk = extractDivByClass(source, 'current');
@@ -467,11 +1172,26 @@ function parseStudentRoundsHtml(html) {
       headerCells.push(stripHtml(hm[1]));
     }
     const cols = mapRoundColumns(headerCells);
-    const matchedCols = [cols.round, cols.side, cols.opponent, cols.judge, cols.room].filter((i) => i >= 0).length;
+
+    // Detect Past Tournaments / Entry History table (links to history.mhtml or entry_record.mhtml, no Round column)
+    const hasHistoryUrls = /(?:history\.mhtml|entry_record\.mhtml)\?/i.test(tableInner);
+    if (cols.round < 0 && (hasHistoryUrls || (cols.tournament >= 0 && (cols.division >= 0 || cols.code >= 0)))) {
+      for (const link of extractHistoryLinksFromTable(rows, headerRowIdx, cols)) {
+        if (!seenLinks.has(link.url)) {
+          seenLinks.add(link.url);
+          historyLinks.push(link);
+        }
+      }
+      continue;
+    }
+
+    const matchedCols = [cols.round, cols.side, cols.opponent, cols.judge, cols.room, cols.result].filter((i) => i >= 0).length;
     if (matchedCols < 2) continue;
 
     // Inspect preceding HTML for tournament heading, year/date cues, and current/past section cues.
-    // Restrict tournament-level headings to text after any previous </table> so prior tables never bleed into this one.
+    // Scan backwards so sibling sub-tables (e.g. Upcoming Rounds + Current Results under one tournament
+    // heading) still inherit their shared tournament, while stopping before prior tournaments/sections
+    // so an earlier tournament's year/date never bleeds into the next one.
     const beforeFull = source.slice(Math.max(0, tableIndex - 1500), tableIndex);
     const lastPrevTableEnd = beforeFull.toLowerCase().lastIndexOf('</table>');
     const before = lastPrevTableEnd >= 0 ? beforeFull.slice(lastPrevTableEnd + '</table>'.length) : beforeFull;
@@ -487,38 +1207,31 @@ function parseStudentRoundsHtml(html) {
     };
 
     const headings = extractHeadings(before);
+    const fullHeadings = lastPrevTableEnd >= 0 ? extractHeadings(beforeFull) : headings;
     let fallbackTournament = '';
     let fallbackDate = null;
     let fallbackYear = null;
-    for (let i = headings.length - 1; i >= 0; i--) {
-      const h = headings[i].text;
+    let seenYearHeading = false;
+    for (let i = fullHeadings.length - 1; i >= 0; i--) {
+      const h = fullHeadings[i].text;
       if (!h) continue;
       if (YEAR_HEADING_RE.test(h)) {
         if (fallbackYear == null) fallbackYear = extractRoundYear(h);
+        seenYearHeading = true;
         continue;
       }
       if (GENERIC_HEADINGS.has(h.toLowerCase())) {
-        // Stop before crossing an explicit section boundary (e.g. "Past Results" -> previous section)
-        if (fallbackTournament) break;
+        // Stop before crossing an explicit section boundary once we have a tournament or year heading
+        if (fallbackTournament || seenYearHeading) break;
         continue;
       }
-      if (!fallbackTournament) {
+      if (!fallbackTournament && !seenYearHeading) {
         fallbackTournament = h;
         if (!fallbackDate) fallbackDate = normalizeRoundDate(h);
         if (fallbackYear == null) fallbackYear = extractRoundYear(h);
-      }
-    }
-    // Allow an outer season/year-only heading above multiple tables (stopping at generic section headings)
-    if (fallbackYear == null && lastPrevTableEnd >= 0) {
-      const fullHeadings = extractHeadings(beforeFull);
-      for (let i = fullHeadings.length - 1; i >= 0; i--) {
-        const h = fullHeadings[i].text;
-        if (!h) continue;
-        if (YEAR_HEADING_RE.test(h)) {
-          fallbackYear = extractRoundYear(h);
-          break;
-        }
-        if (GENERIC_HEADINGS.has(h.toLowerCase())) break;
+      } else {
+        // Another tournament heading earlier in the page — stop so its year/date never leaks
+        break;
       }
     }
     if (!fallbackDate && headings.length > 0) {
@@ -537,6 +1250,7 @@ function parseStudentRoundsHtml(html) {
     for (let i = headerRowIdx + 1; i < rows.length; i++) {
       const rowHtml = rows[i];
       if (/<th\b/i.test(rowHtml) && !/<td\b/i.test(rowHtml)) continue;
+      if (/\bfeedback\b/i.test(rowHtml)) continue;
       const cellRaw = [];
       const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
       let dm;
@@ -549,9 +1263,11 @@ function parseStudentRoundsHtml(html) {
 
       const tournament = getText(cols.tournament) || fallbackTournament;
       const round = getText(cols.round);
-      const side = normalizeDisplaySide(getText(cols.side));
-      const opponent = getText(cols.opponent);
-      const judge = getText(cols.judge);
+      const rawSide = getText(cols.side);
+      const side = normalizeDisplaySide(rawSide);
+      const opponent = getText(cols.opponent).replace(/^vs\.?\s+/i, '').trim();
+      const rawJudgeCell = getRaw(cols.judge);
+      const judgeText = getText(cols.judge);
       const room = getText(cols.room);
       const rawDateText = getText(cols.date);
       const rawDateAttr = extractAttrDateHint(getRaw(cols.date));
@@ -574,11 +1290,25 @@ function parseStudentRoundsHtml(html) {
         ?? fallbackYear
         ?? null;
 
-      if (!round && !opponent && !judge && !room) continue;
+      if (!round && !opponent && !judgeText && !room) continue;
 
-      const judgeSource = getRaw(cols.judge) || rowHtml;
+      const judgeSource = rawJudgeCell || rowHtml;
       const jidMatch = judgeSource.match(/judge_person_id=(\d+)/i);
       const judgeId = jidMatch ? jidMatch[1] : null;
+      const judge = rawJudgeCell && /<(?:div|span)\b/i.test(rawJudgeCell)
+        ? (extractJudgesFromCell(rawJudgeCell).judge || judgeText)
+        : judgeText;
+
+      let decision = null;
+      if (cols.result >= 0) {
+        decision = parseDecisionCellHtml(getRaw(cols.result), { side, source: 'tabroom' });
+      }
+      if (!decision && cols.judge >= 0 && /<(?:div|span)\b/i.test(rawJudgeCell)) {
+        decision = parseDecisionCellHtml(rawJudgeCell, { side, source: 'tabroom', combinedJudgeCell: true });
+      }
+      if (!decision && (side === 'Bye' || /^bye$/i.test(opponent))) {
+        decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+      }
 
       const dateKey = date || (year != null ? String(year) : '');
       const key = `${tournament}|${round}|${side}|${opponent}|${judge}|${room}${dateKey ? `|${dateKey}` : ''}`.toLowerCase();
@@ -599,11 +1329,933 @@ function parseStudentRoundsHtml(html) {
         date,
         year,
         current: isCurrent,
+        decision,
       });
     }
   }
 
+  return { name, rounds, historyLinks };
+}
+
+function cleanHistoryHeadingTournament(raw) {
+  const cleaned = String(raw || '')
+    .replace(/^your\s+/i, '')
+    .replace(/\s+(?:published\s+results|rounds\s+w\/o\s+results|results|record)\s*$/i, '')
+    .trim();
+  if (!cleaned || GENERIC_HEADINGS.has(cleaned.toLowerCase())) return '';
+  return cleaned;
+}
+
+function parseStudentHistoryHtml(html, { tournament: fallbackTourn = '' } = {}) {
+  const source = String(html || '');
+  if (isTabroomLoginWall(source)) {
+    throw new Error('login_expired');
+  }
+
+  let tournament = String(fallbackTourn || '').trim();
+  if (!tournament) {
+    const hRe = /<h[2-4][^>]*>([\s\S]*?)<\/h[2-4]>/gi;
+    let hm;
+    while ((hm = hRe.exec(source)) !== null) {
+      const candidate = cleanHistoryHeadingTournament(stripHtml(hm[1]));
+      if (candidate) {
+        tournament = candidate;
+        break;
+      }
+    }
+  }
+
+  const rounds = [];
+  const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+  let tm;
+  while ((tm = tableRe.exec(source)) !== null) {
+    const tableInner = tm[1] || '';
+    const trMatches = [];
+    const trRe = /<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi;
+    let rm;
+    while ((rm = trRe.exec(tableInner)) !== null) {
+      trMatches.push({ attrs: rm[1] || '', inner: rm[2] || '' });
+    }
+    if (!trMatches.length) continue;
+
+    let headerRowIdx = trMatches.findIndex((r) => /<th\b/i.test(r.inner));
+    const headerCells = [];
+    if (headerRowIdx >= 0) {
+      const hCellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+      let hm;
+      while ((hm = hCellRe.exec(trMatches[headerRowIdx].inner)) !== null) {
+        headerCells.push(stripHtml(hm[1]));
+      }
+    }
+    const cols = mapRoundColumns(headerCells);
+    const hasHeader = headerRowIdx >= 0 && [cols.round, cols.side, cols.opponent, cols.judge, cols.result].filter((i) => i >= 0).length >= 2;
+
+    const startIdx = hasHeader ? headerRowIdx + 1 : 0;
+    for (let i = startIdx; i < trMatches.length; i++) {
+      const row = trMatches[i];
+      if (/\bfeedback\b/i.test(row.attrs)) continue;
+      if (/<th\b/i.test(row.inner) && !/<td\b/i.test(row.inner)) continue;
+
+      const cellRaw = [];
+      const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+      let dm;
+      while ((dm = tdRe.exec(row.inner)) !== null) cellRaw.push(dm[1]);
+      if (cellRaw.length < 2) continue;
+
+      const cellText = cellRaw.map((c) => stripHtml(c));
+      const getText = (idx) => (idx >= 0 && idx < cellText.length ? cellText[idx] : '');
+      const getRaw = (idx) => (idx >= 0 && idx < cellRaw.length ? cellRaw[idx] : '');
+
+      let round = '';
+      let startTime = '';
+      let room = '';
+      let side = '';
+      let opponent = '';
+      let judge = '';
+      let judgeId = null;
+      let decision = null;
+
+      if (hasHeader) {
+        round = getText(cols.round);
+        startTime = getText(cols.startTime);
+        room = getText(cols.room);
+        side = normalizeDisplaySide(getText(cols.side));
+        opponent = getText(cols.opponent).replace(/^vs\.?\s+/i, '').trim();
+        const rawJudgeCell = getRaw(cols.judge);
+        const judgeInfo = extractJudgesFromCell(rawJudgeCell || row.inner);
+        judge = cols.judge >= 0 ? (judgeInfo.judge || getText(cols.judge)) : '';
+        judgeId = judgeInfo.judgeId;
+
+        if (cols.result >= 0) {
+          decision = parseDecisionCellHtml(getRaw(cols.result), { side, source: 'tabroom' });
+        }
+        if (!decision && cols.judge >= 0 && /<(?:div|span)\b/i.test(rawJudgeCell)) {
+          decision = parseDecisionCellHtml(rawJudgeCell, { side, source: 'tabroom', combinedJudgeCell: true });
+        }
+      } else if (/\brow\b/i.test(row.attrs) && cellRaw.length >= 6) {
+        // Modern Tabroom history.mhtml tr.row layout:
+        // [0] Round | [1] Start | [2] Room | [3] Side | [4] Opponent | [5] Share | [6] Judge+Ballot
+        round = cellText[0] || '';
+        startTime = cellText[1] || '';
+        room = cellText[2] || '';
+        side = normalizeDisplaySide(cellText[3] || '');
+        opponent = (cellText[4] || '').replace(/^vs\.?\s+/i, '').trim();
+        const ballotCell = cellRaw[6] || cellRaw[cellRaw.length - 1] || '';
+        const judgeInfo = extractJudgesFromCell(ballotCell);
+        judge = judgeInfo.judge;
+        judgeId = judgeInfo.judgeId;
+        decision = parseDecisionCellHtml(ballotCell, { side, source: 'tabroom', combinedJudgeCell: true });
+      } else {
+        continue;
+      }
+
+      if (!decision && (side === 'Bye' || /^bye$/i.test(opponent))) {
+        decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+      }
+
+      if (!round && !opponent && !judge) continue;
+      rounds.push({
+        tournament,
+        round,
+        side,
+        opponent,
+        judge,
+        judgeId,
+        room,
+        startTime,
+        decision,
+      });
+    }
+  }
+
+  return { tournament, rounds };
+}
+
+function parseEntryRecordHtml(html, { tournament: fallbackTourn = '' } = {}) {
+  const source = String(html || '');
+  if (isTabroomLoginWall(source)) {
+    throw new Error('login_expired');
+  }
+
+  let tournament = String(fallbackTourn || '').trim();
+  let entryName = '';
+  let entryCode = '';
+
+  const h2 = source.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+  if (h2) {
+    const t = stripHtml(h2[1]).replace(/\s+record\s*$/i, '').trim();
+    if (t && !GENERIC_HEADINGS.has(t.toLowerCase())) entryName = t;
+  }
+  const h4 = source.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i);
+  if (h4 && !entryName) entryName = stripHtml(h4[1]);
+
+  const lifetimeMatch = source.match(/href=["']([^"']*team_lifetime_record\.mhtml[^"']*)["']/i);
+  const lifetimeRecordUrl = lifetimeMatch ? resolveTabroomUrl(lifetimeMatch[1], '/index/results/') : '';
+
+  const pairingRounds = [];
+  const resultRounds = [];
+
+  const tableRe = /<table\b([^>]*)>([\s\S]*?)<\/table>/gi;
+  let tm;
+  while ((tm = tableRe.exec(source)) !== null) {
+    const tableInner = tm[2] || '';
+    const tableIndex = tm.index;
+    const before = source.slice(Math.max(0, tableIndex - 600), tableIndex);
+    const sectionHeads = [];
+    const hRe = /<h[2-5][^>]*>([\s\S]*?)<\/h[2-5]>/gi;
+    let hm;
+    while ((hm = hRe.exec(before)) !== null) sectionHeads.push(stripHtml(hm[1]).toLowerCase());
+    const lastHead = sectionHeads[sectionHeads.length - 1] || '';
+
+    const trMatches = [];
+    const trRe = /<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi;
+    let rm;
+    while ((rm = trRe.exec(tableInner)) !== null) {
+      trMatches.push({ attrs: rm[1] || '', inner: rm[2] || '' });
+    }
+    if (!trMatches.length) continue;
+
+    // Check if table has explicit <th> headers
+    const headerRowIdx = trMatches.findIndex((r) => /<th\b/i.test(r.inner));
+    if (headerRowIdx >= 0) {
+      const headerCells = [];
+      const hCellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+      let hcm;
+      while ((hcm = hCellRe.exec(trMatches[headerRowIdx].inner)) !== null) {
+        headerCells.push(stripHtml(hcm[1]));
+      }
+      const cols = mapRoundColumns(headerCells);
+      if (cols.round >= 0) {
+        for (let i = headerRowIdx + 1; i < trMatches.length; i++) {
+          const row = trMatches[i];
+          if (/<th\b/i.test(row.inner) && !/<td\b/i.test(row.inner)) continue;
+          const cellRaw = [];
+          const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+          let dm;
+          while ((dm = tdRe.exec(row.inner)) !== null) cellRaw.push(dm[1]);
+          if (cellRaw.length < 2) continue;
+          const cellText = cellRaw.map((c) => stripHtml(c));
+          const getText = (idx) => (idx >= 0 && idx < cellText.length ? cellText[idx] : '');
+          const getRaw = (idx) => (idx >= 0 && idx < cellRaw.length ? cellRaw[idx] : '');
+          const round = getText(cols.round);
+          const side = normalizeDisplaySide(getText(cols.side));
+          const opponent = getText(cols.opponent).replace(/^vs\.?\s+/i, '').trim();
+          const judge = getText(cols.judge);
+          let decision = cols.result >= 0 ? parseDecisionCellHtml(getRaw(cols.result), { side, source: 'tabroom' }) : null;
+          if (!decision && (side === 'Bye' || /^bye$/i.test(opponent))) {
+            decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+          }
+          if (round) {
+            const targetList = lastHead.includes('pairing') && !decision ? pairingRounds : resultRounds;
+            targetList.push({ tournament, round, side, opponent, judge, decision });
+          }
+        }
+        continue;
+      }
+    }
+
+    // Headerless Tabroom entry_record.mhtml Results table (supports multi-judge rowspan!)
+    const isResultsSection = lastHead.includes('result') || trMatches.some((r) => /rowspan=/i.test(r.inner));
+    const isPairingsSection = lastHead.includes('pairing') && !isResultsSection;
+
+    if (isPairingsSection) {
+      for (const row of trMatches) {
+        if (/\byellowrow\b/i.test(row.attrs)) continue;
+        const cells = [];
+        const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+        let dm;
+        while ((dm = tdRe.exec(row.inner)) !== null) cells.push(stripHtml(dm[1]));
+        if (cells.length < 4) continue;
+        const round = cells[0] || '';
+        const hasFlight = /^flight\s+\d+/i.test(cells[1] || '');
+        const offset = hasFlight ? 1 : 0;
+        const room = cells[1 + offset] || '';
+        const side = normalizeDisplaySide(cells[2 + offset] || '');
+        const opponent = (cells[3 + offset] || '').replace(/^vs\.?\s+/i, '').trim();
+        const judge = cells[4 + offset] || '';
+        const decision = (side === 'Bye' || /^bye$/i.test(opponent))
+          ? buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' })
+          : null;
+        if (round) pairingRounds.push({ tournament, round, side, opponent, judge, room, decision });
+      }
+      continue;
+    }
+
+    if (isResultsSection) {
+      let active = null;
+      const flushActive = () => {
+        if (!active) return;
+        let decision = active.ballots.length
+          ? decisionFromBallotLetters(active.ballots, { source: 'tabroom' })
+          : active.fallbackDecision;
+        if (!decision && (active.side === 'Bye' || /^bye$/i.test(active.opponent))) {
+          decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+        }
+        resultRounds.push({
+          tournament,
+          round: active.round,
+          side: active.side,
+          opponent: active.opponent,
+          judge: active.judges.filter(Boolean).join(', '),
+          decision,
+        });
+        active = null;
+      };
+
+      for (const row of trMatches) {
+        if (/\byellowrow\b/i.test(row.attrs)) {
+          flushActive();
+          continue;
+        }
+        const cells = [];
+        const tdRe = /<td\b([^>]*)>([\s\S]*?)<\/td>/gi;
+        let dm;
+        while ((dm = tdRe.exec(row.inner)) !== null) {
+          const rsMatch = (dm[1] || '').match(/rowspan=["']?(\d+)["']?/i);
+          cells.push({
+            rowspan: rsMatch ? Math.max(1, Number(rsMatch[1])) : 1,
+            raw: dm[2] || '',
+            text: stripHtml(dm[2] || ''),
+          });
+        }
+        if (cells.length < 2) continue;
+
+        if (active && active.remainingRows > 0) {
+          // Continuation row of a multi-judge panel: [0] Judge | [1] W/L | ...points
+          const judge = cells[0].text;
+          const dec = parseDecisionCellHtml(cells[1].raw, { side: active.side, source: 'tabroom' });
+          if (judge) active.judges.push(judge);
+          if (dec && dec.ballots) active.ballots.push(...dec.ballots);
+          else if (dec && (dec.outcome === 'W' || dec.outcome === 'L')) active.ballots.push(dec.outcome);
+          else if (dec && !active.fallbackDecision) active.fallbackDecision = dec;
+          active.remainingRows--;
+          if (active.remainingRows <= 0) flushActive();
+          continue;
+        }
+
+        flushActive();
+        if (cells.length < 4) continue;
+        // Main result row: [0] Round | [1] Side | [2] vs Opponent | [3] Judge | [4] W/L | ...
+        const span = Math.max(cells[0].rowspan, cells[1].rowspan, cells[2].rowspan);
+        const round = cells[0].text;
+        const side = normalizeDisplaySide(cells[1].text);
+        const opponent = cells[2].text.replace(/^vs\.?\s+/i, '').trim();
+        const judge = cells[3]?.text || '';
+        const ballotCell = cells[4]?.raw || '';
+        const dec = parseDecisionCellHtml(ballotCell, { side, source: 'tabroom' });
+
+        active = {
+          round,
+          side,
+          opponent,
+          judges: judge ? [judge] : [],
+          ballots: dec && dec.ballots ? [...dec.ballots] : (dec && (dec.outcome === 'W' || dec.outcome === 'L') ? [dec.outcome] : []),
+          fallbackDecision: dec && !dec.ballots ? dec : null,
+          remainingRows: span - 1,
+        };
+        if (active.remainingRows <= 0) flushActive();
+      }
+      flushActive();
+    }
+  }
+
+  // Merge: Results override Pairings for the same normalized round
+  const byRound = new Map();
+  for (const r of pairingRounds) {
+    const key = normalizeRoundName(r.round) || r.round.toLowerCase();
+    byRound.set(key, r);
+  }
+  for (const r of resultRounds) {
+    const key = normalizeRoundName(r.round) || r.round.toLowerCase();
+    const prev = byRound.get(key);
+    byRound.set(key, prev ? { ...prev, ...r, decision: r.decision ?? prev.decision } : r);
+  }
+
+  return {
+    tournament,
+    entryName,
+    entryCode,
+    lifetimeRecordUrl,
+    rounds: Array.from(byRound.values()),
+  };
+}
+
+function extractVarPanelsJson(html) {
+  const source = String(html || '');
+  const match = /\bvar\s+panels\s*=\s*\{/.exec(source);
+  if (!match) return null;
+  const start = match.index + match[0].length - 1;
+  let depth = 0;
+  let inString = false;
+  let quote = '';
+  let escaped = false;
+
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      quote = ch;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        const jsonStr = source.slice(start, i + 1);
+        try {
+          return JSON.parse(jsonStr);
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseLifetimeRecordHtml(html) {
+  const source = String(html || '');
+  if (isTabroomLoginWall(source)) {
+    throw new Error('login_expired');
+  }
+
+  const nameMatch = source.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+  const name = nameMatch ? stripHtml(nameMatch[1]) : '';
+  const rounds = [];
+
+  // 1. Modern Tabroom embedded `var panels = {...}` JSON
+  const panels = extractVarPanelsJson(source);
+  if (panels && typeof panels === 'object') {
+    for (const panel of Object.values(panels)) {
+      if (!panel || typeof panel !== 'object') continue;
+      const tournament = stripHtml(panel.tourn || panel.tournament || '');
+      const round = String(panel.round_label || panel.round_name || panel.round || '').trim();
+      const rawSide = String(panel.side || '').trim();
+      const side = normalizeDisplaySide(rawSide);
+      const opponent = stripHtml(panel.opponent || '').replace(/^vs\.?\s+/i, '').trim();
+      const judge = stripHtml(panel.judge_raw || panel.judge || '').trim();
+
+      let decision = null;
+      if (side === 'Bye' || /^bye$/i.test(rawSide)) {
+        decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+      } else if (panel.decision_str != null && String(panel.decision_str).trim()) {
+        decision = parseDecisionText(String(panel.decision_str), { side, source: 'tabroom' });
+      }
+      if (!decision) {
+        const won = Number(panel.ballots_won);
+        const lost = Number(panel.ballots_lost);
+        const total = Number(panel.total_ballots);
+        if (Number.isFinite(total) && total > 0 && Number.isFinite(won)) {
+          const effLost = Number.isFinite(lost) ? lost : Math.max(0, total - won);
+          decision = decisionFromCounts(won, effLost, { source: 'tabroom' });
+        } else if (Number.isFinite(won) && Number.isFinite(lost) && won + lost > 0) {
+          decision = decisionFromCounts(won, lost, { source: 'tabroom' });
+        }
+      }
+
+      if (tournament || round) {
+        rounds.push({ tournament, round, side, opponent, judge, decision });
+      }
+    }
+    if (rounds.length) return { name, rounds };
+  }
+
+  // 2. Classic HTML tables per tournament: <h5>Tournament -- Event Date</h5> followed by <table>
+  const tableRe = /<table\b([^>]*)>([\s\S]*?)<\/table>/gi;
+  let tm;
+  while ((tm = tableRe.exec(source)) !== null) {
+    const tableInner = tm[2] || '';
+    const tableIndex = tm.index;
+    const rows = [];
+    const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let rm;
+    while ((rm = trRe.exec(tableInner)) !== null) rows.push(rm[1]);
+    if (rows.length < 2) continue;
+
+    let headerRowIdx = rows.findIndex((r) => /<th\b/i.test(r));
+    if (headerRowIdx < 0) headerRowIdx = 0;
+    const headerCells = [];
+    const hCellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+    let hm;
+    while ((hm = hCellRe.exec(rows[headerRowIdx])) !== null) headerCells.push(stripHtml(hm[1]));
+    const cols = mapRoundColumns(headerCells);
+    if (cols.round < 0 || cols.result < 0) continue;
+
+    const before = source.slice(Math.max(0, tableIndex - 800), tableIndex);
+    const h5s = [];
+    const h5Re = /<h[45][^>]*>([\s\S]*?)<\/h[45]>/gi;
+    let h5m;
+    while ((h5m = h5Re.exec(before)) !== null) h5s.push(stripHtml(h5m[1]));
+    const rawHeading = h5s[h5s.length - 1] || '';
+    const tournament = rawHeading.split(/\s*--\s*/)[0].trim();
+
+    for (let i = headerRowIdx + 1; i < rows.length; i++) {
+      const rowHtml = rows[i];
+      if (/<th\b/i.test(rowHtml) && !/<td\b/i.test(rowHtml)) continue;
+      const cellRaw = [];
+      const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+      let dm;
+      while ((dm = tdRe.exec(rowHtml)) !== null) cellRaw.push(dm[1]);
+      if (cellRaw.length < 2) continue;
+      const cellText = cellRaw.map((c) => stripHtml(c));
+      const getText = (idx) => (idx >= 0 && idx < cellText.length ? cellText[idx] : '');
+      const getRaw = (idx) => (idx >= 0 && idx < cellRaw.length ? cellRaw[idx] : '');
+
+      const round = getText(cols.round);
+      const side = normalizeDisplaySide(getText(cols.side));
+      const opponent = getText(cols.opponent).replace(/^vs\.?\s+/i, '').trim();
+      const judge = getText(cols.judge);
+      let decision = parseDecisionCellHtml(getRaw(cols.result), { side, source: 'tabroom' });
+      if (!decision && (side === 'Bye' || /^bye$/i.test(opponent))) {
+        decision = buildRoundDecision({ outcome: 'BYE', ballotsWon: 1, ballotsLost: 0, source: 'tabroom' });
+      }
+      if (round) rounds.push({ tournament, round, side, opponent, judge, decision });
+    }
+  }
+
   return { name, rounds };
+}
+
+function parseTournamentSearchHtml(html, finalUrl = '') {
+  const source = String(html || '');
+  const results = [];
+  const seen = new Set();
+
+  // Single-result redirect straight to /index/tourn/(index|main).mhtml?tourn_id=12345
+  const urlMatch = String(finalUrl || '').match(/\/index\/tourn\/[^?]*\?[^#]*\btourn_id=(\d+)/i);
+  if (urlMatch) {
+    const tournId = urlMatch[1];
+    const h2 = source.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+    const name = h2 ? stripHtml(h2[1]) : '';
+    const dateMatch = source.match(/\b(20\d{2})\b/);
+    results.push({
+      tournId,
+      name,
+      date: dateMatch ? dateMatch[1] : '',
+      circuit: '',
+      url: `${TABROOM_ORIGIN}/index/tourn/index.mhtml?tourn_id=${tournId}`,
+    });
+    return results;
+  }
+
+  const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rm;
+  while ((rm = trRe.exec(source)) !== null) {
+    const rowHtml = rm[1];
+    const linkMatch = rowHtml.match(/<a\b[^>]*href=["']([^"']*\/index\/tourn\/[^"']*tourn_id=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const tournId = linkMatch[2];
+    if (seen.has(tournId)) continue;
+    seen.add(tournId);
+
+    const name = stripHtml(linkMatch[3]);
+    if (!name || /^go$/i.test(name)) continue;
+
+    const cells = [];
+    const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+    let dm;
+    while ((dm = tdRe.exec(rowHtml)) !== null) cells.push(stripHtml(dm[1]));
+
+    const date = cells.find((c) => /\b20\d{2}\b/.test(c)) || '';
+    const circuit = cells.find((c) => c && c !== name && c !== date && !/^(tournament|go)$/i.test(c)) || '';
+
+    results.push({
+      tournId,
+      name,
+      date,
+      circuit,
+      url: resolveTabroomUrl(linkMatch[1], '/index/tourn/'),
+    });
+  }
+
+  return results;
+}
+
+function parseTournamentEventsHtml(html, tournId = '') {
+  const source = String(html || '');
+  if (isTabroomLoginWall(source)) {
+    throw new Error('login_expired');
+  }
+
+  const events = [];
+  const seen = new Set();
+  const add = (eventId, name) => {
+    const id = String(eventId || '').trim();
+    const label = stripHtml(name || '').trim();
+    if (!id || !/^\d+$/.test(id) || !label || seen.has(id)) return;
+    seen.add(id);
+    events.push({ eventId: id, name: label, tournId: String(tournId || '') });
+  };
+
+  // 1. <select name="event_id"><option value="123">Varsity PF</option></select>
+  const selectMatch = source.match(/<select\b[^>]*name=["']event_id["'][^>]*>([\s\S]*?)<\/select>/i);
+  if (selectMatch) {
+    const optRe = /<option\b[^>]*value=["']?(\d+)["']?[^>]*>([\s\S]*?)<\/option>/gi;
+    let om;
+    while ((om = optRe.exec(selectMatch[1])) !== null) add(om[1], om[2]);
+  }
+
+  // 2. Links with event_id=... in sidenote / menu
+  const linkRe = /<a\b[^>]*href=["'][^"']*event_id=(\d+)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let lm;
+  while ((lm = linkRe.exec(source)) !== null) {
+    const label = stripHtml(lm[2]);
+    if (!/^(?:prelim\s+records|cume\s+sheet|round\s+results|entries|paradigms|judges)$/i.test(label)) {
+      add(lm[1], label);
+    }
+  }
+
+  return events;
+}
+
+function parseEventEntriesHtml(html, tournId = '') {
+  const source = String(html || '');
+  if (isTabroomLoginWall(source)) {
+    throw new Error('login_expired');
+  }
+  if (/please\s+do\s+not\s+try\s+to\s+access\s+information\s+tournaments\s+don'?t\s+want\s+published/i.test(source)) {
+    return [];
+  }
+
+  const entries = [];
+  const seen = new Set();
+  const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+  let tm;
+  while ((tm = tableRe.exec(source)) !== null) {
+    const tableInner = tm[1] || '';
+    const rows = [];
+    const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let rm;
+    while ((rm = trRe.exec(tableInner)) !== null) rows.push(rm[1]);
+    if (rows.length < 2) continue;
+
+    let headerRowIdx = rows.findIndex((r) => /<th\b/i.test(r));
+    if (headerRowIdx < 0) headerRowIdx = 0;
+    const headers = [];
+    const hRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+    let hm;
+    while ((hm = hRe.exec(rows[headerRowIdx])) !== null) headers.push(stripHtml(hm[1]).toLowerCase());
+
+    const schoolCol = headers.findIndex((h) => /\bschool\b/.test(h));
+    const codeCol = headers.findIndex((h) => /\bcode\b/.test(h));
+    const nameCol = headers.findIndex((h) => /\b(name|entry)\b/.test(h));
+    if (schoolCol < 0 && codeCol < 0 && nameCol < 0) continue;
+
+    for (let i = headerRowIdx + 1; i < rows.length; i++) {
+      const rowHtml = rows[i];
+      if (/<th\b/i.test(rowHtml) && !/<td\b/i.test(rowHtml)) continue;
+      const cellRaw = [];
+      const tdRe = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+      let dm;
+      while ((dm = tdRe.exec(rowHtml)) !== null) cellRaw.push(dm[1]);
+      if (!cellRaw.length) continue;
+
+      const cellText = cellRaw.map((c) => stripHtml(c));
+      const school = schoolCol >= 0 ? (cellText[schoolCol] || '') : '';
+      const code = codeCol >= 0 ? (cellText[codeCol] || '') : '';
+      const name = nameCol >= 0 ? (cellText[nameCol] || '') : '';
+
+      const entryHref = rowHtml.match(/href=["']([^"']*entry_record\.mhtml[^"']*)["']/i);
+      const lifetimeHref = rowHtml.match(/href=["']([^"']*team_lifetime_record\.mhtml[^"']*)["']/i);
+      if (!entryHref && !lifetimeHref) continue;
+
+      const entryRecordUrl = entryHref ? resolveTabroomUrl(entryHref[1], '/index/tourn/postings/') : '';
+      const lifetimeRecordUrl = lifetimeHref ? resolveTabroomUrl(lifetimeHref[1], '/index/results/') : '';
+      const eidMatch = entryRecordUrl.match(/entry_id=(\d+)/i);
+      const entryId = eidMatch ? eidMatch[1] : '';
+
+      const dedupKey = entryRecordUrl || lifetimeRecordUrl || `${school}|${code}|${name}`.toLowerCase();
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      entries.push({
+        tournId: String(tournId || ''),
+        entryId,
+        school,
+        code,
+        name,
+        entryRecordUrl,
+        lifetimeRecordUrl,
+      });
+    }
+  }
+
+  return entries;
+}
+
+function scoreEventMatch(caselist, eventName) {
+  const ev = String(eventName || '').toLowerCase();
+  if (!ev) return 0;
+  const cl = String(caselist || '').toLowerCase();
+
+  let score = 0;
+  if (cl.includes('pf')) {
+    if (/\b(?:public\s*forum|pf|puf)\b/.test(ev)) score = 100;
+    else return 0;
+  } else if (cl.includes('nfald')) {
+    if (/\bnfa\b/.test(ev) || /\b(?:lincoln[\s-]*douglas|ld)\b/.test(ev)) score = 100;
+    else return 0;
+  } else if (cl.includes('ld')) {
+    if (/\b(?:lincoln[\s-]*douglas|ld)\b/.test(ev) && !/\bnfa\b/.test(ev)) score = 100;
+    else return 0;
+  } else if (cl.includes('policy')) {
+    if (/\b(?:policy|cx|cross[\s-]*ex(?:amination)?)\b/.test(ev)) score = 100;
+    else return 0;
+  } else if (cl.includes('ndt') || cl.includes('ceda')) {
+    if (/\b(?:open|varsity|policy|cx|ndt|ceda|debate)\b/.test(ev) && !/\b(?:public\s*forum|pf|ld|lincoln|congress|speech)\b/.test(ev)) {
+      score = 90;
+    } else {
+      return 0;
+    }
+  } else {
+    // Unknown caselist: prefer debate events
+    if (/\b(?:debate|policy|pf|ld|public\s*forum|lincoln)\b/.test(ev)) score = 60;
+    else return 0;
+  }
+
+  // Prefer Varsity / Open / TOC / Gold / Champ divisions over Novice / JV / Middle School
+  if (/\b(?:varsity|open|toc|gold|champ(?:ionship)?|senior)\b/.test(ev)) score += 20;
+  if (/\b(?:jv|junior\s*varsity|silver)\b/.test(ev)) score -= 25;
+  if (/\b(?:novice|middle|ms|rookie|frosh|freshman)\b/.test(ev)) score -= 45;
+  return score;
+}
+
+const ENTRY_SCHOOL_STOP = new Set([
+  'the', 'of', 'at', 'and', 'for', 'in',
+  'hs', 'high', 'school', 'prep', 'preparatory', 'academy', 'college', 'university', 'univ',
+  'debate', 'team', 'speech', 'forensics', 'senior', 'sr', 'charter', 'day', 'country',
+  'public', 'regional', 'area', 'central', 'community',
+]);
+
+function normSchoolTokens(raw) {
+  const toks = String(raw || '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const core = toks.filter((t) => !ENTRY_SCHOOL_STOP.has(t));
+  return core.length ? core : toks;
+}
+
+function quickSchoolScore(a, b) {
+  const ta = normSchoolTokens(a);
+  const tb = normSchoolTokens(b);
+  if (!ta.length || !tb.length) return 0;
+  const ja = ta.join(' ');
+  const jb = tb.join(' ');
+  if (ja === jb) return 100;
+  const ca = ta.join('');
+  const cb = tb.join('');
+  if (ca === cb) return 96;
+  if (ja.length >= 4 && jb.includes(ja)) return 85;
+  if (jb.length >= 4 && ja.includes(jb)) return 83;
+  let hits = 0;
+  for (const x of ta) {
+    if (tb.some((y) => x === y || (x.length >= 4 && y.length >= 4 && (x.startsWith(y) || y.startsWith(x))))) hits++;
+  }
+  if (!hits) return 0;
+  return Math.round(((2 * hits) / (ta.length + tb.length)) * 80);
+}
+
+function matchTeamToTabroomEntry(teamInfo, entries) {
+  if (!teamInfo || !Array.isArray(entries) || !entries.length) return null;
+
+  const schoolStr = String(teamInfo.schoolLabel || teamInfo.school || '').trim();
+  const teamCodeRaw = String(teamInfo.team || '').trim();
+  const teamCodeClean = teamCodeRaw.replace(/[^a-z0-9]/gi, '').toLowerCase();
+
+  // Derive 2-letter initials + 2-char surname prefixes from 4-char CamelCase codes like "FoZh" / "ErCh"
+  const camelMatch = /^([A-Z][a-z])([A-Z][a-z])$/.exec(teamCodeRaw);
+  const derivedInitials = new Set();
+  const derivedPrefixes = [];
+  if (camelMatch) {
+    const p1 = camelMatch[1].toLowerCase();
+    const p2 = camelMatch[2].toLowerCase();
+    derivedPrefixes.push(p1, p2);
+    derivedInitials.add(p1[0] + p2[0]);
+    derivedInitials.add(p2[0] + p1[0]);
+  }
+
+  // Extract debater last names
+  const lastNames = new Set();
+  const addLast = (s) => {
+    const toks = String(s || '').trim().split(/\s+/).filter(Boolean);
+    const last = (toks[toks.length - 1] || '').replace(/[^a-z]/gi, '').toLowerCase();
+    if (last.length >= 2) lastNames.add(last);
+  };
+  if (Array.isArray(teamInfo.debaters)) teamInfo.debaters.forEach(addLast);
+  if (Array.isArray(teamInfo.names)) teamInfo.names.forEach(addLast);
+  const lastList = Array.from(lastNames);
+  if (lastList.length >= 2) {
+    derivedInitials.add(lastList[0][0] + lastList[1][0]);
+    derivedInitials.add(lastList[1][0] + lastList[0][0]);
+  }
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const entry of entries) {
+    const sScore = Math.max(
+      quickSchoolScore(schoolStr, entry.school),
+      quickSchoolScore(schoolStr, entry.code),
+    );
+
+    // Extract trailing code token from entry.code (e.g. "Cranbrook FZ" -> "fz")
+    const codeTokens = String(entry.code || '').trim().split(/\s+/).filter(Boolean);
+    const trailingCode = (codeTokens[codeTokens.length - 1] || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const entryCodeClean = String(entry.code || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const entryNameTokens = String(entry.name || '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+
+    let codeMatch = false;
+    if (teamCodeClean && (trailingCode === teamCodeClean || entryCodeClean === teamCodeClean)) {
+      codeMatch = true;
+    } else if (trailingCode && derivedInitials.has(trailingCode)) {
+      codeMatch = true;
+    } else if (teamCodeClean.length === 2 && trailingCode === teamCodeClean.split('').reverse().join('')) {
+      codeMatch = true;
+    }
+
+    let nameHits = 0;
+    for (const ln of lastList) {
+      if (entryNameTokens.some((et) => et === ln || (ln.length >= 3 && et.startsWith(ln)))) {
+        nameHits++;
+      }
+    }
+
+    let prefixHits = 0;
+    if (derivedPrefixes.length === 2 && entryNameTokens.length >= 2) {
+      const p1Ok = entryNameTokens.some((et) => et.startsWith(derivedPrefixes[0]));
+      const p2Ok = entryNameTokens.some((et) => et.startsWith(derivedPrefixes[1]));
+      if (p1Ok && p2Ok) prefixHits = 2;
+    }
+
+    // Require high confidence: never match solely on school when code & names don't corroborate
+    const corroborated = codeMatch || nameHits >= 1 || prefixHits >= 2;
+    if (!corroborated) continue;
+    if (sScore < 50 && nameHits < 2) continue;
+
+    let score = sScore;
+    if (codeMatch) score += 65;
+    score += nameHits * 45;
+    score += prefixHits * 25;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry;
+    }
+  }
+
+  return bestScore >= 100 ? best : null;
+}
+
+function judgeLastNames(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  const parts = s.split(/\s*(?:,|;|\/|\band\b|&)\s*/i).map((p) => p.trim()).filter(Boolean);
+  const out = new Set();
+  for (const p of parts) {
+    const toks = p.replace(/[^a-z\s'-]/gi, ' ').trim().split(/\s+/).filter(Boolean);
+    if (!toks.length) continue;
+    // Include both first and last tokens since Tabroom uses "Last, First" while Caselist uses "First Last"
+    for (const tok of [toks[0], toks[toks.length - 1]]) {
+      const clean = tok.toLowerCase();
+      if (clean.length >= 3) out.add(clean);
+    }
+  }
+  return Array.from(out);
+}
+
+function opponentOverlap(a, b) {
+  const sa = String(a || '').trim();
+  const sb = String(b || '').trim();
+  if (!sa || !sb) return 0;
+  const na = sa.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const nb = sb.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!na || !nb) return 0;
+  if (na === nb) return 60;
+  if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na))) return 45;
+  const sScore = quickSchoolScore(sa, sb);
+  if (sScore >= 75) return 35;
+  return 0;
+}
+
+function matchTabroomRoundDecision(targetRound, tabroomRounds, { sameTournamentContext = false } = {}) {
+  if (!targetRound || !Array.isArray(tabroomRounds) || !tabroomRounds.length) return null;
+
+  const targetRd = normalizeRoundName(targetRound.round);
+  const targetSide = normalizeDisplaySide(targetRound.side);
+  const targetJudges = judgeLastNames(targetRound.judge);
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const cand of tabroomRounds) {
+    if (!cand) continue;
+
+    // 1. Tournament check: if both have tournament names, they MUST match
+    if (targetRound.tournament && cand.tournament) {
+      if (!tournamentsLikelyMatch(targetRound.tournament, cand.tournament)) continue;
+    }
+
+    // 2. Round check: if both have round names, normalized round MUST match
+    const candRd = normalizeRoundName(cand.round);
+    if (targetRd && candRd && targetRd !== candRd) continue;
+    if (!targetRd && !candRd) continue;
+
+    let score = 0;
+    if (targetRd && candRd && targetRd === candRd) score += 40;
+
+    // 3. Side check
+    const candSide = normalizeDisplaySide(cand.side);
+    if (targetSide && candSide && targetSide !== 'Bye' && candSide !== 'Bye') {
+      if (targetSide === candSide) score += 20;
+      else score -= 25;
+    }
+
+    // 4. Opponent check
+    const oppScore = opponentOverlap(targetRound.opponent, cand.opponent);
+    score += oppScore;
+
+    // 5. Judge overlap check
+    const candJudges = judgeLastNames(cand.judge);
+    if (targetJudges.length && candJudges.length) {
+      const judgeHit = targetJudges.some((tj) => candJudges.includes(tj));
+      if (judgeHit) score += 30;
+    }
+
+    // 6. Tournament match bonus
+    if (targetRound.tournament && cand.tournament && tournamentsLikelyMatch(targetRound.tournament, cand.tournament)) {
+      score += 20;
+    } else if (sameTournamentContext) {
+      score += 15;
+    }
+
+    // Prefer candidates that actually carry a decision when scores tie
+    if (cand.decision) score += 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  // Require confident match: at least round + tournament/context (55+) or round + corroboration (60+)
+  return bestScore >= 55 ? best : null;
 }
 
 function extractEmails(text) {
@@ -1029,6 +2681,440 @@ async function fetchJudgeParadigm(
   }
 }
 
+// ---- User Profile Fetcher ----
+
+async function fetchTabroomUserProfile(
+  { tabroomCookies = '', caselistToken = '' } = {},
+  { fetchImpl = fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}
+) {
+  let name = '';
+  let email = '';
+
+  const fetchHtml = async (url) => {
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs);
+    try {
+      const res = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Cookie: tabroomCookies,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'User-Agent': USER_AGENT,
+        },
+        redirect: 'follow',
+        signal,
+      });
+      if (!res || !res.ok) return '';
+      return await res.text();
+    } catch {
+      return '';
+    } finally {
+      cleanup();
+    }
+  };
+
+  // 1. Tabroom profile page (/user/login/profile.mhtml) has structured first/last/email inputs for all accounts
+  if (tabroomCookies) {
+    const html = await fetchHtml(TABROOM_PROFILE_URL);
+    if (html) {
+      const parsed = parseTabroomProfileHtml(html);
+      if (parsed.name) name = parsed.name;
+      if (parsed.email) email = parsed.email;
+    }
+  }
+
+  // 2. openCaselist /v1/tabroom/students returns structured Tabroom student { first, last } even without Tabroom cookies
+  if (!name && caselistToken) {
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs);
+    try {
+      const res = await fetchImpl(CASELIST_STUDENTS_URL, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Cookie: `caselist_token=${caselistToken}`,
+          Authorization: `Bearer ${caselistToken}`,
+          'User-Agent': USER_AGENT,
+        },
+        redirect: 'follow',
+        signal,
+      });
+      if (res && res.ok) {
+        const data = await res.json();
+        const studentName = parseCaselistStudentsName(data);
+        if (studentName) name = studentName;
+      }
+    } catch { /* best-effort */ }
+    finally { cleanup(); }
+  }
+
+  // 3. Fallback: Tabroom student home page (/user/student/index.mhtml)
+  if ((!name || !email) && tabroomCookies) {
+    const html = await fetchHtml(TABROOM_STUDENT_URL);
+    if (html) {
+      const parsed = parseTabroomProfileHtml(html);
+      if (!name && parsed.name) name = parsed.name;
+      if (!email && parsed.email) email = parsed.email;
+    }
+  }
+
+  return { name, email };
+}
+
+// ---- Cached, Polite Tabroom Decision Fetchers ----
+
+const inFlightTabroomResources = new Map();
+const DECISIONS_COMPLETE_TTL_MS = 6 * 60 * 60 * 1000;
+const DECISIONS_PENDING_TTL_MS = 5 * 60 * 1000;
+const TABROOM_META_TTL_MS = 12 * 60 * 60 * 1000;
+const TABROOM_EMPTY_TTL_MS = 15 * 60 * 1000;
+
+async function fetchTabroomHtmlChecked(url, { auth, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900 } = {}) {
+  const res = await fetchTabroomPage(url, {
+    cookies: auth?.tabroomCookies || '',
+    fetchImpl,
+    minGapMs,
+    retryBackoffMs,
+  });
+  if (res.status === 429) throw new Error('rate_limited');
+  if (res.status === 401 || res.status === 403) throw new Error('login_expired');
+  if (!res.ok) throw new Error(`tabroom_http_${res.status}`);
+  const html = await res.text();
+  const finalUrl = res.url || url;
+  return { html, finalUrl };
+}
+
+async function cachedTabroomFetch(bucket, cacheKey, fetcher, { store, refresh = false, getTtl } = {}) {
+  const fullKey = `${bucket}:${cacheKey}`;
+  if (!refresh && store && typeof store.getCache === 'function') {
+    const cached = await store.getCache(bucket, cacheKey);
+    if (cached !== null && cached !== undefined) return cached;
+  }
+  if (!refresh && inFlightTabroomResources.has(fullKey)) {
+    return inFlightTabroomResources.get(fullKey);
+  }
+  const task = (async () => {
+    const value = await fetcher();
+    if (store && typeof store.setCache === 'function') {
+      const ttlMs = typeof getTtl === 'function' ? getTtl(value) : undefined;
+      await store.setCache(bucket, cacheKey, value, ttlMs);
+    }
+    return value;
+  })();
+  inFlightTabroomResources.set(fullKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightTabroomResources.delete(fullKey);
+  }
+}
+
+async function fetchStudentHistory(
+  link,
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const url = typeof link === 'string'
+    ? resolveTabroomUrl(link, '/user/student/')
+    : (link?.url || (link?.tournId ? `${TABROOM_HISTORY_URL}?tourn_id=${encodeURIComponent(link.tournId)}${link.studentId ? `&student_id=${encodeURIComponent(link.studentId)}` : ''}` : ''));
+  if (!url) return { tournament: '', rounds: [] };
+
+  const fallbackTournament = typeof link === 'object' && link?.tournament ? link.tournament : '';
+  const isEntryRecord = /entry_record\.mhtml/i.test(url);
+  const cacheKey = `history:${url}`;
+
+  return cachedTabroomFetch(
+    'decisions',
+    cacheKey,
+    async () => {
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(url, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      if (isTabroomLoginWall(html, finalUrl)) throw new Error('login_expired');
+      return isEntryRecord
+        ? parseEntryRecordHtml(html, { tournament: fallbackTournament })
+        : parseStudentHistoryHtml(html, { tournament: fallbackTournament });
+    },
+    {
+      store,
+      refresh,
+      getTtl: (parsed) => {
+        const list = parsed?.rounds || [];
+        if (list.length > 0 && list.every((r) => Boolean(r.decision))) return DECISIONS_COMPLETE_TTL_MS;
+        return DECISIONS_PENDING_TTL_MS;
+      },
+    },
+  );
+}
+
+async function searchTabroomTournaments(
+  query,
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const clean = String(query || '').trim().replace(/\b20\d{2}\b/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const cacheKey = `search:${clean.toLowerCase()}`;
+  const url = `${TABROOM_SEARCH_URL}?search=${encodeURIComponent(clean)}`;
+
+  return cachedTabroomFetch(
+    'tabroom',
+    cacheKey,
+    async () => {
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(url, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      return parseTournamentSearchHtml(html, finalUrl);
+    },
+    {
+      store,
+      refresh,
+      getTtl: (list) => (Array.isArray(list) && list.length > 0 ? TABROOM_META_TTL_MS : TABROOM_EMPTY_TTL_MS),
+    },
+  );
+}
+
+async function fetchTournamentEvents(
+  tournId,
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const id = String(tournId || '').trim();
+  if (!id) return [];
+  const cacheKey = `events:${id}`;
+
+  return cachedTabroomFetch(
+    'tabroom',
+    cacheKey,
+    async () => {
+      const resultsUrl = `${TABROOM_TOURN_RESULTS_URL}?tourn_id=${encodeURIComponent(id)}`;
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(resultsUrl, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      if (isTabroomLoginWall(html, finalUrl)) throw new Error('login_expired');
+      let events = parseTournamentEventsHtml(html, id);
+      if (!events.length) {
+        const fieldsUrl = `${TABROOM_FIELDS_URL}?tourn_id=${encodeURIComponent(id)}`;
+        const fRes = await fetchTabroomHtmlChecked(fieldsUrl, { auth, fetchImpl, minGapMs, retryBackoffMs });
+        if (isTabroomLoginWall(fRes.html, fRes.finalUrl)) throw new Error('login_expired');
+        events = parseTournamentEventsHtml(fRes.html, id);
+      }
+      return events;
+    },
+    {
+      store,
+      refresh,
+      getTtl: (list) => (Array.isArray(list) && list.length > 0 ? TABROOM_META_TTL_MS : TABROOM_EMPTY_TTL_MS),
+    },
+  );
+}
+
+async function fetchEventEntries(
+  tournId,
+  eventId,
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const tid = String(tournId || '').trim();
+  const eid = String(eventId || '').trim();
+  if (!tid || !eid) return [];
+  const cacheKey = `entries:${tid}:${eid}`;
+
+  return cachedTabroomFetch(
+    'tabroom',
+    cacheKey,
+    async () => {
+      const rankedUrl = `${TABROOM_RANKED_LIST_URL}?event_id=${encodeURIComponent(eid)}&tourn_id=${encodeURIComponent(tid)}`;
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(rankedUrl, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      if (isTabroomLoginWall(html, finalUrl)) throw new Error('login_expired');
+      let entries = parseEventEntriesHtml(html, tid);
+      if (!entries.length) {
+        const fieldsUrl = `${TABROOM_FIELDS_URL}?tourn_id=${encodeURIComponent(tid)}&event_id=${encodeURIComponent(eid)}`;
+        const fRes = await fetchTabroomHtmlChecked(fieldsUrl, { auth, fetchImpl, minGapMs, retryBackoffMs });
+        if (isTabroomLoginWall(fRes.html, fRes.finalUrl)) throw new Error('login_expired');
+        entries = parseEventEntriesHtml(fRes.html, tid);
+      }
+      return entries;
+    },
+    {
+      store,
+      refresh,
+      getTtl: (list) => (Array.isArray(list) && list.length > 0 ? DECISIONS_COMPLETE_TTL_MS : TABROOM_EMPTY_TTL_MS),
+    },
+  );
+}
+
+async function fetchEntryRecord(
+  entryRecordUrl,
+  { tournament = '', auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const url = resolveTabroomUrl(entryRecordUrl, '/index/tourn/postings/');
+  if (!url) return { tournament, rounds: [], lifetimeRecordUrl: '' };
+  const cacheKey = `entry:${url}`;
+
+  return cachedTabroomFetch(
+    'decisions',
+    cacheKey,
+    async () => {
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(url, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      if (isTabroomLoginWall(html, finalUrl)) throw new Error('login_expired');
+      return parseEntryRecordHtml(html, { tournament });
+    },
+    {
+      store,
+      refresh,
+      getTtl: (parsed) => {
+        const list = parsed?.rounds || [];
+        if (list.length > 0 && list.every((r) => Boolean(r.decision))) return DECISIONS_COMPLETE_TTL_MS;
+        return DECISIONS_PENDING_TTL_MS;
+      },
+    },
+  );
+}
+
+async function fetchLifetimeRecord(
+  lifetimeRecordUrl,
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, refresh = false } = {}
+) {
+  const url = resolveTabroomUrl(lifetimeRecordUrl, '/index/results/');
+  if (!url) return { name: '', rounds: [] };
+  const cacheKey = `lifetime:${url}`;
+
+  return cachedTabroomFetch(
+    'decisions',
+    cacheKey,
+    async () => {
+      const { html, finalUrl } = await fetchTabroomHtmlChecked(url, { auth, fetchImpl, minGapMs, retryBackoffMs });
+      if (isTabroomLoginWall(html, finalUrl)) throw new Error('login_expired');
+      return parseLifetimeRecordHtml(html);
+    },
+    {
+      store,
+      refresh,
+      getTtl: (parsed) => (parsed?.rounds?.length ? 30 * 60 * 1000 : DECISIONS_PENDING_TTL_MS),
+    },
+  );
+}
+
+async function resolveTeamDecisionsFromTabroom(
+  { caselist = '', school = '', schoolLabel = '', team = '', teamLabel = '', debaters = [], names = [], rounds = [] } = {},
+  { auth, store, fetchImpl = fetch, minGapMs = 350, retryBackoffMs = 900, maxTournaments = 4, refresh = false } = {}
+) {
+  const roundList = Array.isArray(rounds) ? rounds : [];
+  const decisions = {};
+  for (const r of roundList) {
+    if (r && r.id != null) decisions[String(r.id)] = null;
+  }
+  if (!roundList.length) {
+    return { decisions, tabroomChecked: false, authRequired: false };
+  }
+  if (!auth || !auth.tabroomCookies) {
+    return { decisions, tabroomChecked: false, authRequired: true };
+  }
+
+  const seasonYear = seasonYearFromCaselist(caselist);
+  const teamInfo = { caselist, school, schoolLabel: schoolLabel || school, team, teamLabel, debaters, names };
+  const uniqueTournaments = [];
+  const seenTourn = new Set();
+  for (const r of roundList) {
+    const t = String(r?.tournament || '').trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (!seenTourn.has(key)) {
+      seenTourn.add(key);
+      uniqueTournaments.push(t);
+    }
+  }
+
+  const collectedRounds = [];
+  const fetchedLifetimes = new Set();
+  const fetchedEntries = new Set();
+  let authRequired = false;
+  let checkedCount = 0;
+
+  const opts = { auth, store, fetchImpl, minGapMs, retryBackoffMs, refresh };
+
+  for (const tournName of uniqueTournaments) {
+    if (checkedCount >= maxTournaments) break;
+    // Skip searching this tournament if a previously fetched lifetime record already covers it
+    if (collectedRounds.some((cr) => cr.tournament && tournamentsLikelyMatch(tournName, cr.tournament))) {
+      continue;
+    }
+
+    checkedCount++;
+    try {
+      const candidates = await searchTabroomTournaments(tournName, opts);
+      if (!candidates.length) continue;
+
+      const rankedTourns = candidates
+        .map((c) => ({
+          c,
+          score: scoreTournamentName(tournName, c.name, { seasonYear, candidateDate: c.date }),
+        }))
+        .filter((x) => x.score >= 55)
+        .sort((a, b) => b.score - a.score);
+      const bestTourn = rankedTourns[0]?.c;
+      if (!bestTourn) continue;
+
+      const events = await fetchTournamentEvents(bestTourn.tournId, opts);
+      if (!events.length) continue;
+
+      const rankedEvents = events
+        .map((ev) => ({ ev, score: scoreEventMatch(caselist, ev.name) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2);
+
+      for (const { ev } of rankedEvents) {
+        const entries = await fetchEventEntries(bestTourn.tournId, ev.eventId, opts);
+        const matchedEntry = matchTeamToTabroomEntry(teamInfo, entries);
+        if (!matchedEntry) continue;
+
+        let gotTournamentData = false;
+        if (matchedEntry.lifetimeRecordUrl && !fetchedLifetimes.has(matchedEntry.lifetimeRecordUrl)) {
+          fetchedLifetimes.add(matchedEntry.lifetimeRecordUrl);
+          const life = await fetchLifetimeRecord(matchedEntry.lifetimeRecordUrl, opts);
+          if (life?.rounds?.length) {
+            collectedRounds.push(...life.rounds);
+            gotTournamentData = life.rounds.some(
+              (lr) => lr.tournament && tournamentsLikelyMatch(tournName, lr.tournament),
+            );
+          }
+        }
+
+        if (!gotTournamentData && matchedEntry.entryRecordUrl && !fetchedEntries.has(matchedEntry.entryRecordUrl)) {
+          fetchedEntries.add(matchedEntry.entryRecordUrl);
+          const rec = await fetchEntryRecord(matchedEntry.entryRecordUrl, {
+            ...opts,
+            tournament: bestTourn.name || tournName,
+          });
+          if (rec?.rounds?.length) {
+            collectedRounds.push(...rec.rounds);
+          }
+          if (rec?.lifetimeRecordUrl && !fetchedLifetimes.has(rec.lifetimeRecordUrl)) {
+            fetchedLifetimes.add(rec.lifetimeRecordUrl);
+            const life = await fetchLifetimeRecord(rec.lifetimeRecordUrl, opts).catch(() => null);
+            if (life?.rounds?.length) {
+              collectedRounds.push(...life.rounds);
+            }
+          }
+        }
+
+        break;
+      }
+    } catch (err) {
+      if (err && err.message === 'login_expired') {
+        authRequired = true;
+        break;
+      }
+      if (err && err.message === 'rate_limited') {
+        break;
+      }
+      // Transient/missing tournament errors are non-fatal; leave those rounds unresolved (N/A)
+    }
+  }
+
+  for (const r of roundList) {
+    if (!r || r.id == null) continue;
+    const matched = matchTabroomRoundDecision(r, collectedRounds);
+    decisions[String(r.id)] = matched?.decision ?? null;
+  }
+
+  return {
+    decisions,
+    tabroomChecked: !authRequired,
+    authRequired,
+  };
+}
+
 // ---- Login Flows ----
 
 async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess } = {}) {
@@ -1073,17 +3159,64 @@ async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess 
   // 2. Authenticate against Tabroom directly to obtain TabroomToken cookie
   let tabroomCookies = '';
   try {
-    const form = new URLSearchParams({ username: cleanEmail, password: cleanPassword });
-    const trRes = await fetchImpl(TABROOM_LOGIN_SAVE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': USER_AGENT,
-      },
-      body: form.toString(),
-      redirect: 'manual',
-    });
-    tabroomCookies = extractSetCookies(trRes.headers);
+    let salt = '';
+    let sha = '';
+    let preCookies = '';
+    try {
+      const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
+      try {
+        const preRes = await fetchImpl(TABROOM_LOGIN_URL, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'User-Agent': USER_AGENT,
+          },
+          redirect: 'follow',
+          signal,
+        });
+        if (preRes && preRes.ok) {
+          preCookies = extractSetCookies(preRes.headers);
+          const preHtml = await preRes.text();
+          salt = extractInputValue(preHtml, 'salt', { includeHidden: true });
+          sha = extractInputValue(preHtml, 'sha', { includeHidden: true });
+        }
+      } finally {
+        cleanup();
+      }
+    } catch { /* proceed without salt/sha if login form fetch fails */ }
+
+    const form = new URLSearchParams(
+      salt && sha
+        ? {
+            tourn_id: '',
+            key: '',
+            salt,
+            sha,
+            category_id: '',
+            return: '',
+            username: cleanEmail,
+            password: cleanPassword,
+          }
+        : { username: cleanEmail, password: cleanPassword }
+    );
+    const trHeaders = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': USER_AGENT,
+    };
+    if (preCookies) trHeaders.Cookie = preCookies;
+    const { signal: trSignal, cleanup: trCleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
+    try {
+      const trRes = await fetchImpl(TABROOM_LOGIN_SAVE_URL, {
+        method: 'POST',
+        headers: trHeaders,
+        body: form.toString(),
+        redirect: 'manual',
+        signal: trSignal,
+      });
+      tabroomCookies = extractSetCookies(trRes.headers);
+    } finally {
+      trCleanup();
+    }
   } catch {
     // Non-fatal if Tabroom cookie fetch had a transient issue; openCaselist token still works
     tabroomCookies = '';
@@ -1092,28 +3225,11 @@ async function loginTabroom({ email, password } = {}, { fetchImpl = fetch, sess 
   // 3. Sync cookies to Electron partition if present
   await syncCookiesToPartition(sess, { tabroomCookies, caselistToken });
 
-  // 4. Best-effort fetch of student dashboard to get account display name
-  let name = typeof clBody.name === 'string' ? clBody.name.trim() : '';
-  if (!name && tabroomCookies) {
-    const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
-    try {
-      const stuRes = await fetchImpl(TABROOM_STUDENT_URL, {
-        method: 'GET',
-        headers: {
-          Cookie: tabroomCookies,
-          Accept: 'text/html',
-          'User-Agent': USER_AGENT,
-        },
-        redirect: 'follow',
-        signal,
-      });
-      if (stuRes.ok) {
-        const html = await stuRes.text();
-        const parsed = parseStudentRoundsHtml(html);
-        if (parsed.name) name = parsed.name;
-      }
-    } catch { /* best-effort */ }
-    finally { cleanup(); }
+  // 4. Best-effort fetch of Tabroom profile / openCaselist student record to get display name
+  let name = extractLoginBodyName(clBody);
+  if (!name && (tabroomCookies || caselistToken)) {
+    const profile = await fetchTabroomUserProfile({ tabroomCookies, caselistToken }, { fetchImpl });
+    if (profile.name) name = profile.name;
   }
 
   return {
@@ -1186,8 +3302,17 @@ function openInteractiveTabroomLogin({ BrowserWindow, sess, parent } = {}) {
 
 module.exports = {
   TABROOM_ORIGIN,
+  TABROOM_PROFILE_URL,
   TABROOM_STUDENT_URL,
+  TABROOM_HISTORY_URL,
   TABROOM_PARADIGM_URL,
+  CASELIST_STUDENTS_URL,
+  TABROOM_SEARCH_URL,
+  TABROOM_TOURN_RESULTS_URL,
+  TABROOM_RANKED_LIST_URL,
+  TABROOM_FIELDS_URL,
+  TABROOM_ENTRY_RECORD_URL,
+  TABROOM_LIFETIME_RECORD_URL,
   TABROOM_PARTITION,
   getTabroomSession,
   parseCookieString,
@@ -1198,11 +3323,44 @@ module.exports = {
   stripHtml,
   normalizeRoundDate,
   extractRoundYear,
+  extractInputValue,
+  isValidDisplayName,
+  parseTabroomProfileHtml,
+  parseCaselistStudentsName,
+  normalizeDisplaySide,
+  buildRoundDecision,
+  decisionFromBallotLetters,
+  decisionFromCounts,
+  parseDecisionText,
+  parseDecisionCellHtml,
+  normalizeRoundName,
+  scoreTournamentName,
+  tournamentsLikelyMatch,
+  isTabroomLoginWall,
+  resolveTabroomUrl,
   parseStudentRoundsHtml,
+  parseStudentHistoryHtml,
+  parseEntryRecordHtml,
+  extractVarPanelsJson,
+  parseLifetimeRecordHtml,
+  parseTournamentSearchHtml,
+  parseTournamentEventsHtml,
+  parseEventEntriesHtml,
+  scoreEventMatch,
+  matchTeamToTabroomEntry,
+  matchTabroomRoundDecision,
   parseParadigmHtml,
   summarizeParadigm,
   splitJudgeName,
+  fetchTabroomUserProfile,
   fetchJudgeParadigm,
+  fetchStudentHistory,
+  searchTabroomTournaments,
+  fetchTournamentEvents,
+  fetchEventEntries,
+  fetchEntryRecord,
+  fetchLifetimeRecord,
+  resolveTeamDecisionsFromTabroom,
   fetchTabroomPage,
   loginTabroom,
   openInteractiveTabroomLogin,
