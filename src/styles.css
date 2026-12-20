@@ -588,12 +588,26 @@ button.b:active { transform: scale(.97); }
 .f-read p.f-read-flow { display: inline; }
 /* flowing paragraphs join one line: an indent's margin (an inline style) or the card bar would open a gap mid-line */
 .f-read p.f-read-flow { margin-left: 0 !important; }
-.f-read p.f-read-flow.f-cur-card::before { content: none; }
+.f-read .f-read-flow.f-cur-card::before { content: none; }
 .f-read p.f-read-flow::after { content: ' '; }
 /* styled-run empty hide rule in read mode is injected on demand by src/editor/read.ts so normal editing pays zero :has() cost;
-   display: contents drops non-border wrapper struts without :has() while preserving tables (>) and .f-read-caret */
-.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-underline, .f-cite, .f-size, strong, em) { display: contents; }
-.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) .f-underline .f-read-shown { text-decoration: underline; }
+   display: contents drops non-border wrapper struts without :has() while preserving non-card tables (>) and .f-read-caret */
+.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-underline, .f-cite, .f-size, strong, em),
+.f-read > .tableWrapper.f-read-table :is(p.f-normal, p.f-undertag) :is(.f-underline, .f-cite, .f-size, strong, em) { display: contents; }
+.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) .f-underline .f-read-shown,
+.f-read > .tableWrapper.f-read-table :is(p.f-normal, p.f-undertag) .f-underline .f-read-shown { text-decoration: underline; }
+/* card tables in read mode: strip table chrome and show only read text, flowing like card paragraphs */
+.f-read > .tableWrapper.f-read-table { overflow: visible; margin: 0; }
+.f-read > .tableWrapper.f-read-table.f-read-flow { display: inline; }
+.f-page-text.f-read > .tableWrapper.f-read-table.f-read-flow:not(.f-near):not(.f-live) { display: block; }
+.f-read > .tableWrapper.f-read-table colgroup { display: none; }
+.f-read > .tableWrapper.f-read-table :is(table, tbody, tr, td, th):not(.f-read-hidden) {
+  display: inline; border: 0 !important; padding: 0 !important; margin: 0 !important;
+  min-width: 0 !important; width: auto !important; background: none !important; overflow: visible !important;
+}
+.f-read > .tableWrapper.f-read-table.f-read-table-paras tr:not(.f-read-hidden) { display: block; }
+.f-read > .tableWrapper.f-read-table .f-read-cell-p { display: inline; margin: 0 !important; }
+.f-read > .tableWrapper.f-read-table .f-read-cell-p::after { content: ' '; }
 .f-read { caret-color: transparent; }
 
 .f-find { background: rgba(255, 170, 0, 0.35); border-radius: 2px; }
