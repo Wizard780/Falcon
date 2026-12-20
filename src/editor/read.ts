@@ -6,14 +6,18 @@ import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAt } from './commands';
 import { P, PREFS_META, pref } from './prefs';
 import { keyOf, pressed } from './keybinds';
-import { drawnBlocks, startsOf, topSet, type BlockHighlights } from './window';
+import { blockRect, drawNear, drawnBlocks, startsOf, topKids, topSet, windowKey, type BlockHighlights } from './window';
 
 /**
  * Read mode: only what gets read aloud stays visible (headings, tags, analytics, cites, highlighted
  * text, and red reading markers), and the keyboard is locked so nothing can be edited by accident.
  */
+type TableCellRead = { shown: boolean; paras: ({ heading: boolean; shown: boolean[] } | null)[] };
+type TableRowRead = { shown: boolean; cells: TableCellRead[] };
+type TableRead = { rows: TableRowRead[]; keepParas: boolean };
+
 type ReadState = { on: false; visible?: undefined }
-  | { on: true; nodes: Decoration[]; runs: (boolean[] | undefined)[]; visible?: number[] };
+  | { on: true; nodes: Decoration[]; runs: (boolean[] | undefined)[]; tables: Map<number, TableRead>; visible?: number[] };
 export const readKey = new PluginKey<ReadState>('read');
 /** Meta for an edit Read mode allows (its own reading markers). Anything else that changes the doc is refused while reading. */
 export const READ_EDIT = 'falcon.readEdit';
@@ -43,8 +47,9 @@ export const isMarker = (marks: readonly { type: { name: string }; attrs: Record
   });
 const MARKER_TEXT = /^ ?Marked( \d{1,2}:\d{2})? ?$/;
 
-/** What read mode shows of one paragraph: a flag per child node, and whether it runs into the shown paragraph above. */
-export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean };
+/** What read mode shows of one top-level block: for paragraphs, a flag per child node and whether it
+ *  runs into the shown paragraph above; for tables in cards, per-cell read runs so only read text shows. */
+export type ReadPara = { heading: boolean; shown: boolean[]; flow: boolean; table?: TableRead };
 
 const readViewCache = new WeakMap<PMNode, { key: string; view: ReadPara[] }>();
 
@@ -76,19 +81,67 @@ export function readView(doc: PMNode): ReadPara[] {
     }
     return hasMarkerColor && MARKER_TEXT.test(n.text ?? '');
   };
-  let inCard = false, cardHasShown = false;
+  let inCard = false, inTag = false, cardHasShown = false;
   doc.forEach((para) => {
-    // a table shows whole, like a heading, and doesn't change which card the text after it belongs to
-    if (!para.isTextblock) { out.push({ heading: true, shown: [], flow: false }); return; }
+    if (!para.isTextblock) {
+      // Tables outside card tags (standalone, under pocket/hat/block/analytic) stay whole.
+      // Inside a card tag, strip table chrome and show only read text (or hide the whole table if unread).
+      if (!inTag || para.type.name !== 'table') {
+        out.push({ heading: true, shown: [], flow: false });
+        return;
+      }
+      const rows: TableRowRead[] = [];
+      let anyRead = false;
+      para.forEach((row) => {
+        const cells: TableCellRead[] = [];
+        let rowShown = false;
+        row.forEach((cell) => {
+          const paras: ({ heading: boolean; shown: boolean[] } | null)[] = [];
+          let cellShown = false;
+          cell.forEach((p) => {
+            if (!p.isTextblock) { paras.push(null); return; }
+            if (levelOf(p) > 0) { paras.push({ heading: true, shown: [] }); cellShown = true; return; }
+            const shown: boolean[] = [];
+            const under = p.attrs.style === 'undertag';
+            const cite = wholeCite && !cardHasShown && !anyRead && !under
+              && p.content.content.some((n) => n.marks.some((m) => m.type.name === 'cite'));
+            p.forEach((n) => shown.push(n.isText && (under ? undertags : cite || isRead(n))));
+            if (shown.some(Boolean)) { paras.push({ heading: false, shown }); cellShown = true; }
+            else paras.push(null);
+          });
+          if (cellShown) rowShown = true;
+          cells.push({ shown: cellShown, paras });
+        });
+        if (rowShown) anyRead = true;
+        rows.push({ shown: rowShown, cells });
+      });
+      if (!anyRead) {
+        out.push({ heading: false, shown: [], flow: false });
+        return;
+      }
+      out.push({ heading: true, shown: [], flow: !keepParas, table: { rows, keepParas } });
+      cardHasShown = true;
+      return;
+    }
     const level = levelOf(para);
-    if (level > 0) { inCard = level === 4; cardHasShown = false; out.push({ heading: true, shown: [], flow: false }); return; }
+    if (level > 0) {
+      inCard = level === 4;
+      inTag = para.attrs.style === 'tag';
+      cardHasShown = false;
+      out.push({ heading: true, shown: [], flow: false });
+      return;
+    }
     const shown: boolean[] = [];
     const under = para.attrs.style === 'undertag';
+    const hasCite = para.content.content.some((n) => n.marks.some((m) => m.type.name === 'cite'));
+    const hasNonCiteRead = para.content.content.some((n) => n.isText && !n.marks.some((m) => m.type.name === 'cite') && isRead(n));
     // the card's cite line, shown whole: the first shown paragraph, when it has cite-marked text
-    const cite = wholeCite && !cardHasShown && !under && para.content.content.some((n) => n.marks.some((m) => m.type.name === 'cite'));
+    const cite = wholeCite && !cardHasShown && !under && hasCite;
     para.forEach((n) => shown.push(n.isText && inCard && (under ? undertags : cite || isRead(n))));
     const any = shown.some(Boolean);
-    out.push({ heading: false, shown, flow: any && cardHasShown && !keepParas });
+    // Only a dedicated cite-only line (or undertag) stays on its own line; all body paragraphs flow together continuously.
+    const isCiteLine = !cardHasShown && !under && hasCite && !hasNonCiteRead;
+    out.push({ heading: false, shown, flow: any && !under && !isCiteLine && !keepParas });
     if (any && !under) cardHasShown = true;
   });
   readViewCache.set(doc, { key, view: out });
@@ -99,23 +152,46 @@ export function readView(doc: PMNode): ReadPara[] {
 function hideUnread(doc: PMNode): ReadState {
   const visible: number[] = [];
   const nodes: Decoration[] = [], runs: (boolean[] | undefined)[] = [];
+  const tables = new Map<number, TableRead>();
   const view = readView(doc);
   doc.forEach((para, pos, idx) => {
-    const { heading, shown, flow } = view[idx];
+    const { heading, shown, flow, table } = view[idx];
     if (!heading && !shown.some(Boolean)) { nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-hidden' })); return; }
     visible.push(idx);
+    if (table) {
+      tables.set(idx, table);
+      const cls = flow ? 'f-read-table f-read-flow' : table.keepParas ? 'f-read-table f-read-table-paras' : 'f-read-table';
+      nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: cls }));
+      return;
+    }
     if (heading) return;
     if (flow) nodes.push(Decoration.node(pos, pos + para.nodeSize, { class: 'f-read-flow' }));
     runs[idx] = shown;
   });
-  return { on: true, nodes, runs, visible: visible.length === doc.childCount ? undefined : visible };
+  return { on: true, nodes, runs, tables, visible: visible.length === doc.childCount ? undefined : visible };
+}
+
+function isHiddenBlock(read: ReadState, idx: number) {
+  return !!read.visible && read.visible[visibleRank(read.visible, idx)] !== idx;
 }
 
 function hiddenText(read: ReadState | undefined, pos: ResolvedPos) {
-  return !!read?.visible && pos.depth === 1 && !read.runs[pos.index(0)] && !levelOf(pos.parent);
+  if (!read?.on || pos.depth < 1) return false;
+  const idx = pos.index(0);
+  if (isHiddenBlock(read, idx)) return true;
+  if (pos.depth < 2) return false;
+  const tbl = read.tables.get(idx);
+  if (!tbl) return false;
+  const row = tbl.rows[pos.index(1)];
+  if (!row?.shown) return true;
+  if (pos.depth < 3) return false;
+  const cell = row.cells[pos.index(2)];
+  if (!cell?.shown) return true;
+  if (pos.depth < 4) return false;
+  return !cell.paras[pos.index(3)];
 }
 
-/** The selection's moving end is in a paragraph that disappears in Read mode. */
+/** The selection's moving end is in a paragraph, table, cell, or row that disappears in Read mode. */
 export function hiddenReadSelection(state: EditorState) {
   return state.selection instanceof TextSelection && hiddenText(readKey.getState(state), state.selection.$head);
 }
@@ -130,19 +206,78 @@ export function visibleRank(visible: number[], index: number) {
   return lo;
 }
 
+function tableVisibleEdge(doc: PMNode, idx: number, tbl: TableRead | undefined, forward: boolean, afterPos?: number) {
+  const table = doc.child(idx), start = startsOf(doc)[idx];
+  if (!tbl) {
+    const boundary = start + (forward ? 0 : table.nodeSize);
+    return Selection.findFrom(doc.resolve(boundary), forward ? 1 : -1, true)?.$head;
+  }
+  let best: number | null = null;
+  let rowPos = start + 1;
+  for (let r = 0; r < tbl.rows.length; r++) {
+    const rowNode = table.child(r), rowRead = tbl.rows[r];
+    if (rowRead.shown) {
+      let cellPos = rowPos + 1;
+      for (let c = 0; c < rowRead.cells.length; c++) {
+        const cellNode = rowNode.child(c), cellRead = rowRead.cells[c];
+        if (cellRead.shown) {
+          let pPos = cellPos + 1;
+          for (let k = 0; k < cellRead.paras.length; k++) {
+            const pNode = cellNode.child(k), pr = cellRead.paras[k];
+            if (pr) {
+              const pContent = pPos + 1;
+              const edgePos = pr.heading
+                ? (forward ? pContent : pContent + pNode.content.size)
+                : doc.resolve(pContent).posAtIndex(forward ? pr.shown.indexOf(true) : pr.shown.lastIndexOf(true) + 1);
+              if (afterPos === undefined || (forward ? edgePos > afterPos : edgePos < afterPos)) {
+                if (forward) return doc.resolve(edgePos);
+                best = edgePos;
+              }
+            }
+            pPos += pNode.nodeSize;
+          }
+        }
+        cellPos += cellNode.nodeSize;
+      }
+    }
+    rowPos += rowNode.nodeSize;
+  }
+  return best === null ? undefined : doc.resolve(best);
+}
+
 /** Called after the keymaps so bound commands like Next Heading keep their own
  *  behavior. Native arrows can walk thousands of display:none paragraphs, then
  *  leave the caret stuck. Cross those gaps using the same list as the viewport. */
 export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
   const { state } = view, read = readKey.getState(state);
-  if (!read?.visible || !/^(Arrow|Home|End|Page)/.test(ev.key)) return false;
+  if (!read?.on || (!read.visible && !read.tables.size) || !/^(Arrow|Home|End|Page)/.test(ev.key)) return false;
   const { selection: sel, doc } = state;
-  if (!(sel instanceof TextSelection) || sel.$head.depth !== 1) return false;
-  const i = sel.$head.index(0), rank = visibleRank(read.visible, i);
-  const hidden = read.visible[rank] !== i;
+  if (!(sel instanceof TextSelection) || sel.$head.depth < 1) return false;
+  const i = sel.$head.index(0);
+  const blockHidden = isHiddenBlock(read, i);
+  const insideHidden = !blockHidden && hiddenText(read, sel.$head);
+  const hidden = blockHidden || insideHidden;
+  if (sel.$head.depth > 1 && !hidden) return false;
+
   const plain = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.startsWith('Arrow');
   const forward = /Right$|Down$|^End$/.test(ev.key);
-  const next = read.visible[forward ? (hidden ? rank : rank + 1) : rank - 1];
+
+  // If the caret is inside a hidden row/cell/paragraph of a visible card table, jump to the next/previous visible run in it first.
+  if (insideHidden) {
+    const tbl = read.tables.get(i);
+    const sameTable = tableVisibleEdge(doc, i, tbl, forward, sel.head);
+    if (sameTable) {
+      const extend = ev.shiftKey && !sel.$head.sameParent(sel.$anchor);
+      view.dispatch(state.tr.setSelection(new TextSelection(extend ? sel.$anchor : sameTable, sameTable)).scrollIntoView());
+      return plain && (!ev.shiftKey || extend);
+    }
+  }
+
+  const visible = read.visible;
+  const rank = visible ? visibleRank(visible, i) : i;
+  const next = visible
+    ? visible[forward ? (blockHidden ? rank : rank + 1) : rank - 1]
+    : (forward ? (i + 1 < doc.childCount ? i + 1 : undefined) : (i > 0 ? i - 1 : undefined));
 
   // A visible paragraph can still have hidden words at either end.
   const edge = (index: number, start: boolean) => {
@@ -157,9 +292,8 @@ export function moveReadCaret(view: EditorView, ev: KeyboardEvent) {
   }
   if (next === undefined) return true;
   const node = doc.child(next);
-  const boundary = startsOf(doc)[next] + (forward ? 0 : node.nodeSize);
   const target = node.isTextblock ? doc.resolve(edge(next, forward))
-    : Selection.findFrom(doc.resolve(boundary), forward ? 1 : -1, true)?.$head; // first or last table cell
+    : tableVisibleEdge(doc, next, read.tables.get(next), forward);
   if (!target) return false;
   // Preserve an existing selection across paragraphs. For a caret or Find hit
   // entirely inside hidden text, start a new Shift selection at the readable edge.
@@ -176,16 +310,44 @@ export function readDecorations(state: EditorState): DecorationSet {
   const starts = startsOf(state.doc), blocks: BlockHighlights[] = [];
   for (const idx of drawnBlocks(state)) {
     const shown = read.runs[idx];
-    if (!shown) continue;
-    const para = state.doc.child(idx), pos = starts[idx];
-    const inline: Decoration[] = [];
-    const lastShown = shown.lastIndexOf(true);
-    para.forEach((n, off, i) => {
-      const gap = i > 0 && shown[i - 1] && i < lastShown;
-      const cls = shown[i] ? 'f-read-shown' : gap ? 'f-read-hidden f-read-gap' : 'f-read-hidden';
-      inline.push(Decoration.inline(off, off + n.nodeSize, { class: cls }));
-    });
-    blocks.push({ pos, node: para, inline });
+    if (shown) {
+      const para = state.doc.child(idx), pos = starts[idx];
+      const inline: Decoration[] = [];
+      const lastShown = shown.lastIndexOf(true);
+      para.forEach((n, off, i) => {
+        const gap = i > 0 && shown[i - 1] && i < lastShown;
+        const cls = shown[i] ? 'f-read-shown' : gap ? 'f-read-hidden f-read-gap' : 'f-read-hidden';
+        inline.push(Decoration.inline(off, off + n.nodeSize, { class: cls }));
+      });
+      blocks.push({ pos, node: para, inline });
+      continue;
+    }
+    const tbl = read.tables.get(idx);
+    if (tbl) {
+      const table = state.doc.child(idx), pos = starts[idx];
+      const decos: Decoration[] = [];
+      table.forEach((row, rowOff, r) => {
+        const rowRead = tbl.rows[r];
+        if (!rowRead?.shown) { decos.push(Decoration.node(rowOff, rowOff + row.nodeSize, { class: 'f-read-hidden' })); return; }
+        row.forEach((cell, cellOff, c) => {
+          const cellPos = rowOff + 1 + cellOff, cellRead = rowRead.cells[c];
+          if (!cellRead?.shown) { decos.push(Decoration.node(cellPos, cellPos + cell.nodeSize, { class: 'f-read-hidden' })); return; }
+          cell.forEach((p, pOff, k) => {
+            const pPos = cellPos + 1 + pOff, pr = cellRead.paras[k];
+            if (!pr) { decos.push(Decoration.node(pPos, pPos + p.nodeSize, { class: 'f-read-hidden' })); return; }
+            decos.push(Decoration.node(pPos, pPos + p.nodeSize, { class: 'f-read-cell-p' }));
+            if (pr.heading) return;
+            const lastShown = pr.shown.lastIndexOf(true);
+            p.forEach((n, nOff, ni) => {
+              const gap = ni > 0 && pr.shown[ni - 1] && ni < lastShown;
+              const cls = pr.shown[ni] ? 'f-read-shown' : gap ? 'f-read-hidden f-read-gap' : 'f-read-hidden';
+              decos.push(Decoration.inline(pPos + 1 + nOff, pPos + 1 + nOff + n.nodeSize, { class: cls }));
+            });
+          });
+        });
+      });
+      if (decos.length) blocks.push({ pos, node: table, inline: decos });
+    }
   }
   const nodes = read.nodes.slice();
   // Blink walks the hidden text on every scroll if either selection endpoint
@@ -193,7 +355,7 @@ export function readDecorations(state: EditorState): DecorationSet {
   if (read.visible && state.selection instanceof TextSelection) {
     const { $head, $anchor } = state.selection;
     for (const p of $head.sameParent($anchor) ? [$head] : [$head, $anchor]) {
-      if (hiddenText(read, p) && p.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
+      if (p.depth === 1 && hiddenText(read, p) && p.parent.content.content.every(n => n.isText && !schema.marks.link.isInSet(n.marks))) {
         nodes.push(Decoration.node(p.before(), p.after(), { class: 'f-read-caret', 'aria-hidden': 'true' }));
       }
     }
@@ -202,8 +364,9 @@ export function readDecorations(state: EditorState): DecorationSet {
 }
 
 /** On-demand `:has()` rule for read mode only: keeping it out of static CSS avoids Blink's
- *  AffectedBySubjectHas invalidation on every styled run during normal editing and scrolling. */
-const READ_HAS_CSS = '.f-read :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
+ *  AffectedBySubjectHas invalidation on every styled run during normal editing and scrolling.
+ *  Scoped to top-level paragraphs and card tables (.f-read-table) so standalone tables keep their text. */
+const READ_HAS_CSS = '.f-read > :is(p.f-normal, p.f-undertag):not(.f-read-caret) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)), .f-read > .tableWrapper.f-read-table :is(p.f-normal, p.f-undertag) :is(.f-emphasis, .f-underline, .f-highlight, .f-shading, .f-cite, .f-size, strong, em):not(:has(.f-read-shown, .f-read-gap)) { display: none; }';
 let readStyleCount = 0;
 let readStyleEl: HTMLStyleElement | null = null;
 function setReadCss(on: boolean) {
@@ -271,12 +434,137 @@ export const readPlugin = new Plugin<ReadState>({
 
 export const isReading = (state: EditorState) => !!readKey.getState(state)?.on;
 
-export const toggleRead: Command = (state, dispatch) => {
+type ReadAnchor =
+  | { kind: 'caret'; pos: number; idx: number; offset: number }
+  | { kind: 'block'; idx: number; offset: number };
+
+function captureReadAnchor(view: EditorView, sc: HTMLElement): ReadAnchor | null {
+  const { state } = view, { doc, selection } = state;
+  if (!doc.childCount) return null;
+  const box = sc.getBoundingClientRect();
+  if (!box.height) return null;
+
+  // If the caret is visible on screen (and not in hidden Read text), keep that exact spot in place.
+  const $head = selection.$head;
+  if ($head.depth >= 1 && !hiddenReadSelection(state)) {
+    try {
+      const c = view.coordsAtPos(selection.head);
+      if (c && c.bottom > box.top && c.top < box.bottom) {
+        return {
+          kind: 'caret',
+          pos: selection.head,
+          idx: $head.index(0),
+          offset: Math.max(0, Math.min(box.height - 24, c.top - box.top)),
+        };
+      }
+    } catch { /* ignore unlaid-out coords */ }
+  }
+
+  // Otherwise anchor to what's on screen: the first visible block starting inside the viewport,
+  // or the visible block covering the top edge if a single tall block fills the viewport.
+  const kids = topKids(view);
+  if (kids.length < doc.childCount) return null;
+  const visible = readKey.getState(state)?.visible;
+  const count = visible?.length ?? doc.childCount;
+  if (!count) return null;
+  const block = (i: number) => (visible ? visible[i] : i);
+
+  let lo = 0, hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (blockRect(kids[block(mid)]).bottom <= box.top) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= count) {
+    const idx = block(count - 1);
+    return { kind: 'block', idx, offset: Math.max(0, blockRect(kids[idx]).top - box.top) };
+  }
+  let idx = block(lo);
+  let r = blockRect(kids[idx]);
+  // If that first block is partially clipped at the top edge, prefer the first block starting fully in view
+  // so expanding a clipped paragraph from the previous card doesn't push the current card off screen.
+  if (r.top < box.top) {
+    for (let k = lo + 1; k < count; k++) {
+      const nextIdx = block(k);
+      const nextR = blockRect(kids[nextIdx]);
+      if (nextR.top >= box.top) {
+        if (nextR.top < box.bottom) { idx = nextIdx; r = nextR; }
+        break;
+      }
+    }
+  }
+  return { kind: 'block', idx, offset: Math.max(0, r.top - box.top) };
+}
+
+export const toggleRead: Command = (state, dispatch, view) => {
   if (!dispatch) return true;
-  const tr = state.tr.setMeta(readKey, !isReading(state)).setMeta('addToHistory', false);
+  const entering = !isReading(state);
+  const tr = state.tr.setMeta(readKey, entering).setMeta('addToHistory', false);
   // "Jump to the top": the cursor goes to the start and the page scrolls there
-  if (pref(P.readTop)) tr.setSelection(Selection.atStart(state.doc)).scrollIntoView();
+  if (pref(P.readTop)) {
+    tr.setSelection(Selection.atStart(state.doc)).scrollIntoView();
+    dispatch(tr);
+    return true;
+  }
+
+  const sc = view?.dom.closest('.f-scroll') as HTMLElement | null;
+  const anchor = view && sc ? captureReadAnchor(view, sc) : null;
+
+  // When exiting Read mode, immediately draw the window around the anchor block so we don't flash
+  // placeholders or jump to a stale window. If the caret was off-screen and empty, move it to the
+  // anchor block so the outline and subsequent keys stay in the same card.
+  if (anchor && !entering) {
+    const n = state.doc.childCount;
+    tr.setMeta(windowKey, { from: Math.max(0, anchor.idx - 40), to: Math.min(n, anchor.idx + 40) });
+    if (anchor.kind === 'block' && state.selection.empty) {
+      const targetPos = startsOf(state.doc)[anchor.idx];
+      const node = state.doc.child(anchor.idx);
+      const sel = node.isTextblock
+        ? Selection.near(state.doc.resolve(targetPos + 1))
+        : Selection.findFrom(state.doc.resolve(targetPos), 1, true);
+      if (sel) tr.setSelection(sel);
+    }
+  }
+
   dispatch(tr);
+
+  if (anchor && view && sc && !view.isDestroyed) {
+    let targetIdx = anchor.idx;
+    let targetOffset = anchor.offset;
+    // When entering Read mode, the anchored block may now be hidden; land on the nearest visible
+    // block at or before it (typically the same card's cite/tag or last highlighted line).
+    if (entering) {
+      const nextRead = readKey.getState(view.state);
+      if (nextRead?.visible) {
+        const rank = visibleRank(nextRead.visible, targetIdx);
+        if (nextRead.visible[rank] !== targetIdx) {
+          const fallback = rank > 0 ? nextRead.visible[rank - 1] : nextRead.visible[0];
+          if (fallback !== undefined) {
+            targetIdx = fallback;
+            targetOffset = 16;
+          }
+        }
+      }
+    }
+    const useCaret = !entering && anchor.kind === 'caret';
+    for (let i = 0; i < 4; i++) {
+      const boxNow = sc.getBoundingClientRect();
+      let topNow: number | null = null;
+      if (useCaret) {
+        try { topNow = view.coordsAtPos(anchor.pos).top; } catch { topNow = null; }
+      }
+      if (topNow === null) {
+        const el = topKids(view)[targetIdx];
+        if (el) topNow = blockRect(el).top;
+      }
+      if (topNow === null) break;
+      const d = topNow - (boxNow.top + targetOffset);
+      const beforeScroll = sc.scrollTop;
+      if (Math.abs(d) >= 1) sc.scrollTop += d;
+      drawNear(view);
+      if (Math.abs(d) < 1 || (sc.scrollTop === beforeScroll && i > 0)) break;
+    }
+  }
   return true;
 };
 
