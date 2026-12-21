@@ -94,20 +94,21 @@
     ],
     "dmg": {
       "background": "build/background.png",
-      "iconSize": 96,
+      "iconSize": 104,
+      "iconTextSize": 13,
       "window": {
         "width": 660,
-        "height": 400
+        "height": 424
       },
       "contents": [
         {
-          "x": 180,
-          "y": 190,
+          "x": 218,
+          "y": 224,
           "type": "file"
         },
         {
-          "x": 480,
-          "y": 190,
+          "x": 486,
+          "y": 224,
           "type": "link",
           "path": "/Applications"
         }
