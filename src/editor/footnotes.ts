@@ -7,6 +7,7 @@ import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { AttrStep } from 'prosemirror-transform';
 import { footnoteText, noteNodes, schema, type FootnoteContent } from './schema';
 import { isReading } from './read';
+import { ReplaceRangesStep } from './replace-ranges-step';
 
 const FN = schema.nodes.footnote;
 type Note = { pos: number; node: PMNode };
@@ -34,6 +35,9 @@ const touchesFootnote = (tr: Transaction, prevEmpty: boolean) => tr.steps.some((
   let found = false;
   const hit = (n: PMNode) => { if (n.type === FN) found = true; return !found; };
   if (step instanceof AttrStep) return !prevEmpty && doc.nodeAt(step.pos)?.type === FN;
+  // Always, with any: DecorationSet.map loses its place inside a table when one map holds many ranges, and looking each
+  // range up walks the file from its first paragraph.
+  if (step instanceof ReplaceRangesStep) return !prevEmpty || step.parts.some((p) => { p.slice.content.descendants(hit); return found; });
   const slice = (step as { slice?: { content: { childCount: number; firstChild: PMNode | null; descendants(f: (n: PMNode) => boolean): void } } }).slice;
   if (slice && slice.content.childCount) {
     // Fast path for plain text typing: single text child cannot contain a footnote

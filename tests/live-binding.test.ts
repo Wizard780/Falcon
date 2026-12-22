@@ -7,6 +7,7 @@ import type { EditorView } from 'prosemirror-view';
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { insertIntoSpeech } from '../src/editor/speech';
 import { createState, createView, markMap, swapState } from '../src/editor/editor';
+import { replaceAll, setQuery } from '../src/editor/find';
 import { falconKeys as K } from '../src/editor/keymap';
 import { schema } from '../src/editor/schema';
 import { leftSince, markOf, redo, undo, untouched } from '../src/editor/live-hooks';
@@ -627,6 +628,29 @@ describe('a large block file', () => {
     console.log('live big file', JSON.stringify(report, (_k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
     expect(Math.max(start, middle, end)).toBeLessThan(150); // ~4 ms here: headroom for slow CI machines
   }, 120_000);
+});
+
+it('syncs a big Replace All and its undo, beside what the other person typed meanwhile', async () => {
+  const { A, B } = await pair(schema.node('doc', null, Array.from({ length: 251 }, (_, i) => P('normal', i === 100 ? 'untouched' : `the line ${i} of the file`))));
+  const before = mm(A);
+  setQuery(A.view, 'the');
+  expect(replaceAll(A.view, 'one')).toBe(500);
+  caret(B, 'untouched', 9);
+  type(B, ' (B)');
+  await flush(A, B);
+  const both = () => {
+    expect(A.view.state.doc.child(100).textContent).toBe('untouched (B)');
+    expect(mm(B)).toBe(mm(A));
+    return B.view.state.doc.child(250).textContent;
+  };
+  expect(both()).toBe('one line 250 of one file');
+  for (const [cmd, line] of [[undo, 'the line 250 of the file'], [redo, 'one line 250 of one file'], [undo, 'the line 250 of the file']] as const) {
+    run(A, cmd);
+    await tick(10);
+    await flush(A, B);
+    expect(both()).toBe(line);
+  }
+  expect(mm(A)).toBe(before.replace('untouched', 'untouched (B)'));
 });
 
 it('syncs linked excerpts and their positions across edits and Loro undo', async () => {

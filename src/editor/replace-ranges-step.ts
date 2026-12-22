@@ -1,0 +1,251 @@
+import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
+import { Selection, type Transaction } from 'prosemirror-state';
+import { MapResult, ReplaceStep, Step, StepMap, StepResult, type Mappable } from 'prosemirror-transform';
+
+type Range = { from: number; to: number };
+
+/** A StepMap recovery token keeps the range's index in its low 16 bits, so one step has to stay under 65,536 ranges. */
+const PER_STEP = 16_384;
+
+// StepMap's own flags and token (prosemirror-transform keeps both private).
+const BEFORE = 1, AFTER = 2, ACROSS = 4, SIDE = 8, INDEX = 0x10000;
+const result = (pos: number, flags: number, token: number | null) =>
+  new (MapResult as unknown as new (pos: number, flags: number, token: number | null) => MapResult)(pos, flags, token);
+
+/**
+ * The map of many replacements at once. It answers as one map per replacement, run in turn, would: StepMap stops at
+ * the first range touching a position, which is wrong where two touch each other. It also finds that range by halves,
+ * since plugins map thousands of positions (every numbered heading) through a replace of 100,000 matches.
+ */
+class RangesMap extends StepMap {
+  /** How far the ranges before each one moved the text (and, last, all of them). */
+  private readonly shift: Int32Array;
+  /** Ranges whose undo an outside edit took away: see ReplaceRangesStep.map. */
+  readonly gone = new Set<number>();
+  constructor(private readonly flat: readonly number[], private readonly back = false) {
+    super(flat, back);
+    this.shift = new Int32Array(flat.length / 3 + 1);
+    for (let i = 0; i < flat.length; i += 3) this.shift[i / 3 + 1] = this.shift[i / 3] + this.size(i / 3, true) - this.size(i / 3, false);
+  }
+  private size(i: number, after: boolean) { return this.flat[i * 3 + (after === this.back ? 1 : 2)]; }
+  private start(i: number) { return this.flat[i * 3] - (this.back ? this.shift[i] : 0); }
+
+  map(pos: number, assoc = 1) { return this.run(pos, assoc).pos; }
+  mapResult(pos: number, assoc = 1) {
+    const r = this.run(pos, assoc);
+    return result(r.pos, r.flags, r.token);
+  }
+  invert() { return new RangesMap(this.flat, !this.back); }
+
+  private run(pos: number, assoc: number) {
+    const n = this.shift.length - 1;
+    let lo = 0, hi = n; // the first range that ends at or after pos
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.start(mid) + this.size(mid, false) < pos) lo = mid + 1; else hi = mid;
+    }
+    let last = lo, flags = 0, token: number | null = null;
+    while (last < n && this.start(last) <= pos) last++;
+    // from the last one back, so the ranges still to come sit where they did
+    for (let i = last - 1; i >= lo; i--) {
+      const start = this.start(i), old = this.size(i, false), end = start + old, now = this.size(i, true);
+      if (pos > end) { pos += now - old; continue; } // a later insertion here already carried it past
+      const side = !old ? assoc : pos === start ? -1 : pos === end ? 1 : assoc;
+      if (old) flags |= (pos === start ? AFTER : pos === end ? BEFORE : ACROSS) | (pos === (assoc < 0 ? start : end) ? 0 : SIDE);
+      if (token === null && pos !== (assoc < 0 ? start : end) && !this.gone.has(i)) token = i + (pos - start) * INDEX;
+      pos = start + (side < 0 ? 0 : now);
+    }
+    return { pos: pos + this.shift[lo], flags, token };
+  }
+}
+
+/**
+ * Calls `edit` once for each textblock holding some of the sorted `ranges`, and puts what it returns in that block's
+ * place. Untouched blocks stay the same objects. Null when a range isn't inside one textblock.
+ */
+function eachBlock(doc: PMNode, ranges: readonly Range[], edit: (block: PMNode, start: number, lo: number, hi: number) => PMNode): PMNode | null {
+  let at = 0;
+  const walk = (node: PMNode, start: number): PMNode => {
+    if (node.isTextblock) {
+      const lo = at, end = start + node.content.size;
+      while (at < ranges.length && ranges[at].from >= start && ranges[at].to <= end) at++;
+      return at > lo ? edit(node, start, lo, at) : node;
+    }
+    let kids: PMNode[] | null = null;
+    node.forEach((child, off, i) => {
+      if (at >= ranges.length || ranges[at].from >= start + off + child.nodeSize) return;
+      const next = walk(child, start + off + 1);
+      if (next !== child) (kids ??= node.content.content.slice())[i] = next;
+    });
+    return kids ? node.copy(Fragment.from(kids)) : node;
+  };
+  const out = walk(doc, 0);
+  return at === ranges.length ? out : null;
+}
+
+/** The nodes of `content` between each two cuts (sorted offsets), in one pass. */
+function pieces(content: Fragment, cuts: readonly number[]): PMNode[][] {
+  let piece: PMNode[] = [], c = 0;
+  const out = [piece];
+  const cut = () => { out.push(piece = []); c++; };
+  content.forEach((node, off) => {
+    let done = 0;
+    while (c < cuts.length && cuts[c] < off + node.nodeSize) {
+      const at = cuts[c] - off;
+      if (at > done) { piece.push(node.cut(done, at)); done = at; }
+      cut();
+    }
+    piece.push(done ? node.cut(done) : node);
+  });
+  while (c < cuts.length) cut();
+  return out;
+}
+const cutsOf = (ranges: readonly Range[], start: number, lo: number, hi: number) => {
+  const cuts: number[] = [];
+  for (let i = lo; i < hi; i++) cuts.push(ranges[i].from - start, ranges[i].to - start);
+  return cuts;
+};
+
+/** One object for each of the few slices that keep coming up: a replace keeps one per match for undo, and journals them. */
+function sharer() {
+  const seen: Slice[] = [];
+  return (nodes: PMNode[]) => {
+    if (!nodes.length) return Slice.empty;
+    const slice = new Slice(Fragment.from(nodes), 0, 0);
+    for (const s of seen) if (s.eq(slice)) return s;
+    if (seen.length < 16) seen.push(slice);
+    return slice;
+  };
+}
+
+/**
+ * Many replacements in one step: `parts` are sorted, don't overlap and all count positions in the doc before the step.
+ * One ReplaceStep each copies the doc's list of paragraphs once per match, and undo does it again: replacing "the" in a
+ * long file ran out of memory.
+ */
+export class ReplaceRangesStep extends Step {
+  private made?: RangesMap;
+  /** `undoes` is the map of the step this one is the inverse of; `dead` the parts an outside edit emptied (see map). */
+  constructor(readonly parts: readonly ReplaceStep[], private readonly undoes?: RangesMap, private readonly dead: ReadonlySet<number> = new Set()) { super(); }
+
+  apply(doc: PMNode) {
+    let ok = this.parts.every((p) => !p.slice.openStart && !p.slice.openEnd);
+    const next = ok && eachBlock(doc, this.parts, (block, start, lo, hi) => {
+      const kept = pieces(block.content, cutsOf(this.parts, start, lo, hi)), nodes = kept[0];
+      for (let i = lo; i < hi; i++) {
+        this.parts[i].slice.content.forEach((n) => { nodes.push(n); });
+        for (const n of kept[(i - lo) * 2 + 2]) nodes.push(n);
+      }
+      const content = Fragment.from(nodes);
+      ok &&= block.type.validContent(content);
+      return block.copy(content);
+    });
+    if (ok && next) return StepResult.ok(next);
+    // an edit undo skips over split a paragraph inside one of the ranges: replace them one at a time
+    for (let i = this.parts.length - 1; i >= 0; i--) {
+      const r = this.parts[i].apply(doc);
+      if (!r.doc) return r;
+      doc = r.doc;
+    }
+    return StepResult.ok(doc);
+  }
+
+  // kept: the history holds on to this very map, and `map` below marks it
+  getMap() { return (this.made ??= new RangesMap(this.parts.flatMap((p) => [p.from, p.to - p.from, p.slice.size]))); }
+
+  invert(doc: PMNode) {
+    const old: Slice[] = [], share = sharer();
+    const whole = eachBlock(doc, this.parts, (block, start, lo, hi) => {
+      const cut = pieces(block.content, cutsOf(this.parts, start, lo, hi));
+      for (let i = lo; i < hi; i++) old[i] = share(cut[(i - lo) * 2 + 1]);
+      return block;
+    });
+    let shift = 0;
+    return new ReplaceRangesStep(this.parts.map((p, i) => {
+      const from = p.from + shift;
+      shift += p.slice.size - (p.to - p.from);
+      return new ReplaceStep(from, from + p.slice.size, whole ? old[i] : doc.slice(p.from, p.to));
+    }), this.getMap(), this.dead);
+  }
+
+  /**
+   * Undo maps its steps through edits it doesn't cover. A match such an edit deleted has nothing left to undo, but it
+   * keeps its place as an empty part: the history pairs this step's map with the first one's by the index of the range.
+   * The first one's is told, so an older edit inside that match counts as deleted too, instead of coming back.
+   */
+  map(mapping: Mappable) {
+    const dead = new Set(this.dead);
+    const parts = this.parts.map((p, i) => {
+      const to = dead.has(i) ? null : p.map(mapping);
+      if (to) return to;
+      dead.add(i);
+      this.undoes?.gone.add(i);
+      const pos = mapping.map(p.from);
+      return new ReplaceStep(pos, pos, Slice.empty);
+    });
+    return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead) : null;
+  }
+
+  /** `at` is [from, to, index into slices] for each part: most of them put in the same few slices. */
+  toJSON() {
+    const index = new Map<Slice, number>(), at: number[] = [];
+    for (const p of this.parts) {
+      let i = index.get(p.slice);
+      if (i === undefined) index.set(p.slice, (i = index.size));
+      at.push(p.from, p.to, i);
+    }
+    return { stepType: 'falconReplaceRanges', slices: [...index.keys()].map((s) => s.toJSON()), at };
+  }
+  static fromJSON(schema: Schema, json: { slices?: unknown; at?: unknown }) {
+    const { slices: raw, at } = json;
+    if (!Array.isArray(raw) || !Array.isArray(at) || !at.length || at.length % 3 || at.length / 3 >= INDEX) throw new RangeError('Invalid input for ReplaceRangesStep.fromJSON');
+    const slices = raw.map((s) => Slice.fromJSON(schema, s)), parts: ReplaceStep[] = [];
+    for (let i = 0, end = 0; i < at.length; i += 3) {
+      const [from, to, s] = [at[i], at[i + 1], at[i + 2]];
+      if (![from, to, s].every(Number.isSafeInteger) || from < end || to < from || !slices[s]) throw new RangeError('Invalid range for ReplaceRangesStep.fromJSON');
+      parts.push(new ReplaceStep(from, to, slices[s]));
+      end = to;
+    }
+    return new ReplaceRangesStep(parts);
+  }
+}
+Step.jsonID('falconReplaceRanges', ReplaceRangesStep);
+
+/** How many edits a step stands for. */
+export const editsIn = (step: Step) => (step instanceof ReplaceRangesStep ? step.parts.length : 1);
+
+/**
+ * Put `text` in place of every range (sorted, each of plain text inside one paragraph), or delete them when it is
+ * empty. The same result as `tr.insertText(text, from, to)` or `tr.delete(from, to)` on each, from the last one back.
+ */
+export function replaceRanges(tr: Transaction, ranges: readonly Range[], text: string, perStep = PER_STEP) {
+  const parts: ReplaceStep[] = new Array(ranges.length), share = sharer();
+  const stored = tr.storedMarks, end = tr.selection.to;
+  let collapse = false;
+  eachBlock(tr.doc, ranges, (block, start, lo, hi) => {
+    // the node each range starts in, and the one after its end
+    const around: [PMNode, PMNode | null][] = [];
+    if (text) {
+      const cuts = cutsOf(ranges, start, lo, hi), at: PMNode[] = [];
+      block.forEach((n, off) => { while (at.length < cuts.length && cuts[at.length] < off + n.nodeSize) at.push(n); });
+      for (let i = 0; i < cuts.length; i += 2) around.push([at[i], at[i + 1] ?? null]);
+    }
+    for (let i = hi - 1; i >= lo; i--) {
+      const { from, to } = ranges[i];
+      let slice = Slice.empty;
+      if (text) {
+        // $from.marksAcross($to), with the match just after this one already replaced
+        const [first, after] = around[i - lo];
+        const next = i + 1 < hi && ranges[i + 1].from === to ? parts[i + 1].slice.content.firstChild : after;
+        const marks = (i === ranges.length - 1 && stored) || first.marks.filter((m) => m.type.spec.inclusive !== false || (next && m.isInSet(next.marks)));
+        slice = share([block.type.schema.text(text, marks)]);
+        if (end > from && end <= to) collapse = true;
+      }
+      parts[i] = new ReplaceStep(from, to, slice);
+    }
+    return block;
+  });
+  for (let i = parts.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(0, i - perStep), i)));
+  // insertText leaves a caret where a selection ended in or at the end of what it replaced
+  if (collapse && !tr.selection.empty) tr.setSelection(Selection.near(tr.selection.$to));
+}

@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } 
 import { closeHistory } from 'prosemirror-history';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { isReading } from './read';
+import { replaceRanges } from './replace-ranges-step';
 import { drawnBlocks, startsOf, topSet } from './window';
 
 /** Where a match sits: 0 pocket/hat/block, 1 tag, 2 analytic, 3 undertag, 4 cite line, 5 anything else. */
@@ -185,12 +186,17 @@ export function replaceOne(view: EditorView, text: string): boolean {
   return true;
 }
 
+/** From this many matches on, Replace All makes one step of many ranges: a step per match copies the doc's list of paragraphs each time. */
+const MANY = 200;
+
 /** Replace every match, as one undo step. Returns how many were replaced, or -1 if an AI edit's lock refused the change. */
 export function replaceAll(view: EditorView, text: string): number {
   const st = findKey.getState(view.state);
   if (!st || !st.matches.length || isReading(view.state)) return 0;
   const tr = closeHistory(view.state.tr);
-  for (let i = st.matches.length - 1; i >= 0; i--) {
+  // U+FFFC finds pictures, breaks and footnotes, which aren't text
+  if (st.matches.length >= MANY && !st.query.includes('\uFFFC')) replaceRanges(tr, st.matches, text);
+  else for (let i = st.matches.length - 1; i >= 0; i--) {
     const m = st.matches[i];
     if (text) tr.insertText(text, m.from, m.to); else tr.delete(m.from, m.to);
   }
