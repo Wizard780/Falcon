@@ -2,6 +2,7 @@ import type { Command, EditorState } from 'prosemirror-state';
 import type { Node as PMNode } from 'prosemirror-model';
 import { schema } from './schema';
 import { selectionState } from '../ui/selection-state';
+import { bulkMarks, type MarkEdit } from './bulk-marks';
 
 const STYLE_PT: Record<string, number> = { pocket: 26, hat: 22, block: 16, tag: 13, analytic: 13 };
 
@@ -15,7 +16,7 @@ export const fontSizeAt = (state: EditorState) => fontSizeOf(selectionState(stat
 export const setFontSize = (pt: number): Command => (state, dispatch) => {
   const { from, to, empty } = state.selection;
   const mark = schema.marks.size.create({ pt: Math.max(4, Math.min(72, pt)) });
-  dispatch?.(empty ? state.tr.addStoredMark(mark) : state.tr.addMark(from, to, mark));
+  dispatch?.(empty ? state.tr.addStoredMark(mark) : bulkMarks(state.tr, [{ from, to, mark, add: true }]));
   return true;
 };
 
@@ -28,13 +29,13 @@ const ptOf = (node: PMNode, parent: PMNode) =>
 export const stepFontSize = (d: number): Command => (state, dispatch) => {
   const { from, to, empty } = state.selection;
   if (empty) return setFontSize(fontSizeAt(state) + d)(state, dispatch);
-  const tr = state.tr, size = schema.marks.size;
+  const edits: MarkEdit[] = [], size = schema.marks.size;
   state.doc.nodesBetween(from, to, (node, pos, parent) => {
     if (!node.isText || !parent) return true;
     const a = Math.max(from, pos), b = Math.min(to, pos + node.nodeSize);
-    if (a < b) tr.addMark(a, b, size.create({ pt: Math.max(4, Math.min(72, ptOf(node, parent) + d)) }));
+    if (a < b) edits.push({ from: a, to: b, mark: size.create({ pt: Math.max(4, Math.min(72, ptOf(node, parent) + d)) }), add: true });
     return false;
   });
-  dispatch?.(tr);
+  dispatch?.(bulkMarks(state.tr, edits));
   return true;
 };

@@ -3,6 +3,7 @@ import { schema } from '../schema';
 import { isReading } from '../read';
 import { scopeOf } from './gaps';
 import { IS_MAC } from '../keybinds';
+import { bulkMarks, type MarkEdit } from '../bulk-marks';
 import './links.css';
 
 const link = schema.marks.link;
@@ -32,18 +33,19 @@ export function findUrls(text: string): { start: number; end: number; href: stri
 /** Doc menu: link every unlinked web address in the selection (an address partly selected is linked whole), or the whole document. */
 export const linkUrls: Command = (state, dispatch) => {
   if (isReading(state)) return false;
-  const tr = state.tr;
+  const edits: MarkEdit[] = [];
   for (const r of scopeOf(state)) {
     state.doc.nodesBetween(r.from, r.to, (para, pos) => {
       if (!para.isTextblock) return true;
       const start = pos + 1;
       for (const u of findUrls(para.textBetween(0, para.content.size, undefined, '\n'))) {
         const a = start + u.start, b = start + u.end;
-        if (b > r.from && a < r.to && !tr.doc.rangeHasMark(a, b, link)) tr.addMark(a, b, link.create({ href: u.href }));
+        if (b > r.from && a < r.to && !para.rangeHasMark(u.start, u.end, link)) edits.push({ from: a, to: b, mark: link.create({ href: u.href }), add: true });
       }
       return false;
     });
   }
+  const tr = bulkMarks(state.tr, edits);
   if (!tr.docChanged) return false;
   dispatch?.(tr);
   return true;
@@ -52,8 +54,7 @@ export const linkUrls: Command = (state, dispatch) => {
 /** Doc menu: drop the links in the selection, or the whole document. The text and its formatting stay. */
 export const removeHyperlinks: Command = (state, dispatch) => {
   if (isReading(state)) return false;
-  const tr = state.tr;
-  for (const r of scopeOf(state)) if (state.doc.rangeHasMark(r.from, r.to, link)) tr.removeMark(r.from, r.to, link);
+  const tr = bulkMarks(state.tr, scopeOf(state).map((r) => ({ ...r, mark: link, add: false })));
   if (!tr.docChanged) return false;
   dispatch?.(tr);
   return true;

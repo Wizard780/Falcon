@@ -6,6 +6,7 @@ import { HIGHLIGHTS, schema } from '../schema';
 import { P, pref } from '../prefs';
 import { readSetting, type SettingSpec } from '../tools';
 import { bodySelection, editing, posOf } from './scope';
+import { bulkMarks, type MarkEdit } from '../bulk-marks';
 
 const M = schema.marks;
 const para = (style: string, text: string) => schema.nodes.paragraph.create({ style }, text ? schema.text(text) : null);
@@ -86,16 +87,17 @@ export const extractCard: Command = editing((state, dispatch) => {
 
 /** Swap one color mark for another over a range, run by run. Null when nothing in the range had `type`. */
 function convert(state: EditorState, from: number, to: number, type: MarkType, swap: (m: Mark, marks: readonly Mark[]) => Mark | null) {
-  const tr = state.tr;
+  const edits: MarkEdit[] = [];
   state.doc.nodesBetween(from, to, (node, pos) => {
     const m = node.isText ? type.isInSet(node.marks) : undefined;
     if (!m) return true;
-    const a = Math.max(from, pos), b = Math.min(to, pos + node.nodeSize);
-    tr.removeMark(a, b, type);
+    const run = { from: Math.max(from, pos), to: Math.min(to, pos + node.nodeSize) };
+    edits.push({ ...run, mark: type, add: false });
     const next = swap(m, node.marks);
-    if (next) tr.addMark(a, b, next);
+    if (next) edits.push({ ...run, mark: next, add: true });
     return true;
   });
+  const tr = bulkMarks(state.tr, edits);
   return tr.docChanged ? tr : null;
 }
 

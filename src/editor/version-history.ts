@@ -26,7 +26,7 @@ import {
   type HistoryVersionMeta,
 } from './host';
 import { P, onPrefs, pref } from './prefs';
-import { editsIn } from './replace-ranges-step'; // also registers the step, which a journal can hold
+import { editsIn } from './replace-ranges-step'; // also registers the steps for many edits at once, which a journal can hold
 import { schema } from './schema';
 
 const MEDIA_PREFIX = 'falcon-vh-media:';

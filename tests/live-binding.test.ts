@@ -1,7 +1,7 @@
 // The live co-editing spike, kept as tests: two Falcon editors (Falcon's own schema and plugins) bound to Loro docs
 // through loro-prosemirror, with updates held in a queue so edits on both sides are truly concurrent until flush().
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextSelection, type Command } from 'prosemirror-state';
+import { AllSelection, TextSelection, type Command } from 'prosemirror-state';
 import { addColumnAfter, addRowAfter, TableMap } from 'prosemirror-tables';
 import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
@@ -221,6 +221,31 @@ describe('two editors through Loro', () => {
     await flush(A, B);
     expect(mm(B)).toBe(mm(A));
     expect(mm(A)).toMatch(/\[\^(A|B) edit\]/);
+  });
+
+  it('formatting everything at once (one bulk step) reaches the other side, clashes settle, and undo takes back only mine', async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => schema.node('paragraph', null, [schema.text(`Growth ${i} `), schema.text('slowed', [schema.marks.size.create({ pt: 8 })]), schema.text(' again')]));
+    const { A, B } = await pair(schema.node('doc', null, lines));
+    const start = mm(A), all = (s: Side) => s.view.dispatch(s.view.state.tr.setSelection(new AllSelection(s.view.state.doc)));
+    all(A); run(A, K.F9); // underline, and the small text back to full size
+    all(B); run(B, K.F10); // emphasis, at the same moment
+    select(B, 'Growth 7'); run(B, K.F11);
+    await flush(A, B);
+    expect(mm(B)).toBe(mm(A));
+    expect(valid(A) && valid(B)).toBe(true); // never both marks on one run
+    expect(B.b.doc.toJSON()).toEqual(A.b.doc.toJSON());
+    expect(mm(A)).toContain('{emphasis+highlight:yellow}');
+    await tick(600); // a new undo step
+    all(A); run(A, K.F7);
+    await flush(A, B);
+    expect(mm(B)).toContain('tag: [Growth 29 ');
+    run(A, undo);
+    await tick(10);
+    await flush(A, B);
+    expect(mm(A)).not.toContain('tag: ');
+    expect(mm(A)).toContain('{emphasis+highlight:yellow}');
+    expect(mm(B)).toBe(mm(A));
+    expect(mm(A)).not.toBe(start);
   });
 
   it('undo takes back only my own edits: typing and formatting', async () => {

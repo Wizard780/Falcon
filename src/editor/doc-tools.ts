@@ -13,6 +13,8 @@ import { insertTable } from './tables';
 import { insertPicture } from './images';
 import { insertFootnote } from './footnotes';
 import { editing } from './card-tools/scope';
+import { bulkMarks, type MarkEdit } from './bulk-marks';
+import { bulkAttrs } from './bulk-attrs';
 
 const M = schema.marks;
 
@@ -42,16 +44,17 @@ export function standardize(type: MarkType, pen: () => string | null, except?: (
     if (isReading(state)) return false;
     const norm = (c: string) => c.toUpperCase();
     const color = pen(), skip = except?.();
-    const tr = state.tr;
+    const edits: MarkEdit[] = [];
     for (const r of scopeOf(state)) {
       state.doc.nodesBetween(r.from, r.to, (node, pos) => {
         const m = node.isText && type.isInSet(node.marks);
         if (!m || (skip !== undefined && norm(m.attrs.color) === norm(skip)) || (color !== null && norm(m.attrs.color) === norm(color))) return true;
-        const a = Math.max(r.from, pos), b = Math.min(r.to, pos + node.nodeSize);
-        color === null ? tr.removeMark(a, b, type) : tr.addMark(a, b, type.create({ color }));
+        const from = Math.max(r.from, pos), to = Math.min(r.to, pos + node.nodeSize);
+        edits.push(color === null ? { from, to, mark: type, add: false } : { from, to, mark: type.create({ color }), add: true });
         return true;
       });
     }
+    const tr = bulkMarks(state.tr, edits);
     if (!tr.docChanged) return false;
     dispatch?.(tr.setMeta(NO_BRIDGE, true));
     return true;
@@ -77,15 +80,21 @@ export function analyticsToTags(onlyCited: boolean): Command {
     if (isReading(state)) return false;
     const doc = state.doc, picked = new Set<number>();
     if (state.selection.empty) doc.forEach((n, _p, i) => { if (n.attrs.style === 'analytic') picked.add(i); });
-    else for (const [n, pos] of selectedParas(state)) {
-      const i = doc.resolve(pos).index(0);
-      if (n.attrs.style === 'analytic') picked.add(i);
-      else { const c = cardAround(doc, pos + 1); if (c && doc.child(c.head).attrs.style === 'analytic') picked.add(c.head); }
+    else {
+      const paras = selectedParas(state);
+      let head: number | null = null, next = 0;
+      doc.forEach((n, pos, i) => {
+        if (levelOf(n)) head = n.attrs.style === 'analytic' ? i : null;
+        const from = next;
+        while (next < paras.length && paras[next][1] < pos + n.nodeSize) next++;
+        if (next > from && head !== null) picked.add(head);
+      });
     }
-    const tr = state.tr;
-    doc.forEach((n, pos, i) => {
-      if (picked.has(i) && (!onlyCited || hasCite(doc, i))) tr.setNodeMarkup(pos, undefined, { ...n.attrs, style: 'tag' });
+    const tags: Parameters<typeof bulkAttrs>[1][number][] = [];
+    doc.forEach((node, pos, i) => {
+      if (picked.has(i) && (!onlyCited || hasCite(doc, i))) tags.push({ node, pos, attrs: { ...node.attrs, style: 'tag' } });
     });
+    const tr = bulkAttrs(state.tr, tags);
     if (!tr.docChanged) return false;
     dispatch?.(tr);
     return true;

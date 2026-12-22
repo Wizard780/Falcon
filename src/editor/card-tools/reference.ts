@@ -1,7 +1,8 @@
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { clipboardHTML } from '../clipboard-styles';
 import { isHistoryTransaction } from 'prosemirror-history';
-import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
+import { Mapping, ReplaceStep } from 'prosemirror-transform';
+import { isMarkStep } from '../bulk-marks';
 import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { HIGHLIGHTS, schema } from '../schema';
 import { readSetting, type SettingSpec } from '../tools';
@@ -198,7 +199,7 @@ function inlineEdit(trs: readonly Transaction[], old: PMNode, doc: PMNode) {
     if (step instanceof ReplaceStep) {
       if (trs.length !== 1 || tr.steps.length !== 1 || step.slice.openStart || step.slice.openEnd ||
           (step.slice.size && !step.slice.content.firstChild?.isInline)) return null;
-    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep)) return null;
+    } else if (!isMarkStep(step)) return null;
     from = Math.min(from, step.from);
     to = Math.max(to, step.to);
   }

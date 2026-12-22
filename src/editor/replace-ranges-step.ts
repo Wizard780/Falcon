@@ -1,6 +1,8 @@
 import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
 import { Selection, type Transaction } from 'prosemirror-state';
 import { MapResult, Mapping, ReplaceStep, Step, StepMap, StepResult, type Mappable } from 'prosemirror-transform';
+import { BulkAttrsStep } from './bulk-attrs';
+import { BulkMarkStep } from './bulk-marks';
 
 type Range = { from: number; to: number };
 
@@ -229,7 +231,7 @@ export class ReplaceRangesStep extends Step {
 Step.jsonID('falconReplaceRanges', ReplaceRangesStep);
 
 /** How many edits a step stands for. */
-export const editsIn = (step: Step) => (step instanceof ReplaceRangesStep ? step.parts.length : 1);
+export const editsIn = (step: Step) => (step instanceof ReplaceRangesStep ? step.parts.length : step instanceof BulkMarkStep ? step.ops.length : step instanceof BulkAttrsStep ? step.edits.length : 1);
 
 /**
  * Put `text` in place of every range (sorted, each of plain text inside one paragraph), or delete them when it is

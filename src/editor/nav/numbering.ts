@@ -1,6 +1,7 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin, PluginKey, type Command, type EditorState, type Transaction } from 'prosemirror-state';
-import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
+import { AttrStep, ReplaceStep } from 'prosemirror-transform';
+import { isMarkStep } from '../bulk-marks';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
 import { drawnBlocks, startsOf, topIndex, topSet } from '../window';
@@ -141,7 +142,7 @@ function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
 function levelsUnchanged(tr: Transaction): boolean {
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i];
-    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (isMarkStep(step)) continue;
     const prevDoc = tr.docs[i];
     const nextDoc = i + 1 < tr.docs.length ? tr.docs[i + 1] : tr.doc;
     if (step instanceof AttrStep) {
