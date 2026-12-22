@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { closeHistory, redo, undo } from 'prosemirror-history';
 import { AllSelection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
-import { EditorView } from 'prosemirror-view';
-import { Step, type Mapping } from 'prosemirror-transform';
+import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
+import { canJoin, canSplit, Step, type Mapping } from 'prosemirror-transform';
 import { formatCite } from '../src/editor/ai-cite';
 import { cardIndex, cardLinksKey } from '../src/editor/card-links';
 import { createState } from '../src/editor/editor';
@@ -14,7 +14,7 @@ import { footnotePlugin } from '../src/editor/footnotes';
 import { bridge } from '../src/editor/host';
 import { numberMarks, outlineNumbers, toggleRole } from '../src/editor/nav/numbering';
 import { P, setPref } from '../src/editor/prefs';
-import { ReplaceRangesStep, replaceRanges } from '../src/editor/replace-ranges-step';
+import { forDecorations, ReplaceRangesStep, replaceRanges } from '../src/editor/replace-ranges-step';
 import { schema } from '../src/editor/schema';
 
 const { paragraph, table, table_row, table_cell, hard_break, footnote, image } = schema.nodes;
@@ -106,10 +106,14 @@ describe('a replace of many ranges in one step', () => {
       cases++;
       const { old, now, ranges, text } = t, size = state.doc.content.size;
       now.doc.check();
-      expect(now.steps.every((s) => s instanceof ReplaceRangesStep)).toBe(true);
+      expect(now.steps.slice(0, -1).every((s) => s instanceof ReplaceRangesStep)).toBe(true);
       expect([now.selectionSet, now.storedMarks]).toEqual([old.selectionSet, old.storedMarks]);
       expect(maps(now.mapping, size)).toEqual(maps(old.mapping, size));
       expect(maps(now.mapping.invert(), now.doc.content.size)).toEqual(maps(old.mapping.invert(), now.doc.content.size));
+      // decorations (another person's caret), in table cells too
+      const carets = DecorationSet.create(state.doc, Array.from({ length: 4 }, () => Decoration.widget(r.int(size + 1), () => document.createElement('i'), { side: r.pick([-1, 1]) })));
+      const drawn = (m: Mapping) => carets.map(m, now.doc).find().map((d) => d.from).sort((x, y) => x - y);
+      expect(drawn(forDecorations(now.mapping))).toEqual(drawn(old.mapping));
       // each step, and its inverse, is the same after a trip through JSON
       let doc = state.doc;
       for (const s of now.steps) {
@@ -141,7 +145,7 @@ describe('a replace of many ranges in one step', () => {
     expect(cases).toBeGreaterThan(400);
   });
 
-  // Not covered: matches such an edit brings together. Undo by match could then change text the edit had erased; this skips it.
+  // Matches that touch, or that such an edit brings together, are the next test: there the two differ on purpose.
   it('undoes and redoes the same around edits that undo skips', () => {
     let cases = 0;
     for (let seed = 1; seed <= 1500; seed++) {
@@ -161,10 +165,11 @@ describe('a replace of many ranges in one step', () => {
       const outside = () => {
         const size = a.doc.content.size, p = a.doc.resolve(r.int(size + 1));
         if (!p.parent.isTextblock) return;
-        const kind = r.int(3), end = Math.min(p.end(), p.pos + 1 + r.int(5));
+        const kind = r.int(5), end = Math.min(p.end(), p.pos + 1 + r.int(5));
         const edit = (s: EditorState) => {
           const tr = s.tr.setMeta('addToHistory', false);
-          return kind === 0 ? tr.insertText('new', p.pos) : kind === 1 && end > p.pos ? tr.delete(p.pos, end) : tr;
+          return kind === 0 ? tr.insertText('new', p.pos) : kind === 1 && end > p.pos ? tr.delete(p.pos, end) :
+            kind === 2 && canSplit(s.doc, p.pos) ? tr.split(p.pos) : kind === 3 && p.depth === 1 && canJoin(s.doc, p.after()) ? tr.join(p.after()) : tr;
         };
         b = b.apply(edit(b)); a = a.apply(follow(edit(a)));
       };
@@ -179,6 +184,35 @@ describe('a replace of many ranges in one step', () => {
       }
     }
     expect(cases).toBeGreaterThan(300);
+  });
+});
+
+describe('beside edits that undo skips', () => {
+  it('undo of matches that touch keeps what the edit did', () => {
+    // a step per match brought back deleted text, and lost what was typed between two matches
+    for (const [edit, want] of [
+      [(tr: Transaction) => tr.insertText('new', 5), 'aanewaab'],
+      [(tr: Transaction) => tr.delete(2, 6), 'aaab'],
+    ] as const) {
+      let s = createState(schema.node('doc', null, [paragraph.create(null, schema.text('aaaab'))]));
+      const tr = closeHistory(s.tr);
+      replaceRanges(tr, find(s.doc, 'a'), 'XY');
+      s = s.apply(tr);
+      s = s.apply(edit(s.tr.setMeta('addToHistory', false)));
+      expect(s.apply(run(s, undo)).doc.textContent).toBe(want);
+    }
+  });
+
+  it('typing right after, by one of the matches, is its own undo', () => {
+    let s = createState(schema.node('doc', null, Array.from({ length: 10 }, () => paragraph.create(null, schema.text('the cat')))));
+    const tr = closeHistory(s.tr);
+    replaceRanges(tr, find(s.doc, 'the'), 'a');
+    s = s.apply(tr);
+    const all = s.doc;
+    let at = 0;
+    s.doc.forEach((_n, pos, i) => { if (i === 5) at = pos + 2; });
+    s = s.apply(s.tr.insertText('!', at));
+    expect(s.apply(run(s, undo)).doc.eq(all)).toBe(true);
   });
 });
 
@@ -198,7 +232,7 @@ function beside(doc: PMNode, query: string, by: string, start = (s: EditorState)
     old = old.apply(tr);
     v.setProps({ dispatchTransaction: (t) => { steps = t.steps.length; v.updateState(v.state.apply(t)); } });
     expect(replaceAll(v, by)).toBe(matches.length);
-    expect(steps).toBe(Math.ceil(matches.length / 16_384)); // the case under test: one step, not one per match
+    expect(steps).toBe(1 + Math.ceil((matches.length - 1) / 16_384)); // the case under test: not a step per match
     const after = v.state;
     const check = () => { same(v.state, old); expect(extra(v.state)).toEqual(extra(old)); };
     check();

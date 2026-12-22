@@ -852,7 +852,7 @@ export class HistoryManager {
     entry.snapshotting = true;
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
-    const dropped = entry.pendingSteps.splice(0);
+    const dropped = entry.pendingSteps.splice(0), counted = entry.stepsSinceSnapshot;
     const gen = entry.baseGen;
 
     try {
@@ -875,7 +875,7 @@ export class HistoryManager {
       // the version was deleted / history cleared while it was written: it can't be a base
       if (gen === entry.baseGen) entry.baseVersionId = res.version.id;
       entry.lastSnapshotAt = Date.now();
-      entry.stepsSinceSnapshot = entry.pendingSteps.length;
+      entry.stepsSinceSnapshot = Math.max(entry.pendingSteps.length, entry.stepsSinceSnapshot - counted);
       entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
       entry.snapshotting = false;
       this.flushJournal(docId); // edits typed while it was written

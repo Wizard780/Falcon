@@ -25,6 +25,7 @@ import { schema } from '../editor/schema';
 import { repairNode } from '../editor/repair';
 import { liveHooks } from '../editor/live-hooks';
 import { READ_ALLOW_META } from '../editor/read';
+import { forDecorations, ReplaceRangesStep } from '../editor/replace-ranges-step';
 
 export type Peer = { name: string; color: string };
 /** One live doc on this peer: the CRDT, its undo stack (this peer's edits only) and everyone's carets. */
@@ -251,7 +252,8 @@ function contained(p: Plugin<DecorationSet>): Plugin<DecorationSet> {
     ...p.spec,
     state: {
       init: (config, state) => { try { return st.init.call(p, config, state); } catch { return DecorationSet.empty; } },
-      apply: (tr, value, old, state) => { try { return st.apply.call(p, tr, value, old, state); } catch { return DecorationSet.empty; } },
+      // the plugin maps the carets through `tr`
+      apply: (tr, value, old, state) => { try { return st.apply.call(p, tr.steps.some((s) => s instanceof ReplaceRangesStep) ? Object.create(tr, { mapping: { value: forDecorations(tr.mapping) } }) : tr, value, old, state); } catch { return DecorationSet.empty; } },
     },
   });
 }

@@ -1,6 +1,6 @@
 import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
 import { Selection, type Transaction } from 'prosemirror-state';
-import { MapResult, ReplaceStep, Step, StepMap, StepResult, type Mappable } from 'prosemirror-transform';
+import { MapResult, Mapping, ReplaceStep, Step, StepMap, StepResult, type Mappable } from 'prosemirror-transform';
 
 type Range = { from: number; to: number };
 
@@ -36,6 +36,17 @@ class RangesMap extends StepMap {
     return result(r.pos, r.flags, r.token);
   }
   invert() { return new RangesMap(this.flat, !this.back); }
+  /** StepMap's own adds up every range before this one, for each position it recovers. */
+  recover(token: number) {
+    const i = token % INDEX;
+    return this.flat[i * 3] + (this.back ? 0 : this.shift[i]) + (token - i) / INDEX;
+  }
+  /** The same map as one per range, to run in turn. */
+  split(): StepMap[] {
+    const out: StepMap[] = [];
+    for (let i = this.shift.length - 2; i >= 0; i--) out.push(new StepMap([this.start(i), this.size(i, false), this.size(i, true)]));
+    return out;
+  }
 
   private run(pos: number, assoc: number) {
     const n = this.shift.length - 1;
@@ -58,6 +69,12 @@ class RangesMap extends StepMap {
     return { pos: pos + this.shift[lo], flags, token };
   }
 }
+
+/**
+ * `mapping` for DecorationSet.map, which loses its place inside a table when one map holds many ranges. It goes over every
+ * range for every block with a decoration, so this is for a few of them.
+ */
+export const forDecorations = (mapping: Mapping) => new Mapping(mapping.maps.flatMap((m) => (m instanceof RangesMap ? m.split() : [m])));
 
 /**
  * Calls `edit` once for each textblock holding some of the sorted `ranges`, and puts what it returns in that block's
@@ -245,7 +262,10 @@ export function replaceRanges(tr: Transaction, ranges: readonly Range[], text: s
     }
     return block;
   });
-  for (let i = parts.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(0, i - perStep), i)));
+  // The first match gets a plain step of its own, last: typing next to what the last step of an undo changed soon enough
+  // joins that undo, so typing by any other match would.
+  for (let i = parts.length; i > 1; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - perStep), i)));
+  if (parts.length) tr.step(parts[0]);
   // insertText leaves a caret where a selection ended in or at the end of what it replaced
   if (collapse && !tr.selection.empty) tr.setSelection(Selection.near(tr.selection.$to));
 }
