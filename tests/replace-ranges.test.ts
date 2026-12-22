@@ -98,9 +98,10 @@ function both(r: Rng, state: EditorState) {
 }
 
 describe('a replace of many ranges in one step', () => {
-  it('gives what replacing each match in turn gives: doc, caret, marks, mapping, undo, redo and JSON', () => {
+  // 600 documents, in four parts so that a slow CI machine stays inside the time limit of one test
+  it.each([1, 151, 301, 451])('gives what replacing each match in turn gives: doc, caret, marks, mapping, undo, redo and JSON (from seed %i)', (first) => {
     let cases = 0;
-    for (let seed = 1; seed <= 600; seed++) {
+    for (let seed = first; seed < first + 150; seed++) {
       const r = rng(seed), state = setup(r), t = both(r, state);
       if (!t) continue;
       cases++;
@@ -142,7 +143,7 @@ describe('a replace of many ranges in one step', () => {
         if (cmd === undo) expect(b.doc.toJSON()).toEqual(state.doc.toJSON());
       }
     }
-    expect(cases).toBeGreaterThan(400);
+    expect(cases).toBeGreaterThan(100);
   });
 
   // Matches that touch, or that such an edit brings together, are the next test: there the two differ on purpose.
