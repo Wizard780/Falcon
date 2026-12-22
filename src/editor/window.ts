@@ -3,21 +3,23 @@ import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
 import { AddMarkStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeViewConstructor } from 'prosemirror-view';
 import { GapCursor } from 'prosemirror-gapcursor';
+import { TableView } from 'prosemirror-tables';
 import { isReading, readKey, visibleRank } from './read';
 
 /**
- * The paragraphs near the screen, drawn; the rest skipped (styles.css: `content-visibility: hidden`
- * unless `.f-near`). The browser's own `content-visibility: auto` does the same, but it watches every
- * paragraph with an intersection observer and re-checks all of them after each layout: ~18 ms a key
- * and a scroll frame on a 15k-paragraph file. Here one scroll handler picks the range.
+ * The paragraphs and tables near the screen, drawn; the rest skipped. The browser's own
+ * `content-visibility: auto` does the same, but it watches every paragraph with an intersection observer
+ * and re-checks all of them after each layout: ~18 ms a key and a scroll frame on a 15k-paragraph file.
+ * Here one scroll handler picks the range.
  *
  * The range is top-level child indices [from, to), snapped to STEP so small scrolls don't redraw.
  *
- * A skipped plain paragraph isn't built at all: it is an empty element of its own tag and style (a node
- * view with no content), sized to the height it last drew at, or to an estimate from its text. Building
- * every paragraph's spans was most of the cost of a big file: 428k DOM nodes for 15k paragraphs, and
- * every style recalc, GC and tab switch walked them. Paragraphs holding pictures or footnotes, and
- * tables, are built as before and skipped by content-visibility alone.
+ * A skipped one isn't built at all: it is an empty element of its own tag and style (a node view with no
+ * content), sized to the height it last drew at, or to an estimate from its text. Building every
+ * paragraph's spans was most of the cost of a big file: 428k DOM nodes for 15k paragraphs, and every
+ * style recalc, GC and tab switch walked them. None may be skipped by `content-visibility: hidden`
+ * instead: while the page holds even ten such blocks, the browser takes time quadratic in the page's
+ * length to select all of it (7.5 s for 20k paragraphs, 23 s with 600 tables).
  */
 type Win = { from: number; to: number; first: number; drawn: number[]; decos: DecorationSet };
 export const windowKey = new PluginKey<Win>('window');
@@ -87,7 +89,8 @@ function heightOf(node: PMNode, view: EditorView): number {
   const w = widths.get(view) ?? 0, known = heights.get(node);
   if (known && (!w || known.w === w)) return known.h;
   const s = EST[node.attrs.style] ?? EST.normal, width = w || 1000;
-  const h = Math.max(s.h1, (s.r * chars(node)) / width);
+  // a table: a line of text, padding and border per row
+  const h = node.isTextblock ? Math.max(s.h1, (s.r * chars(node)) / width) : node.childCount * 26;
   heights.set(node, { h, w: width });
   return h;
 }
@@ -101,7 +104,7 @@ export function topKids(view: EditorView): ArrayLike<Element> {
   return Array.prototype.filter.call(kids, (k: Element) => !k.classList.contains('ProseMirror-gapcursor') && !k.classList.contains('qc-phantom'));
 }
 
-/** Remember the drawn heights of paragraphs [from, to) that are about to be skipped. */
+/** Remember the drawn heights of blocks [from, to) that are about to be skipped. */
 function remember(view: EditorView, from: number, to: number, keep: { from: number; to: number }) {
   if (isReading(view.state)) return; // read mode hides most text and runs paragraphs together: its heights aren't the page's
   const doc = view.state.doc, kids = topKids(view), w = widths.get(view)!;
@@ -112,7 +115,7 @@ function remember(view: EditorView, from: number, to: number, keep: { from: numb
   for (let i = from; i < Math.min(to, doc.childCount); i++) {
     if (i >= keep.from && i < keep.to) continue;
     const el = kids[i] as HTMLElement, n = doc.child(i);
-    if (n.type.name !== 'paragraph' || el.classList.contains('f-far')) continue;
+    if (el.classList.contains('f-far')) continue;
     // A group includes the actual gaps between headings, including collapsed margins.
     const r = el.getBoundingClientRect();
     const after = i > 0 ? doc.child(i - 1).attrs.style : undefined;
@@ -136,7 +139,8 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
   const style = node.attrs.style;
   let el = node.attrs.indent ? undefined : templates.get(style)?.cloneNode(false) as HTMLElement | undefined;
   if (!el) {
-    el = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node)).dom as HTMLElement;
+    if (node.isTextblock) el = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node)).dom as HTMLElement;
+    else { el = document.createElement('div'); el.className = 'tableWrapper'; } // the element TableView draws in
     el.classList.add('f-far', 'f-folded');
     if (!node.attrs.indent && Object.hasOwn(EST, style)) templates.set(style, el.cloneNode(false) as HTMLElement);
   }
@@ -148,7 +152,7 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
 }
 
 /** Begin and end on body text so margins at the edges still collapse in the browser. A
- *  picture, table, drawn paragraph or hidden Read paragraph ends the run. */
+ *  table, drawn paragraph or hidden Read paragraph ends the run. */
 function groupPlaceholders(view: EditorView, prev?: EditorState) {
   const doc = view.state.doc, n = doc.childCount, pending = dirty.get(view)!;
   if (n < GROUP_MIN && prev && prev.doc.childCount < GROUP_MIN) return;
@@ -164,7 +168,7 @@ function groupPlaceholders(view: EditorView, prev?: EditorState) {
   if (!all && !pending.size) return;
   const kids = topKids(view), reading = isReading(view.state);
   const body = (i: number) => !margins[doc.child(i).attrs.style];
-  const available = (i: number) => placeholders.has(kids[i]) && !(reading && kids[i].classList.contains('f-read-hidden'));
+  const available = (i: number) => doc.child(i).isTextblock && placeholders.has(kids[i]) && !(reading && kids[i].classList.contains('f-read-hidden'));
   const group = (start: number) => {
     const end = Math.min(start + STEP, n);
     for (let i = start; i < end; i++) {
@@ -232,29 +236,37 @@ export function topIndex(doc: PMNode, pos: number): number {
   return -1;
 }
 
-const plain = (node: PMNode) => { let ok = true; node.forEach((c) => { if (!c.isText) ok = false; }); return ok; };
+/** Whether a node view being built is a top-level block's, not one inside a table cell. Its group needs updating. */
+function isTop(node: PMNode, view: EditorView, getPos: () => number | undefined): boolean {
+  const pos = getPos();
+  const idx = pos === undefined ? -1 : topIndex(view.state.doc, pos);
+  if (idx < 0 || view.state.doc.child(idx) !== node) return false;
+  if (view.state.doc.childCount >= GROUP_MIN) dirty.get(view)?.add(idx - idx % STEP);
+  return true;
+}
 
 /** A top-level paragraph: drawn (its own DOM, with content) while near, an empty placeholder of the same
  *  tag and classes while far. Either one gives way to the other when the near mark comes or goes. */
 const paragraphView: NodeViewConstructor = (node, view, getPos, decos) => {
-  const pos = getPos();
   // cell paragraphs draw the default way: null falls back to toDOM
-  const idx = pos === undefined ? -1 : topIndex(view.state.doc, pos);
-  if (idx < 0 || view.state.doc.child(idx) !== node) return null as unknown as NodeView;
-  if (view.state.doc.childCount >= GROUP_MIN) dirty.get(view)?.add(idx - idx % STEP);
-  const near = isNear(decos);
-  if (!near && plain(node)) return placeholder(node, view);
+  if (!isTop(node, view, getPos)) return null as unknown as NodeView;
+  if (!isNear(decos)) return placeholder(node, view);
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
-  if (near) {
-    let cur = node;
-    return { dom, contentDOM, update: (n, d) => isNear(d) && n.sameMarkup(cur) && ((cur = n), true) };
-  }
-  const el = dom as HTMLElement;
-  el.style.height = `${heightOf(node, view)}px`;
-  // one holding pictures, footnotes or breaks is built as before and skipped by content-visibility alone, at the
-  // height it drew at: it's a new element, which the browser has no remembered size for (it would be 1.3em)
-  el.style.boxSizing = 'border-box';
-  return { dom, contentDOM, update: (n, d) => n === node && !isNear(d) };
+  let cur = node;
+  return { dom, contentDOM, update: (n, d) => isNear(d) && n.sameMarkup(cur) && ((cur = n), true) };
+};
+
+/** The same for a table. Set on the view itself (editor.ts), since the column resizing plugin has a table view too. */
+export const tableView: NodeViewConstructor = (node, view, getPos, decos) => {
+  const top = isTop(node, view, getPos);
+  if (top && !isNear(decos)) return placeholder(node, view);
+  const table = new TableView(node, 100); // the width columnResizing gives a column that has none
+  return {
+    dom: table.dom,
+    contentDOM: table.contentDOM,
+    update: (n, d) => (!top || isNear(d)) && table.update(n),
+    ignoreMutation: (m) => m.type !== 'selection' && table.ignoreMutation(m),
+  };
 };
 
 /** A top-level node decoration never belongs inside a child. For Read and Find, which also

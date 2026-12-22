@@ -29,7 +29,7 @@ import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
 import { footnotePlugin } from './footnotes';
-import { NEAR, WINDOW_META, drawnBlocks, liveBlocks, startsOf, topSet, windowKey, windowPlugin } from './window';
+import { NEAR, WINDOW_META, drawnBlocks, liveBlocks, startsOf, tableView, topSet, windowKey, windowPlugin } from './window';
 import { smartQuotesPlugin } from './quotes';
 import { cardLinksPlugin } from './card-links';
 import { quickCardsPlugin } from './quick-cards/ghost';
@@ -252,6 +252,7 @@ export function swapState(view: EditorView, state: EditorState) {
 export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
     state: doc instanceof EditorState ? doc : createState(doc),
+    nodeViews: { table: tableView },
     dispatchTransaction(tr) {
       // a live doc's remote change arrives as a replace of the whole doc: the hook narrows it to what changed
       const applied = liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr;

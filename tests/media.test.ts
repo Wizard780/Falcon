@@ -270,8 +270,9 @@ describe('review fixes', () => {
     expect(open()).toBe(false);
   });
 
-  it('the footnote editor\'s text is drawn: the page\'s off-screen skipping (content-visibility: hidden) is for the page only', () => {
-    // a hidden paragraph takes no caret: typing in the note landed at its start, backwards, and the popup showed empty
+  it('no paragraph is skipped by content-visibility: hidden, in the footnote editor or on the page', () => {
+    // a hidden paragraph takes no caret: typing in the note landed at its start, backwards, and the popup showed empty.
+    // On the page, a few of them make Select All take seconds: what's off screen is an empty placeholder instead (window.ts)
     const css = fs.readFileSync('src/styles.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const hiding = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter((m) => /content-visibility:\s*hidden/.test(m[2])).map((m) => m[1].trim());
     expect(hiding.length).toBeGreaterThan(0);
@@ -283,8 +284,11 @@ describe('review fixes', () => {
     expect(note?.textContent).toBe('note');
     const hidden = (el: Element) => hiding.some((sel) => el.matches(sel));
     expect(hidden(note!)).toBe(false);
-    // and it still covers the page's own paragraphs
-    expect(hidden(view.dom.children[1])).toBe(true);
+    // far and undrawn is the case that matters: the page's blocks without the near and live classes
+    for (const el of Array.from(view.dom.children)) {
+      el.classList.remove('f-near', 'f-live');
+      expect(hidden(el)).toBe(false);
+    }
     view.destroy();
     mount.remove();
   });
