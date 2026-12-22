@@ -35,6 +35,8 @@ export const liveActions: {
   end?: () => Promise<void>;
   /** ask one person (Loro peer id) to leave */
   remove?: (peer: string) => void;
+  /** the heading above one person's caret (Loro peer id), '' when there is none */
+  where?: (peer: string) => string;
   invite?: (c: Contact) => Promise<void>;
   join?: (i: Invited) => void;
   /** open the Live editing panel */

@@ -225,7 +225,7 @@ function loadBackups(start: WindowStart): Backup[] {
 const whenIdle = (f: () => void) => ('requestIdleCallback' in window ? requestIdleCallback(f, { timeout: 3000 }) : setTimeout(f, 0));
 
 /** Smooth-scroll the page so `pos` sits just below the top. Paragraphs off screen have estimated
- *  heights (content-visibility), so the target moves as they render: the animation re-reads it every frame. */
+ *  heights (window.ts), so the target moves as they render: the animation re-reads it every frame. */
 let stopScroll = () => {};
 /** Where a scrollToPos is headed while it runs: the outline marks that heading the whole way, not each one passed. */
 let scrollGoal: { view: EditorView; pos: number } | null = null;

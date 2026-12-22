@@ -68,11 +68,14 @@ describe('far paragraphs are empty placeholders', () => {
         y += height;
       }
       const doc = v.state.doc;
+      // a far table is estimated at 26 px a row: 7 more than a line of text
+      const farTable = (i: number) => doc.child(i).type.name === 'table' && isFar(v, i);
+      const extra = (i: number) => (Array.from({ length: i }, (_, k) => k).some(farTable) ? 7 * 1.5 : 0);
       expect(v.dom.querySelectorAll('.f-folded').length).toBeGreaterThan(800);
-      expect(y).toBe(17 + doc.childCount * 19 * 1.5);
+      expect(y).toBe(17 + doc.childCount * 19 * 1.5 + extra(doc.childCount));
       for (const i of [0, 111, 490, 499, 500, 501, 530, 1001]) {
-        const top = 17 + i * 19 * 1.5;
-        expect(blockRect(kid(v, i))).toMatchObject({ top, bottom: top + 19 * 1.5 });
+        const top = 17 + i * 19 * 1.5 + extra(i);
+        expect(blockRect(kid(v, i))).toMatchObject({ top, bottom: top + (farTable(i) ? 26 : 19) * 1.5 });
         expect(topChildAt(v, top + 1)).toBe(startsOf(doc)[i]);
       }
     };
@@ -85,7 +88,7 @@ describe('far paragraphs are empty placeholders', () => {
     caretIn(v, 0);
     const pos = startsOf(v.state.doc);
     v.dispatch(v.state.tr.replaceWith(pos[500], pos[501], table('cell')));
-    expect(kid(v, 500).querySelector('td')?.textContent).toBe('cell');
+    expect(isFar(v, 500)).toBe(true);
     check();
     v.dispatch(v.state.tr.setMeta(windowKey, { from: 490, to: 530 }));
     expect(kid(v, 501).textContent).toBe('para 500');
@@ -436,16 +439,45 @@ describe('far paragraphs are empty placeholders', () => {
     expect(parseFloat(kid(v, 120).style.height)).toBeGreaterThan(5 * parseFloat(kid(v, 121).style.height));
   });
 
-  it('table cells, and far paragraphs holding something other than text, are built as before', () => {
-    const doc = paras(200, (i) => (i === 130 ? table('cell') : i === 140 ? schema.nodes.paragraph.create(null, [schema.text('a'), schema.nodes.hard_break.create(), schema.text('b')]) : p(`para ${i}`)));
-    const v = view(doc);
-    expect(kid(v, 130).textContent).toContain('cell');
+  // One far block built for real and skipped by content-visibility makes Select All quadratic (window.ts)
+  it('builds no far block, whatever it holds: tables, pictures, footnotes and breaks are placeholders too', () => {
+    const n = schema.nodes, broken = n.paragraph.create(null, [schema.text('a'), n.hard_break.create(), schema.text('b')]);
+    const picture = n.paragraph.create(null, n.image.create({ src: 'data:image/png;base64,AA==', width: 300, height: 200 }));
+    const noted = (t: string) => n.paragraph.create(null, [schema.text(t), n.footnote.create({ content: [] })]);
+    const special: Record<number, PMNode> = { 3: noted('early'), 5: table('near'), 130: table('cell'), 140: broken, 150: picture, 160: noted('late') };
+    const v = view(paras(200, (i) => special[i] ?? p(`para ${i}`)));
+    for (const i of [130, 140, 150, 160]) {
+      expect(isFar(v, i)).toBe(true);
+      expect(kid(v, i).childNodes.length).toBe(0);
+      expect(parseFloat(kid(v, i).style.height)).toBeGreaterThan(0);
+    }
+    expect(kid(v, 130).classList.contains('tableWrapper')).toBe(true);
+    // near ones are drawn, and a cell's paragraphs are never placeholders
+    expect(kid(v, 5).querySelector('td p')?.textContent).toBe('near');
     expect(v.dom.querySelectorAll('td .f-far, th .f-far').length).toBe(0);
-    expect(isFar(v, 140)).toBe(false);
+    // coming near draws them, a footnote with its number among all of them
+    v.dispatch(v.state.tr.setMeta(windowKey, { from: 125, to: 165 }));
+    expect(kid(v, 130).querySelector('td')?.textContent).toBe('cell');
     expect(kid(v, 140).querySelector('br')).not.toBeNull();
-    // sized like a placeholder: a new element has no remembered size, and content-visibility alone would make it 1.3em
-    expect(parseFloat(kid(v, 140).style.height)).toBeGreaterThan(0);
-    expect(kid(v, 140).style.boxSizing).toBe('border-box');
+    expect(kid(v, 150).querySelector('img')).not.toBeNull();
+    expect(kid(v, 160).querySelector('sup')?.dataset.n).toBe('2');
+    expect(isFar(v, 5)).toBe(true);
+  });
+
+  it('a table keeps its element while near, through typing and an added row, and is drawn when the caret enters it', () => {
+    const v = view(paras(200, (i) => (i === 5 || i === 130 ? table('cell') : p(`para ${i}`))));
+    const el = kid(v, 5), pos = startsOf(v.state.doc)[5];
+    v.dispatch(v.state.tr.insertText('X', pos + 4));
+    const row = v.state.doc.child(5).child(0);
+    v.dispatch(v.state.tr.insert(pos + 1 + row.nodeSize, row));
+    expect(kid(v, 5)).toBe(el);
+    expect(el.querySelectorAll('tr').length).toBe(2);
+    expect(el.querySelectorAll('col').length).toBe(2);
+    const far = startsOf(v.state.doc)[130];
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, far + 4)));
+    expect(kid(v, 130).querySelector('td')?.textContent).toBe('cell');
+    caretIn(v, 1);
+    expect(isFar(v, 130)).toBe(true);
   });
 
   it('the document model and its clipboard text are the same whatever is drawn', () => {
