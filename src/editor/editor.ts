@@ -24,6 +24,7 @@ import { liveHooks } from './live-hooks';
 import { clipboardSerializer } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
+import { ReplaceRangesStep } from './replace-ranges-step';
 import { isReading, moveReadCaret, readPlugin } from './read';
 import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
@@ -258,6 +259,9 @@ export function createView(mount: HTMLElement, onChange: (view: EditorView) => v
       const applied = liveHooks.narrow ? liveHooks.narrow(view.state, tr) : tr;
       // applyTransaction also hands back what plugins appended (Cut's empty-line cleanup, table fixes...), which the version history journals too
       const { state: next, transactions } = view.state.applyTransaction(applied);
+      // The browser moves its selection past every paragraph a redraw takes out, walking the page each time: undoing a big
+      // Replace All spent a second or more there. ProseMirror puts the selection back once it has redrawn.
+      if (view.hasFocus() && transactions.some((t) => t.steps.some((s) => s instanceof ReplaceRangesStep))) getSelection()?.removeAllRanges();
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
       if (!tr.getMeta(WINDOW_META)) {
