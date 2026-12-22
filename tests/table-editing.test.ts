@@ -151,7 +151,8 @@ describe('the table plugin matches prosemirror-tables', () => {
     for (const attrs of [{ colspan: 2, colwidth: [100, 100] }, { rowspan: 3 }, { rowspan: 9 }, { colwidth: [240] }, { colwidth: null }]) {
       const set: Step = (s) => s.tr.setNodeMarkup(first, null, { ...s.doc.nodeAt(first)!.attrs, ...attrs });
       const [, state] = same(both(doc), set);
-      expect(state.doc.eq(doc), JSON.stringify(attrs)).toBe(false);
+      // widths taken off one cell come back from the rest of its column
+      expect(state.doc.eq(doc), JSON.stringify(attrs)).toBe(attrs.colwidth === null);
       const attr: Step = (s) => { const { tr } = s; for (const [k, v] of Object.entries(attrs)) tr.setNodeAttribute(first, k, v); return tr; };
       same(both(doc), attr);
     }

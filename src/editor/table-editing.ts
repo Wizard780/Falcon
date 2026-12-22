@@ -2,7 +2,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin } from 'prosemirror-state';
 import { TableMap, tableEditing } from 'prosemirror-tables';
 
-/** Whether any table needs squaring up. Tables sit only at the top level (schema.ts), and TableMap keeps its answer per node. */
+/** Whether fixTables would act on any table (it does on an empty list of problems too). Tables sit only at the top level (schema.ts), and TableMap keeps its answer per node. */
 function hasBadTable(doc: PMNode): boolean {
   for (let i = 0; i < doc.childCount; i++) {
     const n = doc.child(i);
