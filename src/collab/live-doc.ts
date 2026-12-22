@@ -26,6 +26,7 @@ import { repairNode } from '../editor/repair';
 import { liveHooks } from '../editor/live-hooks';
 import { READ_ALLOW_META } from '../editor/read';
 import { forDecorations, ReplaceRangesStep } from '../editor/replace-ranges-step';
+import { bulkMarks, type MarkEdit } from '../editor/bulk-marks';
 
 export type Peer = { name: string; color: string };
 /** One live doc on this peer: the CRDT, its undo stack (this peer's edits only) and everyone's carets. */
@@ -304,18 +305,17 @@ const settle = new Plugin({
   key: SETTLE,
   appendTransaction(trs, _old, state) {
     if (!trs.some(remote)) return null;
-    let tr: Transaction | null = null;
+    const edits: MarkEdit[] = [];
     for (const [from, to] of touched(trs, state.doc)) {
       state.doc.nodesBetween(from, to, (n, pos) => {
         if (!n.isText || n.marks.length < 2) return;
         let ok = Mark.none;
         for (const m of n.marks) ok = m.addToSet(ok);
         if (Mark.sameSet(ok, n.marks)) return;
-        tr ??= state.tr.setMeta(READ_ALLOW_META, true);
-        for (const m of n.marks) if (!m.isInSet(ok)) tr.removeMark(pos, pos + n.nodeSize, m);
+        for (const mark of n.marks) if (!mark.isInSet(ok)) edits.push({ from: pos, to: pos + n.nodeSize, mark, add: false });
       });
     }
-    return tr;
+    return edits.length ? bulkMarks(state.tr.setMeta(READ_ALLOW_META, true), edits) : null;
   },
 });
 

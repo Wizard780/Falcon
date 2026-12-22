@@ -4,6 +4,8 @@ import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
 import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
+import { bulkMarks, type MarkEdit } from './bulk-marks';
+import { bulkAttrs } from './bulk-attrs';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -58,6 +60,18 @@ function targetRanges(state: EditorState, fallback: 'word' | 'none'): Range[] {
 
 /** Calls fn for each text node slice inside the ranges, with its paragraph. */
 function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode) => void) {
+  // ranges in order (nearly always): one walk, not one from the top of the doc for each
+  if (ranges.length > 1 && ranges.every((r, i) => !i || r.from >= ranges[i - 1].to)) {
+    let i = 0;
+    doc.nodesBetween(ranges[0].from, ranges[ranges.length - 1].to, (node, pos, parent) => {
+      const end = pos + node.nodeSize;
+      while (i < ranges.length && ranges[i].to <= pos) i++;
+      if (i === ranges.length || ranges[i].from >= end) return false;
+      if (node.isText && parent) for (let k = i; k < ranges.length && ranges[k].from < end; k++) fn(node, Math.max(ranges[k].from, pos), Math.min(ranges[k].to, end), parent);
+      return true;
+    });
+    return;
+  }
   for (const { from, to } of ranges) {
     doc.nodesBetween(from, to, (node, pos, parent) => {
       if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent);
@@ -134,7 +148,8 @@ function finish(state: EditorState, tr: Transaction, dispatch?: (tr: Transaction
 
 /** A style's own look wins, like CardMirror: applying cite, underline or emphasis drops hand formatting. Highlight stays. */
 const STYLE_CLEARS = [M.size, M.color, M.bold, M.italic, M.strike, M.shading];
-const clearUnderStyle = (tr: Transaction, from: number, to: number) => { for (const m of STYLE_CLEARS) tr.removeMark(from, to, m); };
+/** Edits that take marks off a range, for bulkMarks: the tools here collect every change and make it once. */
+const strip = ({ from, to }: Range, types: MarkType[]): MarkEdit[] => types.map((mark) => ({ from, to, mark, add: false }));
 /** Taking underline back off leaves plain text, highlight included (Settings can turn this off). */
 const OFF_CLEARS = [...STYLE_CLEARS, M.unbold, M.highlight];
 
@@ -150,20 +165,15 @@ export function toggleCharMark(type: MarkType, opts: { fallback?: 'word' | 'none
     if (opts.skipHeadings) picked = ranges = withoutHeadings(state.doc, ranges);
     const has = allHave(state.doc, ranges, (ms) => !!type.isInSet(ms));
     const named = type === M.underline || type === M.cite;
-    const tr = state.tr;
     if (has) {
-      for (const r of picked) {
-        tr.removeMark(r.from, r.to, type);
-        if (type === M.underline && pref(P.styleOffClears)) for (const m of OFF_CLEARS) tr.removeMark(r.from, r.to, m);
-      }
-      return finish(state, tr, dispatch);
+      const off = type === M.underline && pref(P.styleOffClears) ? [type, ...OFF_CLEARS] : [type];
+      return finish(state, bulkMarks(state.tr, picked.flatMap((r) => strip(r, off))), dispatch);
     }
-    for (let r of ranges) {
+    const edits = ranges.flatMap((r): MarkEdit[] => {
       if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r);
-      tr.addMark(r.from, r.to, type.create());
-      if (named) clearUnderStyle(tr, r.from, r.to);
-    }
-    return finish(state, tr, dispatch);
+      return [{ ...r, mark: type.create(), add: true }, ...(named ? strip(r, STYLE_CLEARS) : [])];
+    });
+    return finish(state, bulkMarks(state.tr, edits), dispatch);
   };
 }
 
@@ -181,12 +191,8 @@ export function toggleTypingMark(type: MarkType): Command {
 export const applyEmphasis: Command = (state, dispatch) => {
   const ranges = trimRanges(state.doc, targetRanges(state, 'word'));
   if (!ranges.length) return false;
-  const tr = state.tr;
-  for (const r of ranges) {
-    tr.addMark(r.from, r.to, M.emphasis.create());
-    clearUnderStyle(tr, r.from, r.to);
-  }
-  return finish(state, tr, dispatch);
+  const edits = ranges.flatMap((r): MarkEdit[] => [{ ...r, mark: M.emphasis.create(), add: true }, ...strip(r, STYLE_CLEARS)]);
+  return finish(state, bulkMarks(state.tr, edits), dispatch);
 };
 
 /**
@@ -208,26 +214,26 @@ export function toggleColorMark(type: MarkType, color: string | null): Command {
     const picked = targetRanges(state, 'none');
     const ranges = toggleRanges(state.doc, picked);
     if (!ranges.length) return false;
-    const tr = state.tr;
+    const edits: MarkEdit[] = [];
     const paint = color === null ? [] : paintable(state.doc, ranges, type);
     // nothing paintable (or the no-color pen): clear the whole selection, so removal is never blocked
     if (!paint.length) {
-      for (const r of picked) tr.removeMark(r.from, r.to, type);
+      for (const r of picked) edits.push(...strip(r, [type]));
     } else {
       const has = allHave(state.doc, paint, (ms) => ms.some((m) => m.type === type && m.attrs.color === color));
       // taking this color off: the rest of the selection loses this color too, but keeps any other one
       // (with "Highlight underlined text only", the unread words between can carry a color of their own)
-      if (has) eachText(state.doc, picked, (node, from, to) => { if (node.marks.some((m) => m.type === type && m.attrs.color === color)) tr.removeMark(from, to, type); });
-      else for (const r of paint) tr.addMark(r.from, r.to, type.create({ color }));
+      if (has) eachText(state.doc, picked, (node, from, to) => { if (node.marks.some((m) => m.type === type && m.attrs.color === color)) edits.push({ from, to, mark: type, add: false }); });
+      else for (const r of paint) edits.push({ ...r, mark: type.create({ color }), add: true });
     }
-    return finish(state, tr, dispatch);
+    return finish(state, bulkMarks(state.tr, edits), dispatch);
   };
 }
 
 /** Transaction meta: a bulk recolor or cleanup that the automatic gap bridging must leave as it is. */
 export const NO_BRIDGE = 'falcon-no-bridge';
 
-const CLEAR_KEEPS = new Set(['highlight', 'shading']);
+const CLEARED = Object.values(M).filter((t) => t !== M.highlight && t !== M.shading);
 
 /**
  * F12, CardMirror's Clear to Normal: strip direct formatting, keep highlighting. A line the cursor is in, or one
@@ -242,16 +248,17 @@ export const clearFormatting: Command = (state, dispatch) => {
     if (!$f.depth) return false;
     ranges = [{ from: $f.start(), to: $f.end() }];
   }
-  const tr = state.tr;
+  const plain = new Map<number, PMNode>();
   for (const r of ranges) {
-    for (const name of Object.keys(schema.marks)) if (!CLEAR_KEEPS.has(name)) tr.removeMark(r.from, r.to, schema.marks[name]);
     state.doc.nodesBetween(r.from, r.to, (node, pos) => {
       if (!node.isTextblock) return true;
       const whole = r.from <= pos + 1 && r.to >= pos + 1 + node.content.size;
-      if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) tr.setNodeMarkup(pos, undefined, { ...node.attrs, style: 'normal', indent: 0 });
+      if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) plain.set(pos, node);
       return false;
     });
   }
+  const tr = bulkMarks(state.tr, ranges.flatMap((r) => strip(r, CLEARED)));
+  bulkAttrs(tr, [...plain].sort((a, b) => a[0] - b[0]).map(([pos, node]) => ({ node, pos, attrs: { ...node.attrs, style: 'normal', indent: 0 } })));
   if (state.selection.empty) tr.setStoredMarks([]);
   return finish(state, tr.setMeta(NO_BRIDGE, true), dispatch);
 };
@@ -275,18 +282,15 @@ export function setParaStyle(style: ParaStyle): Command {
   return (state, dispatch) => {
     const paras = selectedParas(state);
     if (!paras.length) return false;
-    const tr = state.tr;
+    const edits: MarkEdit[] = [];
     for (const [node, pos] of paras) {
-      if (node.attrs.style === style) {
-        tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: 0 });
-        if (style !== 'undertag') tr.removeMark(pos + 1, pos + 1 + node.content.size, M.size);
-      } else {
-        tr.setNodeMarkup(pos, undefined, { ...node.attrs, style });
-      }
+      const text = { from: pos + 1, to: pos + 1 + node.content.size };
+      if (node.attrs.style === style && style !== 'undertag') edits.push(...strip(text, [M.size]));
       // analytic and undertag take their color from Settings; inline run color (Verbatim's navy, kept by .docx import) would hide it
-      if (style === 'analytic' || style === 'undertag') tr.removeMark(pos + 1, pos + 1 + node.content.size, M.color);
+      if (style === 'analytic' || style === 'undertag') edits.push(...strip(text, [M.color]));
     }
-    return finish(state, tr, dispatch);
+    const tr = bulkAttrs(state.tr, paras.map(([node, pos]) => ({ node, pos, attrs: { ...node.attrs, ...(node.attrs.style === style ? { indent: 0 } : { style }) } })));
+    return finish(state, bulkMarks(tr, edits), dispatch);
   };
 }
 
@@ -410,17 +414,15 @@ export const shrink: Command = (state, dispatch) => {
   if (!r) return false;
   const pieces = unreadPieces(state.doc, r, true);
   if (!pieces.length) return false;
-  const tr = state.tr;
+  const sized = (pt: (p: (typeof pieces)[number]) => number) => pieces.map((p): MarkEdit => ({ from: p.from, to: p.to, mark: M.size.create({ pt: pt(p) }), add: true }));
   if (pref(P.smartShrink)) {
     const min = pref(P.shrinkMin);
-    for (const p of pieces) tr.addMark(p.from, p.to, M.size.create({ pt: Math.max(min, p.marked ? 8 : 5) }));
-    return finish(state, tr, dispatch);
+    return finish(state, bulkMarks(state.tr, sized((p) => Math.max(min, p.marked ? 8 : 5))), dispatch);
   }
   const steps = shrinkSteps();
   const i = pieces.every((p) => p.pt === pieces[0].pt) ? steps.indexOf(pieces[0].pt!) : -1;
   const next = i + 1 < steps.length ? steps[i + 1] : null;
-  for (const p of pieces) next === null ? tr.removeMark(p.from, p.to, M.size) : tr.addMark(p.from, p.to, M.size.create({ pt: next }));
-  return finish(state, tr, dispatch);
+  return finish(state, bulkMarks(state.tr, next === null ? pieces.flatMap((p) => strip(p, [M.size])) : sized(() => next)), dispatch);
 };
 
 /**
@@ -430,9 +432,8 @@ export const shrink: Command = (state, dispatch) => {
 export const regrow: Command = (state, dispatch) => {
   const r = cardBodyRange(state);
   if (!r) return false;
-  const tr = state.tr;
-  for (const p of unreadPieces(state.doc, r)) if (p.pt !== null) tr.removeMark(p.from, p.to, M.size);
-  return finish(state, tr, dispatch);
+  const edits = unreadPieces(state.doc, r).filter((p) => p.pt !== null).flatMap((p) => strip(p, [M.size]));
+  return finish(state, bulkMarks(state.tr, edits), dispatch);
 };
 
 /** Shift-F3: lowercase → UPPERCASE → Title Case → lowercase. */
@@ -649,11 +650,8 @@ export function insertPlainText(text: string): Command {
 /** Tab / Shift-Tab: indent or outdent the selected paragraphs. */
 export function indent(delta: number): Command {
   return (state, dispatch) => {
-    const tr = state.tr;
-    for (const [node, pos] of selectedParas(state)) {
-      tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: Math.max(0, Math.min(8, node.attrs.indent + delta)) });
-    }
-    return finish(state, tr, dispatch);
+    const paras = selectedParas(state).map(([node, pos]) => ({ node, pos, attrs: { ...node.attrs, indent: Math.max(0, Math.min(8, node.attrs.indent + delta)) } }));
+    return finish(state, bulkAttrs(state.tr, paras), dispatch);
   };
 }
 

@@ -1,6 +1,7 @@
 import { Plugin, PluginKey, type EditorState, type Transaction } from 'prosemirror-state';
 import { DOMSerializer, type Node as PMNode } from 'prosemirror-model';
-import { AddMarkStep, RemoveMarkStep, ReplaceStep } from 'prosemirror-transform';
+import { ReplaceStep } from 'prosemirror-transform';
+import { isMarkStep } from './bulk-marks';
 import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeViewConstructor } from 'prosemirror-view';
 import { GapCursor } from 'prosemirror-gapcursor';
 import { TableView } from 'prosemirror-tables';
@@ -427,7 +428,7 @@ function isInlineOnly(tr: Transaction, oldDoc: PMNode): boolean {
   if (tr.doc.childCount !== oldDoc.childCount) return false;
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i];
-    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (isMarkStep(step)) continue;
     if (step instanceof ReplaceStep) {
       if (step.slice.openStart !== 0 || step.slice.openEnd !== 0) return false;
       const before = tr.docs[i];

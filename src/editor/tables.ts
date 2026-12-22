@@ -6,7 +6,8 @@ import {
   CellSelection, TableMap, addColumnAfter, columnResizingPluginKey, addColumnBefore, addRowAfter, addRowBefore, columnResizing, deleteColumn, deleteRow,
   deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, toggleHeaderRow,
 } from 'prosemirror-tables';
-import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import { AttrStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import { isMarkStep } from './bulk-marks';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { READ_ALLOW_META, READ_EDIT, isReading } from './read';
 import { colWidths, schema } from './schema';
@@ -266,7 +267,7 @@ function touchesTable(tr: Transaction, oldDoc: PMNode): boolean {
         d.nodesBetween(step.from, step.to, (n) => { if (n.type === T.table) has = true; return !has; });
         if (has) return true;
       }
-    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep)) {
+    } else if (!isMarkStep(step)) {
       // AttrStep / SetDocAttrStep etc.: check if a table exists in the doc
       let has = false;
       oldDoc.forEach((n) => { if (n.type === T.table) has = true; });
@@ -294,7 +295,7 @@ function stepsMayAddTable(tr: Transaction): boolean {
       let found = false;
       step.slice.content.forEach((n) => { if (n.type === T.table) found = true; });
       if (found) return true;
-    } else if (!(step instanceof AddMarkStep || step instanceof RemoveMarkStep || step instanceof AttrStep)) {
+    } else if (!(isMarkStep(step) || step instanceof AttrStep)) {
       return true;
     }
   }
@@ -304,7 +305,7 @@ function stepsMayAddTable(tr: Transaction): boolean {
 function isInlineOnlyEdit(tr: Transaction): boolean {
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i];
-    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) continue;
+    if (isMarkStep(step)) continue;
     if (step instanceof ReplaceStep) {
       const doc = tr.docs[i];
       const $f = doc.resolve(step.from);

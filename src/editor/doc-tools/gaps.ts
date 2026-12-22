@@ -1,12 +1,12 @@
 import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
 import { Plugin, type Command, type EditorState, type Transaction } from 'prosemirror-state';
-import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 import { isHistoryTransaction } from 'prosemirror-history';
 import { schema } from '../schema';
 import { NO_BRIDGE, wordAt } from '../commands';
 import { spansOf, type Span } from '../multi';
 import { isReading } from '../read';
 import { readSetting, type SettingSpec } from '../tools';
+import { bulkMarks, isMarkStep, markOps, type MarkEdit } from '../bulk-marks';
 
 const M = schema.marks;
 
@@ -33,21 +33,29 @@ const gapChars = () => (readSetting(gapClassSetting) === 'space' ? ' ' : '.,;:?(
 const charAt = (doc: PMNode, pos: number) => doc.textBetween(pos, pos + 1, '\n', '\n');
 const isPunct = (doc: PMNode, pos: number) => { const c = charAt(doc, pos); return !!c && !isWordChar(c) && !/\s/.test(c); };
 
-type Gap = { from: number; to: number; left: PMNode; right: PMNode };
+/** `inside`: the marks of each run the gap covers. */
+type Gap = { from: number; to: number; left: PMNode; right: PMNode; inside: (readonly Mark[])[] };
 
-/** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). */
-function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void) {
+/** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). Paragraphs wholly inside `skip` are passed over,
+ *  and so is a gap in the middle of one run: it already matches both sides. */
+function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, skip?: Span) {
   const re = readSetting(gapClassSetting) === 'space' ? GAP_RE_SPACE : GAP_RE_BOTH;
   doc.nodesBetween(from, to, (para, pos) => {
     if (!para.isTextblock) return true;
     if (para.attrs.style !== 'normal') return false;
-    const start = pos + 1, a = Math.max(from, start), b = Math.min(to, start + para.content.size);
+    const start = pos + 1;
+    if (skip && start >= skip.from && start + para.content.size <= skip.to) return false;
+    const a = Math.max(from, start), b = Math.min(to, start + para.content.size);
     // a line break is one position and one '\n', so string offsets stay document offsets
     const text = para.textBetween(a - start, b - start, undefined, '\n');
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
       const gf = a + m.index! + m[1].length, gt = gf + m[2].length;
-      fn({ from: gf, to: gt, left: para.childAfter(gf - 1 - start).node!, right: para.childAfter(gt - start).node! });
+      const left = para.childAfter(gf - 1 - start), right = para.childAfter(gt - start);
+      if (left.index === right.index) continue;
+      const inside: Gap['inside'] = [];
+      for (let i = left.offset + left.node!.nodeSize > gf - start ? left.index : left.index + 1; i <= right.index; i++) if (i < right.index || right.offset < gt - start) inside.push(para.child(i).marks);
+      fn({ from: gf, to: gt, left: left.node!, right: right.node!, inside });
     }
     return false;
   });
@@ -64,9 +72,11 @@ const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType) => {
  * Bring a gap's marks in line with its two bookends: a mark both carry spans the gap (the left one's color
  * wins), a mark they disagree on comes off it. `named` covers underline, emphasis and cite; the automatic
  * bridge after a highlight leaves those alone, since whatever the gap carries there was set on purpose.
- * Marks are added over `mod` and stripped over `strip` (both default to the whole gap).
+ * Marks are added over `mod` and stripped over `strip` (both default to the whole gap). The changes go into `edits`.
+ * `underlined`: where this pass has already underlined a gap, by its start. Two selected words side by side share the
+ * gap between them, and the second look has to see what the first one did.
  */
-function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod?: Span; strip?: Span }) {
+function fixGap(doc: PMNode, edits: MarkEdit[], g: Gap, o: { auto: boolean; named: boolean; mod?: Span; strip?: Span; underlined?: Map<number, Span> }) {
   const mod = o.mod ?? g, strip = o.strip ?? mod;
   if (mod.from >= mod.to) return;
   const L = g.left.marks, R = g.right.marks;
@@ -78,8 +88,9 @@ function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod
     const ee = !!both(M.emphasis);
     // Emphasis on both sides keeps a continuous emphasized phrase whole. Otherwise two read words are joined
     // with underline: always when applying a format (the read-aloud join), and for mixed underline/emphasis by hand.
-    if (ee && (!o.auto || fullyHas(tr.doc, mod.from, mod.to, M.emphasis))) { add.push(M.emphasis.create()); bridgedNamed = true; }
-    else if (lu && ru) { add.push(M.underline.create()); bridgedNamed = true; }
+    const before = o.underlined?.get(g.from), over = !!before && before.from < mod.to && before.to > mod.from;
+    if (ee && (!o.auto || (!over && fullyHas(doc, mod.from, mod.to, M.emphasis)))) { add.push(M.emphasis.create()); bridgedNamed = true; }
+    else if (lu && ru) { add.push(M.underline.create()); bridgedNamed = true; o.underlined?.set(g.from, mod); }
     else off.push(M.underline, M.emphasis);
     const cite = both(M.cite);
     if (cite) { add.push(cite); bridgedNamed = true; }
@@ -97,8 +108,9 @@ function fixGap(tr: Transaction, g: Gap, o: { auto: boolean; named: boolean; mod
     const size = lp < rp ? ls : rp < lp ? rs : ls && rs ? ls : undefined;
     size ? add.push(size) : off.push(M.size);
   }
-  if (strip.from < strip.to) for (const t of off) tr.removeMark(strip.from, strip.to, t);
-  for (const m of add) tr.addMark(mod.from, mod.to, m);
+  // a whole file has millions of gaps, and most already have what they should: only what changes goes in
+  if (strip.from < strip.to) for (const mark of off) if (g.inside.some((ms) => mark.isInSet(ms))) edits.push({ from: strip.from, to: strip.to, mark, add: false });
+  for (const mark of add) if (!g.inside.every((ms) => mark.isInSet(ms))) edits.push({ from: mod.from, to: mod.to, mark, add: true });
 }
 
 /** The selection's stretches, or the whole document when nothing is selected. */
@@ -110,8 +122,9 @@ export const scopeOf = (state: EditorState): Span[] => {
 /** Doc menu: Fix Formatting Gaps, Verbatim's macro widened to every formatting family, over the selection or the whole document. */
 export const fixFormattingGaps: Command = (state, dispatch) => {
   if (isReading(state)) return false;
-  const tr = state.tr;
-  for (const r of scopeOf(state)) eachGap(state.doc, r.from, r.to, (g) => fixGap(tr, g, { auto: false, named: true }));
+  const edits: MarkEdit[] = [];
+  for (const r of scopeOf(state)) eachGap(state.doc, r.from, r.to, (g) => fixGap(state.doc, edits, g, { auto: false, named: true }));
+  const tr = bulkMarks(state.tr, edits);
   if (!tr.docChanged) return false;
   dispatch?.(tr.setMeta(NO_BRIDGE, true));
   return true;
@@ -128,7 +141,7 @@ function operatingRanges(old: EditorState, tr: Transaction): Span[] {
   if (out.length) return out;
   const w = old.selection.empty && wordAt(old, old.selection.from);
   if (w) return [w];
-  const steps = tr.steps as (AddMarkStep | RemoveMarkStep)[];
+  const steps = tr.steps.filter(isMarkStep);
   return [{ from: Math.min(...steps.map((s) => s.from)), to: Math.max(...steps.map((s) => s.to)) }];
 }
 
@@ -181,17 +194,15 @@ export const autoBridgePlugin = new Plugin({
     if (trs.length !== 1 || !tr.docChanged || tr.getMeta(NO_BRIDGE) || isHistoryTransaction(tr) || !readSetting(autoBridgeSetting)) return null;
     let bridged = false, named = false;
     for (const s of tr.steps) {
-      if (s instanceof AddMarkStep) {
-        if (!BRIDGED.has(s.mark.type)) return null;
-        bridged = true;
-      } else if (s instanceof RemoveMarkStep) {
-        if (BRIDGED.has(s.mark.type)) bridged = true;
-        else if (!STYLE_CLEARED.has(s.mark.type)) return null;
-      } else return null;
-      if (BRIDGED.has(s.mark.type) && s.mark.type !== M.highlight && s.mark.type !== M.shading) named = true;
+      if (!isMarkStep(s)) return null;
+      for (const { mark: { type }, add } of markOps(s)) {
+        if (BRIDGED.has(type)) bridged = true;
+        else if (add || !STYLE_CLEARED.has(type)) return null;
+        if (BRIDGED.has(type) && type !== M.highlight && type !== M.shading) named = true;
+      }
     }
     if (!bridged) return null;
-    const out = state.tr, doc = state.doc;
+    const doc = state.doc, edits: MarkEdit[] = [], underlined = new Map<number, Span>();
     for (const r of operatingRanges(old, tr)) {
       // only spaces or punctuation were picked: that was deliberate, leave it
       if (!WORD_CHAR_RE.test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
@@ -199,9 +210,10 @@ export const autoBridgePlugin = new Plugin({
       eachGap(doc, near.from, near.to, (g) => {
         if (g.from - 1 >= r.from && g.to < r.to) return;
         const mod = writable(doc, g, r);
-        fixGap(out, g, { auto: true, named, mod, strip: strippable(doc, g, mod, r) });
-      });
+        fixGap(doc, edits, g, { auto: true, named, mod, strip: strippable(doc, g, mod, r), underlined });
+      }, r);
     }
+    const out = bulkMarks(state.tr, edits);
     return out.docChanged ? out.setMeta(NO_BRIDGE, true) : null;
   },
 });
