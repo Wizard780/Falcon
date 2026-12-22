@@ -26,6 +26,7 @@ import {
   type HistoryVersionMeta,
 } from './host';
 import { P, onPrefs, pref } from './prefs';
+import { editsIn } from './replace-ranges-step'; // also registers the step, which a journal can hold
 import { schema } from './schema';
 
 const MEDIA_PREFIX = 'falcon-vh-media:';
@@ -232,7 +233,7 @@ export function replayJournal(
         const res = step.apply(doc);
         if (res.doc) {
           doc = res.doc;
-          appliedSteps++;
+          appliedSteps += editsIn(step);
         } else {
           failedSteps++;
           return { doc, appliedSteps, failedSteps };
@@ -742,15 +743,17 @@ export class HistoryManager {
     const docKey = this.ensure(docId, info);
     const entry = this.docs.get(docId)!;
 
-    for (let i = 0; i < tr.steps.length; i++) {
-      entry.pendingSteps.push(tr.steps[i].toJSON());
+    let edits = 0;
+    for (const step of tr.steps) {
+      entry.pendingSteps.push(step.toJSON());
+      edits += editsIn(step);
     }
-    entry.stepsSinceSnapshot += tr.steps.length;
+    entry.stepsSinceSnapshot += edits;
     entry.dirtySinceSnapshot = true;
     entry.lastEditAt = Date.now();
 
     // Flush journal batch if queue is large or after short debounce
-    if (entry.pendingSteps.length >= JOURNAL_BATCH_FLUSH) {
+    if (Math.max(edits, entry.pendingSteps.length) >= JOURNAL_BATCH_FLUSH) {
       clearTimeout(entry.journalTimer);
       entry.journalTimer = 0;
       this.flushJournal(docId);
@@ -849,7 +852,7 @@ export class HistoryManager {
     entry.snapshotting = true;
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
-    const dropped = entry.pendingSteps.splice(0);
+    const dropped = entry.pendingSteps.splice(0), counted = entry.stepsSinceSnapshot;
     const gen = entry.baseGen;
 
     try {
@@ -872,7 +875,7 @@ export class HistoryManager {
       // the version was deleted / history cleared while it was written: it can't be a base
       if (gen === entry.baseGen) entry.baseVersionId = res.version.id;
       entry.lastSnapshotAt = Date.now();
-      entry.stepsSinceSnapshot = entry.pendingSteps.length;
+      entry.stepsSinceSnapshot = Math.max(entry.pendingSteps.length, entry.stepsSinceSnapshot - counted);
       entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
       entry.snapshotting = false;
       this.flushJournal(docId); // edits typed while it was written

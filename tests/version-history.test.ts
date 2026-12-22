@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Node as PMNode } from 'prosemirror-model';
-import { undo } from 'prosemirror-history';
-import { createState } from '../src/editor/editor';
+import { redo, undo } from 'prosemirror-history';
+import { createState, createView } from '../src/editor/editor';
+import { replaceAll, setQuery } from '../src/editor/find';
 import { diffDocs, diffInlineText } from '../src/editor/doc-diff';
 import { P, pref, resetPrefs, setPref } from '../src/editor/prefs';
 import { schema } from '../src/editor/schema';
@@ -286,6 +287,30 @@ describe('HistoryManager toggle, crash recovery, and transaction performance', (
     const listed = await mgr.list(1, { name: 'A', path: '/x/A.docx' });
     expect(listed.versions).toHaveLength(0);
     expect(listed.journal).toBeNull();
+  });
+
+  it('brings back a big Replace All, undone and redone, after a crash', async () => {
+    const info = { name: 'Big', path: '/x/Big.docx' };
+    const disk = makeDoc(Array.from({ length: 300 }, (_, i) => ['normal', `the cat ${i} and the dog`] as [string, string]));
+    await mgr.onOpen(1, disk, info);
+    const view = createView(document.body.appendChild(document.createElement('div')), () => {}, disk, (tr, v) => mgr.recordTransaction(1, tr, () => v.state.doc, () => info));
+    try {
+      setQuery(view, 'the');
+      expect(replaceAll(view, 'a')).toBe(600);
+      await tick(80); // written at once, like 600 edits: no flush asked for
+      expect((await mgr.list(1, info)).journal?.steps).toBeGreaterThan(0);
+      undo(view.state, view.dispatch);
+      redo(view.state, view.dispatch);
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      mgr.flushAllJournals();
+      await tick(80);
+      mgr.destroy();
+      mgr = new HistoryManager();
+      const hit = await mgr.onOpen(2, disk, info);
+      expect(hit?.appliedSteps).toBe(1801);
+      const back = await mgr.loadVersion(hit!.docKey, hit!.version.id);
+      expect(back!.doc.toJSON()).toEqual(view.state.doc.toJSON());
+    } finally { view.destroy(); }
   });
 
   it('recovers unsaved journaled edits as a crash version when reopening a file', async () => {

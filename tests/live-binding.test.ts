@@ -3,10 +3,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TextSelection, type Command } from 'prosemirror-state';
 import { addColumnAfter, addRowAfter, TableMap } from 'prosemirror-tables';
-import type { EditorView } from 'prosemirror-view';
+import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { insertIntoSpeech } from '../src/editor/speech';
 import { createState, createView, markMap, swapState } from '../src/editor/editor';
+import { replaceAll, setQuery } from '../src/editor/find';
 import { falconKeys as K } from '../src/editor/keymap';
 import { schema } from '../src/editor/schema';
 import { readKey } from '../src/editor/read';
@@ -670,6 +671,54 @@ describe('a large block file', () => {
     console.log('live big file', JSON.stringify(report, (_k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v)));
     expect(Math.max(start, middle, end)).toBeLessThan(150); // ~4 ms here: headroom for slow CI machines
   }, 120_000);
+});
+
+it('syncs a big Replace All and its undo, beside what the other person typed meanwhile', async () => {
+  const { A, B } = await pair(schema.node('doc', null, Array.from({ length: 251 }, (_, i) => P('normal', i === 100 ? 'untouched' : `the line ${i} of the file`))));
+  const before = mm(A);
+  setQuery(A.view, 'the');
+  expect(replaceAll(A.view, 'one')).toBe(500);
+  caret(B, 'untouched', 9);
+  type(B, ' (B)');
+  await flush(A, B);
+  const both = () => {
+    expect(A.view.state.doc.child(100).textContent).toBe('untouched (B)');
+    expect(mm(B)).toBe(mm(A));
+    return B.view.state.doc.child(250).textContent;
+  };
+  expect(both()).toBe('one line 250 of one file');
+  for (const [cmd, line] of [[undo, 'the line 250 of the file'], [redo, 'one line 250 of one file'], [undo, 'the line 250 of the file']] as const) {
+    run(A, cmd);
+    await tick(10);
+    await flush(A, B);
+    expect(both()).toBe(line);
+  }
+  expect(mm(A)).toBe(before.replace('untouched', 'untouched (B)'));
+});
+
+it("keeps the other person's caret in its table cell through a big Replace All", async () => {
+  const { table, table_row, table_cell } = schema.nodes;
+  const cell = () => table_cell.create(null, [1, 2, 3].map(() => P('normal', 'x the')));
+  const doc = schema.node('doc', null, [P('normal', 'the the'),
+    table.create(null, [0, 1].map(() => table_row.create(null, [cell(), cell()]))), ...Array.from({ length: 220 }, () => P('normal', 'the end'))]);
+  const { A, B } = await pair(doc);
+  const ends: number[] = [];
+  doc.descendants((n, pos, parent) => { if (parent?.type === table_cell) ends.push(pos + 1 + n.content.size); return !n.isTextblock; });
+  vi.spyOn(B.view, 'hasFocus').mockReturnValue(true); // jsdom gives it none: a caret is sent only with it
+  B.view.dispatch(B.view.state.tr.setSelection(TextSelection.create(B.view.state.doc, ends[4]))); // where ProseMirror's own mapping goes wrong
+  await tick();
+  caret(A, 'the end', 7);
+  type(A, '!'); // the caret is mapped only when the last change was this person's own
+  A.b.presence.apply(B.b.presence.encodeAll());
+  await tick();
+  const plugin = A.view.state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!;
+  const drawn = () => (plugin.getState(A.view.state) as DecorationSet).find().map((d) => d.from);
+  expect(drawn()).toEqual([ends[4]]);
+  setQuery(A.view, 'the');
+  let after: number[] = [], moved = -1;
+  A.view.setProps({ dispatchTransaction: (tr) => { A.view.updateState(A.view.state.apply(tr)); if (tr.docChanged) { after = drawn(); moved = tr.mapping.map(ends[4]); } } });
+  expect(replaceAll(A.view, 'longer word')).toBeGreaterThan(200);
+  expect(after).toEqual([moved]);
 });
 
 it('syncs linked excerpts and their positions across edits and Loro undo', async () => {
