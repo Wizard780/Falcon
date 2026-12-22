@@ -214,6 +214,27 @@ function caret(b: Binding, peer: string) {
   return el;
 }
 
+const HEADS = ['tag', 'block', 'hat', 'pocket', 'analytic'];
+/** The heading above another peer's caret (their tag, else their block…), or ''. From the caret's place in the doc:
+ *  the page only draws the paragraphs near the screen. */
+export function peerHeading(state: EditorState, peer: string): string {
+  const carets = state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))?.getState(state) as DecorationSet | undefined;
+  // the binding gives its decorations no spec to look them up by: a caret is told by the element made for it (caret, above)
+  const at = carets?.find().find((d) => ((d as unknown as { type: { toDOM?: HTMLElement } }).type.toDOM)?.dataset?.peer === peer)?.from;
+  // past the end: a caret sent before its owner heard that its text was deleted here (the binding places it unchecked)
+  if (at === undefined || at < 0 || at > state.doc.content.size) return '';
+  const $at = state.doc.resolve(at);
+  for (let i = $at.depth ? $at.index(0) : $at.index(0) - 1; i >= 0; i--) {
+    const n = state.doc.child(i);
+    if (!HEADS.includes(n.attrs.style)) continue;
+    let t = '';
+    n.forEach((c) => { t += c.text ?? ''; }); // not textContent, which has a character for each picture and footnote
+    t = t.trim();
+    if (t) return t.length > 40 ? `${t.slice(0, 39)}…` : t;
+  }
+  return '';
+}
+
 /** The state `state` becomes in a live session: same doc and selection, Loro's sync, undo and carets in place of history. */
 export function liveState(state: EditorState, b: Binding, me: Peer): EditorState {
   (b.presence as Cursors).mine = me;
