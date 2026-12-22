@@ -174,6 +174,33 @@ describe('two editors through Loro', () => {
     expect(mm(A)).toContain('b2-B');
   });
 
+  it('a ragged table coming in is squared up once for everyone, also while either side deletes many paragraphs above it', async () => {
+    const cell = (t: string) => schema.nodes.table_cell.create({ colwidth: [200] }, P('normal', t));
+    const row = (...t: string[]) => schema.nodes.table_row.create(null, t.map(cell));
+    const lines = Array.from({ length: 12 }, (_, i) => P('normal', `line ${i}`));
+    for (const cutter of ['A', 'B'] as const) {
+      const s = await pair(schema.node('doc', null, [P('tag', 'Table card'), ...lines, schema.nodes.table.create(null, [row('a1', 'b1'), row('a2', 'b2')]), P('normal', 'after')]));
+      s.B.b.fixer = () => false; // A tidies remote changes; B leaves them to A
+      const other = s[cutter === 'A' ? 'B' : 'A'];
+      // a row added on one side and a column on the other leave the new row a cell short once both are in
+      caret(other, 'a2'); run(other, addRowAfter);
+      caret(s[cutter], 'b1'); run(s[cutter], addColumnAfter);
+      const { view } = s[cutter];
+      view.dispatch(view.state.tr.delete(posOf(view, 'line 1') - 1, posOf(view, 'line 9') - 1));
+      await flush(s.A, s.B);
+      expect(mm(s.B)).toBe(mm(s.A));
+      expect(s.B.b.doc.toJSON()).toEqual(s.A.b.doc.toJSON());
+      for (const side of [s.A, s.B]) {
+        const { doc } = side.view.state;
+        const t = doc.children.find((n) => n.type === schema.nodes.table)!;
+        const map = TableMap.get(t);
+        expect([map.width, map.height, map.problems]).toEqual([3, 3, null]);
+        expect(doc.textContent).not.toContain('line 5');
+        expect(valid(side)).toBe(true);
+      }
+    }
+  });
+
   it('footnotes: notes added and edited on both sides converge', async () => {
     const { A, B } = await pair(card());
     const note = (text: string) => schema.nodes.footnote.create({ content: [{ type: 'text', text }] });

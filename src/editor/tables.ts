@@ -4,12 +4,13 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import {
   CellSelection, TableMap, addColumnAfter, columnResizingPluginKey, addColumnBefore, addRowAfter, addRowBefore, columnResizing, deleteColumn, deleteRow,
-  deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, tableEditing, toggleHeaderRow,
+  deleteTable, findTable, goToNextCell, isInTable, mergeCells, selectedRect, setCellAttr, splitCell, toggleHeaderRow,
 } from 'prosemirror-tables';
 import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { READ_ALLOW_META, READ_EDIT, isReading } from './read';
 import { colWidths, schema } from './schema';
+import { quickTableEditing } from './table-editing';
 import { topSet } from './window';
 
 const T = schema.nodes;
@@ -422,7 +423,7 @@ export const tablePlugins: Plugin[] = [
   keepTableWidth,
   lineAfterTable,
   borderless,
-  tableEditing(),
+  quickTableEditing(),
   tableKeys,
   new Plugin({ view: (view) => new TableBar(view) }),
 ];
