@@ -213,6 +213,10 @@ export function useLiveSessions(h: LiveHost) {
         r.s.remove(peer);
         host.current.flash(`Removed ${named(m)}. They keep their copy`);
       },
+      where: (peer: string) => {
+        const id = held.current?.docId, view = id == null ? null : host.current.viewOf(id);
+        return view && mods.current ? mods.current[1].peerHeading(view.state, peer) : '';
+      },
     });
   }, [start, stop, invite, join]);
   useEffect(() => collab.onInvited((i, who) => {
@@ -344,22 +348,10 @@ export function LiveInvitesControl() {
   return <button className="st-btn" onClick={() => liveActions.open?.()}>{c.invites.length === 1 ? '1 invite…' : `${c.invites.length} invites…`}</button>;
 }
 
-const HEADS = ['tag', 'block', 'hat', 'pocket', 'analytic'];
-/** The heading above someone's caret on this screen (their tag, else their block…), from the page itself. */
-function whereIs(peer?: string): string {
-  if (!peer) return '';
-  const c = document.querySelector(`.ProseMirror .f-peer[data-peer="${peer}"]`);
-  let el = c?.closest('.ProseMirror > *') ?? null;
-  for (; el; el = el.previousElementSibling) {
-    const st = (el as HTMLElement).dataset.style;
-    if (st && HEADS.includes(st) && el.textContent?.trim()) { const t = el.textContent.trim(); return t.length > 40 ? `${t.slice(0, 39)}…` : t; }
-  }
-  return '';
-}
 /** "Econ Advantage · typing now", "Okafor 24 · idle 3 min" */
 function doing(m: Member, now: number): string {
   if (m.name === '…') return 'Joining…';
-  const bits = [whereIs(m.peer)];
+  const bits = [(m.peer && liveActions.where?.(m.peer)) ?? ''];
   if (m.at && now - m.at < TYPING_MS) bits.push('typing now');
   else if (m.at && now - m.at >= 60_000) bits.push(`idle ${Math.floor((now - m.at) / 60_000)} min`);
   if (m.host) bits.push('hosting');

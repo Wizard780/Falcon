@@ -9,8 +9,9 @@ import { insertIntoSpeech } from '../src/editor/speech';
 import { createState, createView, markMap, swapState } from '../src/editor/editor';
 import { falconKeys as K } from '../src/editor/keymap';
 import { schema } from '../src/editor/schema';
+import { readKey } from '../src/editor/read';
 import { leftSince, markOf, redo, undo, untouched } from '../src/editor/live-hooks';
-import { applyRemote, docOf, isLiveState, liveState, localState, narrowLoroReplace, newBinding, seed, type Binding } from '../src/collab/live-doc';
+import { applyRemote, docOf, isLiveState, liveState, localState, narrowLoroReplace, newBinding, peerHeading, seed, type Binding } from '../src/collab/live-doc';
 import { loroSyncPluginKey } from 'loro-prosemirror';
 
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
@@ -368,6 +369,48 @@ describe('a live doc going in and out of the editor', () => {
       expect(B.view.dom.querySelector('.f-peer')?.getAttribute('title')).toBe('Avery');
     } finally { errors.mockRestore(); }
     expect(host).toBeTruthy();
+  });
+
+  it("finds the heading above someone's caret from the doc, wherever they are: off screen, in a table, by a picture or a footnote", async () => {
+    const n = schema.nodes, cell = (t: string) => n.table_cell.create(null, P('normal', t));
+    const picture = n.paragraph.create(null, [schema.text('see '), n.image.create({ src: 'data:image/png;base64,AA==', width: 30, height: 20 })]);
+    const noted = n.paragraph.create({ style: 'tag' }, [schema.text('Noted'), n.footnote.create({ content: [] }), schema.text(' tag')]);
+    const special: Record<number, PMNode> = {
+      5: P('normal', 'body near'), 100: P('tag', 'Table tag'), 101: n.table.create(null, n.table_row.create(null, [cell('in a cell'), cell('b')])),
+      140: P('block', `Picture block ${'x'.repeat(40)}`), 142: picture, 180: P('analytic', 'Plain analytic'), 181: P('tag', ''), 184: P('normal', 'plain body'), 210: noted, 212: P('normal', 'last body'),
+    };
+    const { A, B } = await pair(n.doc.create(null, Array.from({ length: 240 }, (_, i) => special[i] ?? P(i ? 'normal' : 'hat', `Paragraph ${i}`))));
+    B.view.hasFocus = () => true; // the binding sends a caret only from a focused editor, and jsdom's never is
+    const blake = () => Object.keys(B.b.presence.getAll())[0]; // pair() renames the doc's peer after the caret store took its id
+    const go = async (text: string) => {
+      caret(B, text, 1);
+      A.b.presence.apply(B.b.presence.encodeAll());
+      await tick();
+      return peerHeading(A.view.state, blake());
+    };
+    const drawn = () => !!A.view.dom.querySelector('.f-peer');
+    expect(await go('body near')).toBe('Paragraph 0');
+    expect(drawn()).toBe(true);
+    for (const [text, heading] of [['in a cell', 'Table tag'], ['see ', `Picture block ${'x'.repeat(25)}…`], ['plain body', 'Plain analytic'], ['last body', 'Noted tag']]) {
+      expect(await go(text)).toBe(heading);
+      expect(drawn()).toBe(false); // off screen here: nothing in the page to read it from
+    }
+    A.view.dispatch(A.view.state.tr.setMeta(readKey, true));
+    expect(peerHeading(A.view.state, blake())).toBe('Noted tag');
+    expect(peerHeading(A.view.state, '999')).toBe('');
+  });
+
+  it('says nothing, and never throws, for a caret whose text was deleted here before its owner heard', async () => {
+    const { A, B } = await pair(schema.nodes.doc.create(null, [P('tag', 'A tag'), P('normal', 'body'), P('normal', 'the very last paragraph')]));
+    B.view.hasFocus = () => true;
+    caret(B, 'the very last', 5);
+    const late = B.b.presence.encodeAll(), blake = Object.keys(B.b.presence.getAll())[0];
+    for (const from of [posOf(A.view, 'the very last') - 1, 0]) { // their paragraph, then everything
+      A.view.dispatch(A.view.state.tr.delete(from, A.view.state.doc.content.size));
+      A.b.presence.apply(late);
+      await tick();
+      expect(() => peerHeading(A.view.state, blake)).not.toThrow();
+    }
   });
 
   it('two live docs in one editor, switched between, each keep to their own Loro doc', async () => {
