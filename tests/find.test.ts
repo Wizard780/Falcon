@@ -33,6 +33,22 @@ describe('find', () => {
     expect(visits(v)).toEqual(PARAS.map((p) => p[1]));
   });
 
+  it('finds the same letter by letter, back again, and in table cells as a first search of the whole word', () => {
+    const P = (t: string) => schema.node('paragraph', null, [schema.text(t)]), cell = (t: string) => schema.nodes.table_cell.create(null, [P(t), P('statistic')]);
+    const doc = () => schema.node('doc', null, [P('state of the state'), P('a stat, aaaa'), schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('state'), cell('none')])]), P('st st'), P('nothing')]);
+    const view = () => new EditorView(document.createElement('div'), { state: createState(doc()) });
+    const typed = view();
+    for (const q of ['s', 'st', 'sta', 'stat', 'state', 'stat', 'st', 'a', 'aa', 'aaa', 'zz', 'zzz', 'z', 'no', '']) {
+      const fresh = view(), at = (v: EditorView) => findInfo(v.state)!.matches.map((m) => [m.from, m.to]);
+      setQuery(typed, q);
+      setQuery(fresh, q);
+      expect(at(typed)).toEqual(at(fresh));
+      for (const [a, b] of at(typed)) expect(typed.state.doc.textBetween(a, b)).toBe(q);
+      const f = findInfo(typed.state)!, m = f.matches[f.order[f.index]];
+      if (m) expect([typed.state.selection.from, typed.state.selection.to]).toEqual([m.from, m.to]);
+    }
+  });
+
   it('ignores case and curly quotes', () => {
     const v = viewOf(PARAS);
     setQuery(v, '"nuclear"');
