@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('falcon', {
   openFile: () => ipcRenderer.invoke('falcon:open-file'),
   openPath: (p) => ipcRenderer.invoke('falcon:open-path', p),
   saveFile: (opts) => ipcRenderer.invoke('falcon:save-file', opts),
+  deflate: (bytes, stored) => ipcRenderer.invoke('falcon:deflate', bytes, stored === true),
+  sendPart: (id, bytes) => ipcRenderer.send('falcon:part', id, bytes),
   fileStat: (p) => ipcRenderer.invoke('falcon:file-stat', p),
   revealFile: (p) => ipcRenderer.invoke('falcon:reveal-file', p),
   saveCopyBeside: (opts) => ipcRenderer.invoke('falcon:save-copy-beside', opts),

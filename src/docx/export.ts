@@ -1,11 +1,15 @@
-import { zipSync, type Zippable } from 'fflate';
+import { deflateSync, zipSync, type Zippable } from 'fflate';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { TableMap } from 'prosemirror-tables';
 import { HIGHLIGHTS, DEEP_TURQUOISE_UNDER, colWidths, schema } from '../editor/schema';
 import { hasNoFootnotes } from '../editor/footnotes';
+import type { FalconBridge } from '../editor/host';
 import { STYLES_XML } from './styles';
+import { DEFLATE_END, crc32, joinCrc, storedBlocks, writeZip, type Entry, type Packed } from './zip';
 
 const te = new TextEncoder();
+/** The desktop app's native DEFLATE. Not through host.ts, which needs a page: scripts and workers load this file too. */
+const nativeDeflate = () => (globalThis as { falcon?: FalconBridge }).falcon?.deflate;
 const STORED = /\.(jpe?g|png|gif|webp)$/i;
 
 /** Paragraph style → Word style id (Verbatim uses the built-in headings for Pocket/Hat/Block/Tag). */
@@ -98,21 +102,30 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 
 /** What the whole package collects while parts are written: picture files and footnotes. */
 class Package {
-  media = new Map<string, { name: string; own: { w: number; h: number } | null }>(); // data URL -> its file under word/media/
+  media = new Map<string, { name: string; own: { w: number; h: number } | null; node: PMNode }>(); // data URL -> its file under word/media/
   files: Record<string, Uint8Array> = {};
   notes: string[] = []; // footnote XML; a note's id is its index + 1
   pics = 0; // drawing ids, unique across the file
   notesPart: Part | null = null;
 }
 
+type Numbered = { make: (part: Part) => string; xml: string };
 /** One XML part (document.xml or footnotes.xml) and the relationships (links, pictures) it numbers for itself. */
 class Part {
   rels = new Map<string, { id: string; type: string; target: string; external: boolean }>();
+  /** While a stretch of the document is written (buildRun): the pieces of XML in it that depend on what came before. */
+  log: Numbered[] | null = null;
   constructor(private first: number, readonly pkg: Package) {}
   rel(type: string, target: string, external: boolean): string {
     const key = `${type} ${target}`;
     if (!this.rels.has(key)) this.rels.set(key, { id: `rId${this.rels.size + this.first}`, type, target, external });
     return this.rels.get(key)!.id;
+  }
+  /** XML with a number the whole part shares (a link's id, a picture's, a footnote's), noted so it can be checked again. */
+  numbered(make: Numbered['make']): string {
+    const xml = make(this);
+    this.log?.push({ make, xml });
+    return xml;
   }
   relsXml(fixed = ''): string {
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -186,7 +199,7 @@ function pictureXml(node: PMNode, part: Part): string {
     if (!file) {
       const data = bytesOf(src);
       if (!data) return '';
-      file = { name: `image${pkg.media.size + 1}.${data.ext}`, own: imageSize(data.bytes) };
+      file = { name: `image${pkg.media.size + 1}.${data.ext}`, own: imageSize(data.bytes), node };
       pkg.media.set(src, file);
       pkg.files[`word/media/${file.name}`] = data.bytes;
     }
@@ -230,13 +243,13 @@ function runsXml(para: PMNode, part: Part): { xml: string; pure: boolean } {
     if (href !== open) {
       pure = false;
       if (open !== null) runs += '</w:hyperlink>';
-      if (href !== null) runs += `<w:hyperlink r:id="${part.rel('hyperlink', href, true)}">`;
+      if (href !== null) { const to = href; runs += `<w:hyperlink r:id="${part.numbered((p) => p.rel('hyperlink', to, true))}">`; }
       open = href;
     }
     if (n.isText) runs += `<w:r>${rPr(ms)}${runText(n.text!)}</w:r>`;
     else if (n.type.name === 'hard_break') runs += '<w:r><w:br/></w:r>';
-    else if (n.type.name === 'image') { pure = false; runs += pictureXml(n, part); }
-    else if (n.type.name === 'footnote') { pure = false; runs += footnoteRun(n, part); }
+    else if (n.type.name === 'image') { pure = false; runs += part.numbered((p) => pictureXml(n, p)); }
+    else if (n.type.name === 'footnote') { pure = false; runs += part.numbered((p) => footnoteRun(n, p)); }
   }
   if (open !== null) runs += '</w:hyperlink>';
   return { xml: runs, pure };
@@ -250,7 +263,7 @@ export function paragraphXml(para: PMNode, part: Part = newPart()): string {
   const ppr = (ps ? `<w:pStyle w:val="${ps}"/>` : '') + (indent ? `<w:ind w:left="${indent * 720}"/>` : '');
   const { xml, pure } = runsXml(para, part);
   const out = `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${xml}</w:p>`;
-  if (pure) paraXmlCache.set(para, out);
+  if (pure && !part.log) paraXmlCache.set(para, out); // a run keeps its XML compressed instead
   return out;
 }
 
@@ -390,34 +403,162 @@ const contentTypes = (exts: string[], notes: boolean) => `<?xml version="1.0" en
 const RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
 
-export function docToDocx(doc: PMNode): Promise<Uint8Array> {
+export async function docToDocx(doc: PMNode): Promise<Uint8Array> {
+  if (nativeDeflate()) {
+    try { return writeZip(await packedEntries(doc)); } catch { /* the page can still do it alone */ }
+  }
   return packageDoc(doc, typeof Worker !== 'undefined');
 }
 
-async function packageDoc(doc: PMNode, worker: boolean): Promise<Uint8Array> {
-  let hasNotes = false;
-  if (!hasNoFootnotes(doc)) {
-    doc.descendants((n) => { if (n.type.name === 'footnote') hasNotes = true; return !hasNotes; });
+// ---------- The desktop app: only what changed since the last save is written and compressed ----------
+
+/**
+ * A run of blocks with its XML compressed on its own (zip.ts). It's found again by its first block, and stands for as
+ * long as the document holds the same blocks and they'd get the same numbers.
+ */
+type Run = { nodes: PMNode[]; length: number; gap: boolean; log: Numbered[]; packed: Promise<Packed> };
+const runs = new WeakMap<PMNode, Run>();
+const picturePacks = new WeakMap<PMNode, Promise<Packed>>();
+/** XML in a run. Bigger compresses better, smaller makes a small edit cheaper: at this size the file grows by 0 to 2%. */
+const RUN_XML = 512 * 1024;
+const isTable = (n: PMNode) => n.type.name === 'table';
+
+function pack(bytes: Uint8Array, stored = false): Promise<Packed> {
+  const size = bytes.length; // the bytes themselves aren't kept
+  return nativeDeflate()!(bytes, stored).then((r) => ({ ...r, size }));
+}
+
+/** The run starting at block `i`, if it still holds. */
+function knownRun(doc: PMNode, i: number, gap: boolean, part: Part): Run | null {
+  const run = runs.get(doc.child(i));
+  if (!run || run.gap !== gap || i + run.nodes.length > doc.childCount) return null;
+  for (let k = 1; k < run.nodes.length; k++) if (doc.child(i + k) !== run.nodes[k]) return null;
+  const { pkg } = part, pics = pkg.pics, notes = pkg.notes.length;
+  if (run.log.every((x) => x.make(part) === x.xml)) return run;
+  // written again from here: links and files keep the ids they just got, these count up
+  pkg.pics = pics;
+  pkg.notes.length = notes;
+  return null;
+}
+
+/** `edited`: a run was here, so it may grow past the usual size to end where it did. */
+function buildRun(doc: PMNode, i: number, gap: boolean, part: Part, edited: boolean): Run {
+  const nodes: PMNode[] = [];
+  const log: Numbered[] = part.log = [];
+  let xml = '', prevTable = gap, most = edited ? RUN_XML * 1.5 : RUN_XML;
+  try {
+    for (; i < doc.childCount && xml.length < most; i++) {
+      const n = doc.child(i), table = isTable(n);
+      const next = nodes.length ? runs.get(n) : undefined;
+      if (next) {
+        // the next run, as it was before this edit: stop there, unless that leaves a crumb it has room for
+        if (xml.length > RUN_XML / 4 || xml.length + next.length > RUN_XML * 2) break;
+        runs.delete(n);
+        most = RUN_XML * 2;
+      }
+      if (table && prevTable) xml += '<w:p/>';
+      xml += table ? tableXml(n, part) : paragraphXml(n, part);
+      prevTable = table;
+      nodes.push(n);
+    }
+  } finally { part.log = null; }
+  const packed = pack(te.encode(xml));
+  const run = { nodes, length: xml.length, gap, log, packed };
+  packed.catch(() => { if (runs.get(nodes[0]) === run) runs.delete(nodes[0]); });
+  return run;
+}
+
+/** The parts of the .docx, compressed. `stop` (nobody is waiting): in small turns, and null once it says so. */
+async function packedEntries(doc: PMNode): Promise<Entry[]>;
+async function packedEntries(doc: PMNode, stop: () => boolean): Promise<Entry[] | null>;
+async function packedEntries(doc: PMNode, stop?: () => boolean): Promise<Entry[] | null> {
+  const hasNotes = holdsNotes(doc);
+  const pkg = new Package(), part = new Part(hasNotes ? 4 : 2, pkg);
+  const waits: Promise<Packed>[] = [];
+  let turn = performance.now(), prevTable = false, found = false; // the run before this one held
+  for (let i = 0; i < doc.childCount;) {
+    const gap = prevTable && isTable(doc.child(i));
+    let run = knownRun(doc, i, gap, part);
+    if (!run) {
+      run = buildRun(doc, i, gap, part, i > 0 ? found : runs.has(doc.child(0)));
+      runs.set(run.nodes[0], run);
+      found = false;
+      if (stop && waits.length) await waits[waits.length - 1]; // two at a time
+      if (stop) turn = 0;
+    } else found = true;
+    if (performance.now() - turn > 4) { await nextTurn(); turn = performance.now(); if (stop?.()) return null; } // a run that held can hold big pictures
+    waits.push(run.packed);
+    i += run.nodes.length;
+    prevTable = isTable(run.nodes[run.nodes.length - 1]);
   }
+  const entries: Entry[] = [];
+  for (const [name, v] of Object.entries(packageParts(pkg, part, hasNotes))) {
+    if (v === null) { // word/document.xml
+      const head = te.encode(docHead(doc)), tail = te.encode((prevTable ? '<w:p/>' : '') + DOC_TAIL);
+      const e: Entry = { name, size: head.length, crc: crc32(head), deflated: true, data: [storedBlocks(head)] };
+      for (const p of await Promise.all(waits)) { e.crc = joinCrc(e.crc, p.crc, p.size); e.size += p.size; e.data.push(p.data!); }
+      e.crc = joinCrc(e.crc, crc32(tail), tail.length); e.size += tail.length; e.data.push(storedBlocks(tail, true));
+      entries.push(e);
+    } else if (typeof v === 'string') {
+      const bytes = te.encode(v);
+      entries.push({ name, size: bytes.length, crc: crc32(bytes), deflated: true, data: [deflateSync(bytes, { level: 1 })] });
+    } else {
+      const { node } = [...pkg.media.values()].find((m) => name === `word/media/${m.name}`)!;
+      let packed = picturePacks.get(node);
+      if (!packed) {
+        picturePacks.set(node, (packed = pack(v, STORED.test(name))));
+        packed.catch(() => picturePacks.delete(node));
+        if (stop) { await packed; if (stop()) return null; }
+      }
+      const { size, crc, data } = await packed;
+      entries.push({ name, size, crc, deflated: !!data, data: data ? [data, DEFLATE_END] : [v] });
+    }
+  }
+  return entries;
+}
+
+/** Compress ahead what the next save of `doc` needs, while nothing else is going on. `stale` ends it early. */
+export async function warmDocx(doc: PMNode, stale: () => boolean): Promise<void> {
+  if (nativeDeflate()) await packedEntries(doc, stale).catch(() => { /* the save does it */ });
+}
+
+const nextTurn = () => {
+  const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  return s?.yield ? s.yield() : new Promise<void>((r) => setTimeout(r, 0)); // a chain of timeouts waits 4 ms each
+};
+
+function holdsNotes(doc: PMNode): boolean {
+  let found = false;
+  if (!hasNoFootnotes(doc)) doc.descendants((n) => { if (n.type.name === 'footnote') found = true; return !found; });
+  return found;
+}
+
+/** Every part of the package in its order, with null where document.xml goes. */
+function packageParts(pkg: Package, part: Part, hasNotes: boolean): Record<string, string | Uint8Array | null> {
+  const fixed = `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/>${hasNotes ? `<Relationship Id="rId2" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : ''}`;
+  const exts = [...new Set([...pkg.media.values()].map((m) => m.name.split('.').pop()!))];
+  const notes: Record<string, string> = hasNotes ? { 'word/footnotes.xml': footnotesXml(pkg.notes), 'word/settings.xml': SETTINGS } : {};
+  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = pkg.notesPart.relsXml();
+  return {
+    '[Content_Types].xml': contentTypes(exts, hasNotes),
+    '_rels/.rels': RELS,
+    'word/document.xml': null,
+    'word/_rels/document.xml.rels': part.relsXml(fixed),
+    'word/styles.xml': STYLES_XML,
+    ...notes,
+    ...pkg.files,
+  };
+}
+
+async function packageDoc(doc: PMNode, worker: boolean): Promise<Uint8Array> {
+  const hasNotes = holdsNotes(doc);
   // rId1 is styles.xml; with footnotes, rId2 and rId3 are footnotes.xml and settings.xml
   const pkg = new Package();
   const part = new Part(hasNotes ? 4 : 2, pkg);
   const useWorker = worker && doc.childCount >= 400;
   const docPart: string | Uint8Array = useWorker ? await documentXmlBytesAsync(doc, part) : documentXml(doc, part);
   const docLen = typeof docPart === 'string' ? docPart.length : docPart.byteLength;
-  const fixed = `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/>${hasNotes ? `<Relationship Id="rId2" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : ''}`;
-  const exts = [...new Set([...pkg.media.values()].map((m) => m.name.split('.').pop()!))];
-  const notes: Record<string, string | Uint8Array> = hasNotes ? { 'word/footnotes.xml': footnotesXml(pkg.notes), 'word/settings.xml': SETTINGS } : {};
-  if (pkg.notesPart?.rels.size) notes['word/_rels/footnotes.xml.rels'] = pkg.notesPart.relsXml();
-  const files: Record<string, string | Uint8Array> = {
-    '[Content_Types].xml': contentTypes(exts, hasNotes),
-    '_rels/.rels': RELS,
-    'word/document.xml': docPart,
-    'word/_rels/document.xml.rels': part.relsXml(fixed),
-    'word/styles.xml': STYLES_XML,
-    ...notes,
-    ...pkg.files,
-  };
+  const files = { ...packageParts(pkg, part, hasNotes), 'word/document.xml': docPart } as Record<string, string | Uint8Array>;
   // Pack medium/large files in one persistent worker so the window never freezes while saving
   if (worker && docLen >= ASYNC_ZIP_MIN) {
     // Transfer detaches the XML and image buffers, including on a worker error.
