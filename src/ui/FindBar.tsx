@@ -15,13 +15,15 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
   const [with_, setWith] = useState('');
   useEffect(() => onPrefs(() => setGroupedState(readSetting(findOrderSetting) === 'grouped')), []); // Import settings or Restore defaults
   useEffect(() => warmFind(view.state.doc), [view]);
-  // the letter shows first and the search runs right after that paint: in a big file it takes longer than a frame, and letters
-  // typed meanwhile share one. Anything that acts on the matches runs it first; a bar that closed drops it (another file may show)
+  // the letter shows first and the search runs right after that paint: in a big file it takes longer than a frame.
+  // Anything that acts on the matches or leaves the box runs it first, and so does the next letter: each search starts from the
+  // match before it. A bar that went away drops it (another file may show)
   const waiting = useRef<string | null>(null);
   const searchNow = () => { const q = waiting.current; waiting.current = null; if (q !== null) setQuery(view, q, grouped); };
   const type = (q: string) => {
-    if (waiting.current === null) requestAnimationFrame(() => setTimeout(searchNow));
+    searchNow();
     waiting.current = q;
+    requestAnimationFrame(() => setTimeout(searchNow));
   };
   useEffect(() => () => { waiting.current = null; }, [view]);
   // a key asked for the replace row or position order: take the request (now, and while open)
@@ -37,7 +39,7 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const order = (g: boolean) => { searchNow(); setGroupedState(g); setGrouped(view, g); };
-  const close = () => { waiting.current = null; clearFind(view); onClose(); view.focus(); };
+  const close = () => { searchNow(); clearFind(view); onClose(); view.focus(); };
   const f = findInfo(view.state);
   const count = f && f.query ? (f.matches.length ? `${f.index + 1}/${f.matches.length}` : 'No results') : '';
   const LOCKED = 'An AI edit is working on some of those matches. Try again in a moment.';
@@ -60,7 +62,7 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
       <div className="fb-row">
         <SvgIcon name="search" />
         <input ref={inputRef} placeholder="Find" defaultValue={f?.query ?? ''}
-          onChange={(e) => type(e.target.value)}
+          onChange={(e) => type(e.target.value)} onBlur={searchNow}
           onKeyDown={(e) => keys(e, (shift) => next(shift ? -1 : 1))} />
         <span className="count">{count}</span>
         {btn(grouped ? 'Grouped by type: headings, then tags, analytics, undertags, cites, then text. Click to go in order from the cursor' : 'In order from the cursor. Click to group by type',
