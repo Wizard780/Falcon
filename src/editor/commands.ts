@@ -494,6 +494,7 @@ export function condense(mode: CondenseMode): Command {
       return true;
     });
     if (!paras.length) return false;
+    if (!dispatch) return true; // the menus only ask if it can run
 
     const tr = state.tr;
     // collapse whitespace inside each paragraph; paragraphs last to first, and edits within one last to first,
