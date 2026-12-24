@@ -440,6 +440,25 @@ describe('far paragraphs are empty placeholders', () => {
   });
 
   // One far block built for real and skipped by content-visibility makes Select All quadratic (window.ts)
+  it('an edit over the whole file keeps every far element, at the height a new one would get', () => {
+    for (const n of [300, 1100]) {
+      const doc = paras(n, (i) => p(`para ${i} `.repeat(1 + (i % 40)), i % 25 ? 'normal' : 'tag')), v = view(doc);
+      const far = Array.from({ length: n }, (_, i) => i).filter((i) => isFar(v, i)), els = far.map((i) => kid(v, i));
+      // smaller text and a word more in every paragraph: marks and text both change, and every far height with them
+      const tr = v.state.tr, at = startsOf(doc);
+      for (let i = n - 1; i >= 0; i--) tr.insert(at[i] + 1, schema.text('word '));
+      tr.addMark(0, tr.doc.content.size, schema.marks.size.create({ pt: 22 }));
+      v.dispatch(tr);
+      expect(far.every((i, k) => kid(v, i) === els[k])).toBe(true);
+      const fresh = view(v.state.doc);
+      expect(Array.from(v.dom.children, (e) => (e as HTMLElement).style.height)).toEqual(Array.from(fresh.dom.children, (e) => (e as HTMLElement).style.height));
+      expect(v.dom.innerHTML).toBe(fresh.dom.innerHTML);
+      // near again: drawn with the new text
+      v.dispatch(v.state.tr.setMeta(windowKey, { from: 200, to: 240 }));
+      expect(kid(v, 210).textContent).toBe(v.state.doc.child(210).textContent);
+    }
+  });
+
   it('builds no far block, whatever it holds: tables, pictures, footnotes and breaks are placeholders too', () => {
     const n = schema.nodes, broken = n.paragraph.create(null, [schema.text('a'), n.hard_break.create(), schema.text('b')]);
     const picture = n.paragraph.create(null, n.image.create({ src: 'data:image/png;base64,AA==', width: 300, height: 200 }));

@@ -148,8 +148,23 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
   const height = heightOf(node, view), grouped = view.state.doc.childCount >= GROUP_MIN;
   // ProseMirror can reuse this same DOM node when crossing the grouping threshold.
   if (!grouped) { el.classList.remove('f-folded'); el.style.height = height + 'px'; }
-  placeholders.set(el, { height, lead: el, offset: 0, total: grouped ? 0 : height });
-  return { dom: el, update: (n, d) => n === node && !isNear(d) };
+  const p: Placeholder = { height, lead: el, offset: 0, total: grouped ? 0 : height };
+  placeholders.set(el, p);
+  let cur = node;
+  return {
+    dom: el,
+    // An edit that keeps the paragraph's look (its text or marks changed) only changes the height. Building every far
+    // paragraph's element again was most of the time underlining a big file, or undoing that.
+    update(n, d) {
+      if (isNear(d) || (n !== cur && !(n.isTextblock && n.sameMarkup(cur)))) return false;
+      if (n === cur) return true;
+      cur = n;
+      p.height = heightOf(n, view);
+      // in a big file groupPlaceholders lays out every group between the changed ends
+      if (view.state.doc.childCount < GROUP_MIN) { p.total = p.height; el.style.height = p.height + 'px'; }
+      return true;
+    },
+  };
 }
 
 /** Begin and end on body text so margins at the edges still collapse in the browser. A
@@ -460,8 +475,9 @@ export const windowPlugin = new Plugin<Win>({
       if (w) return decorate(state, w.from, w.to);
       const before = readKey.getState(prev)?.visible, after = readKey.getState(state)?.visible;
       if (before === after && !tr.docChanged) return v;
-      // Fast path for ordinary in-paragraph typing/marking outside Read mode: mapped node decos remain intact
-      if (before === after && !after && isInlineOnly(tr, prev.doc)) return { ...v, decos: v.decos.map(tr.mapping, tr.doc) };
+      // Fast path for ordinary in-paragraph typing/marking outside Read mode: the same paragraphs stay marked. Made again,
+      // not mapped: mapping gives a plain DecorationSet, which searches every mark for every paragraph of the file
+      if (before === after && !after && isInlineOnly(tr, prev.doc)) return decorate(state, v.from, v.to);
       const { from, to } = tr.docChanged ? remark(tr, v) : v;
       // Don't build a sparse Read window's entire contents when leaving Read.
       return decorate(state, from, before && !after ? Math.min(to, from + FIRST) : to);
