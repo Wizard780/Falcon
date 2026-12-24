@@ -259,7 +259,8 @@ describe('find bar: a letter shows before its search runs', () => {
     const input = el.querySelector('input')!;
     const type = (q: string) => { input.value = q; input.dispatchEvent(new Event('input', { bubbles: true })); };
     const key = (k: string) => input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
-    return { view, input, show, type, key, at: (v = view) => v.state.selection.$from.parent.textContent, close: () => { root.unmount(); el.remove(); view.destroy(); } };
+    const order = () => act(() => { el.querySelector('.fb-txt')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); });
+    return { view, input, show, type, key, order, at: (v = view) => v.state.selection.$from.parent.textContent, close: () => { root.unmount(); el.remove(); view.destroy(); } };
   };
   const later = () => new Promise((r) => setTimeout(r, 80));
 
@@ -297,6 +298,16 @@ describe('find bar: a letter shows before its search runs', () => {
     f.view.dispatch(f.view.state.tr.setSelection(TextSelection.atStart(f.view.state.doc)));
     await later();
     expect(f.at()).toBe('plain'); // the click's caret stays
+    f.close();
+  });
+  it('changing the order between two letters keeps the new order', async () => {
+    const f = await open();
+    f.type('s');
+    f.order();
+    const now = findInfo(f.view.state)!.grouped;
+    f.type('st');
+    await later();
+    expect([findInfo(f.view.state)!.query, findInfo(f.view.state)!.grouped]).toEqual(['st', now]);
     f.close();
   });
   it('never searches a file switched to meanwhile', async () => {

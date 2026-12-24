@@ -798,7 +798,10 @@ export function App() {
       ? sc.scrollTop + blockRect(el).top - sc.getBoundingClientRect().top - anchor.offset
       : scroll;
   };
+  /** Leave the find box, which runs the search still waiting on its last letter: on the file it was typed for, before that file goes. */
+  const settleFind = () => { if (findRef.current && document.activeElement === findRef.current) findRef.current.blur(); };
   const holdView = (v: EditorView, sc: HTMLElement | null): Held => {
+    if (v === viewRef.current) settleFind();
     if (findInfo(v.state)?.query) clearFind(v);
     saveAnchor(v, sc);
     return { state: v.state, scroll: sc?.scrollTop ?? 0 };
@@ -806,6 +809,7 @@ export function App() {
   /** Put `state` in the editor as document `id`. The caller has already stashed the outgoing doc. */
   const show = useCallback((id: number, state: EditorState, scroll: number) => {
     const v = viewRef.current!;
+    settleFind();
     stopScroll();
     swapState(v, state);
     lastDocs.current.set(v, v.state.doc);
@@ -869,6 +873,7 @@ export function App() {
     if (maxRef.current !== null && maxRef.current !== id) setMax(null);
     if (viewRef.current !== p.view) {
       const old = viewRef.current;
+      settleFind();
       if (old && !old.isDestroyed && findInfo(old.state)?.query) clearFind(old); // find belongs to the file it searched
       setFindOpen(false);
       stopScroll();

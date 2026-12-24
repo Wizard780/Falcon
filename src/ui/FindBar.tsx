@@ -18,11 +18,11 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
   // the letter shows first and the search runs right after that paint: in a big file it takes longer than a frame.
   // Anything that acts on the matches or leaves the box runs it first, and so does the next letter: each search starts from the
   // match before it. A bar that went away drops it (another file may show)
-  const waiting = useRef<{ view: EditorView; q: string } | null>(null); // with its view: the last view's timer can still fire
-  const searchNow = () => { const w = waiting.current; waiting.current = null; if (w) setQuery(w.view, w.q, grouped); };
+  const waiting = useRef<{ view: EditorView; q: string; grouped: boolean } | null>(null); // with its view and order: an earlier timer can still fire
+  const searchNow = () => { const w = waiting.current; waiting.current = null; if (w && !w.view.isDestroyed) setQuery(w.view, w.q, w.grouped); };
   const type = (q: string) => {
     searchNow();
-    waiting.current = { view, q };
+    waiting.current = { view, q, grouped };
     requestAnimationFrame(() => setTimeout(searchNow));
   };
   useEffect(() => () => { waiting.current = null; }, [view]);
