@@ -25,7 +25,6 @@ import {
   type HistoryStats,
   type HistoryVersionKind,
   type HistoryVersionMeta,
-  type Parts,
 } from './host';
 import { COMMA, blockJson, sendPieces, stepsJson, utf8, type Pieces, type Sending } from './json-bytes';
 import { P, onPrefs, pref } from './prefs';
@@ -587,6 +586,11 @@ const cancelIdle = (h: number) => {
   else clearTimeout(h);
 };
 
+/** `begin` sends it in turns, `finish` sends all of it before returning, `cancel` forgets it. Each does nothing the second time. */
+type Baseline = { begin: () => void; finish: () => void; cancel: () => void };
+/** A big file just opened: its first paint and layout go before its baseline. */
+const BASELINE_MS = 1000;
+
 type TrackedDoc = {
   docKey: string;
   name: string;
@@ -602,6 +606,10 @@ type TrackedDoc = {
   journalTimer: number;
   snapshotTimer: number;
   snapshotting: boolean;
+  /** the opened file's first snapshot, until it's written: it waits for the page to be quiet, or for the first edit */
+  baseline: Baseline | null;
+  /** the doc as it is now, from the last edit's caller */
+  getDoc: (() => PMNode | null) | null;
   /** Save As moved the file: the key its history is moving to. `docKey` stays the old one until `rekey()` lands. */
   rekeyTo: string | null;
   /** the pending idle Save callback, cancelled on close */
@@ -656,7 +664,13 @@ export class HistoryManager {
       entry.saveIdle = 0;
       entry.autoIdle = 0;
       this.takePending(entry);
+      this.dropBaseline(entry);
     }
+  }
+
+  private dropBaseline(entry: TrackedDoc) {
+    entry.baseline?.cancel();
+    entry.baseline = null;
   }
 
   /** Every step not in the journal yet, off the queue and off the batch on its way. */
@@ -703,6 +717,8 @@ export class HistoryManager {
       journalTimer: 0,
       snapshotTimer: 0,
       snapshotting: false,
+      baseline: null,
+      getDoc: null,
       rekeyTo: null,
       saveIdle: 0,
       autoIdle: 0,
@@ -722,10 +738,11 @@ export class HistoryManager {
    */
   async onOpen(docId: number, doc: PMNode, info: DocInfo, getDoc?: () => PMNode | null): Promise<CrashRecoveryHit | null> {
     this.closed.delete(docId);
-    const docKey = this.ensure(docId, info);
+    const docKey = this.ensure(docId, info), entry = this.docs.get(docId)!;
     if (!pref(P.versionHistory)) return null;
     const backend = getHistoryBackend();
     if (!backend) return null;
+    const asOpened = getDoc?.() ?? doc; // every edit from here on is queued as steps on this
 
     let recoveryHit: CrashRecoveryHit | null = null;
     try {
@@ -761,11 +778,66 @@ export class HistoryManager {
 
     // 2. Snapshot baseline of the opened file (deduplicated automatically on disk if unchanged): the doc as it is now,
     // so edits typed while the journal was read are in the base rather than lost
+    if (inTurns(backend) && asOpened.content.size > IN_TURNS) {
+      if (this.docs.get(docId) === entry && pref(P.versionHistory) && !entry.baseVersionId && !entry.snapshotting) this.baseline(docId, entry, backend, asOpened, getDoc ?? null, info);
+      return recoveryHit;
+    }
     try {
       await this.snapshotNow(docId, getDoc ?? doc, info, 'open');
     } catch { /* ignore */ }
 
     return recoveryHit;
+  }
+
+  /**
+   * A big file's baseline, once the page is quiet or at the first edit, whichever comes first. It's the file as it was
+   * opened: edits typed before it's written stay queued (nothing is journaled without a base) and follow it.
+   */
+  private baseline(docId: number, entry: TrackedDoc, backend: HistoryBridge, asOpened: PMNode, getDoc: (() => PMNode | null) | null, info: DocInfo) {
+    let timer = 0, idle = 0, sending: Sending | null = null, begun = false;
+    const begin = () => {
+      if (begun) return;
+      begun = true;
+      clearTimeout(timer);
+      cancelIdle(idle);
+      // the queued steps have to lead from it to the doc as it is; if anything changed the doc without being recorded, the base is the doc as it is
+      let doc = asOpened;
+      const now = getDoc?.() ?? null, queued = entry.pendingSteps;
+      const led = queued.reduce<PMNode | null>((d, step) => { try { return d && step.apply(d).doc; } catch { return null; } }, doc);
+      if (now && led !== now && !led?.eq(now)) { doc = now; this.takePending(entry); }
+      const sent = this.send(backend, doc, { docKey: entry.docKey, docName: info.name || 'Untitled', filePath: info.path, kind: 'open', clearJournal: true });
+      sending = sent.sending;
+      sent.res.then((res) => {
+        if (entry.baseline !== self) return; // a later snapshot is the base
+        entry.baseline = null;
+        entry.baseVersionId = res.version.id;
+        entry.lastSnapshotAt = Date.now();
+        entry.dirtySinceSnapshot = entry.pendingSteps.length > 0;
+        this.writeJournal(docId);
+      }, () => { if (entry.baseline === self) entry.baseline = null; }); // the next edit's snapshot becomes the base
+    };
+    const self: Baseline = {
+      begin,
+      finish: () => { begin(); sending?.finish(); },
+      cancel: () => { begun = true; clearTimeout(timer); cancelIdle(idle); sending?.cancel(); },
+    };
+    entry.baseline = self;
+    if (entry.pendingSteps.length) begin();
+    else timer = window.setTimeout(() => { idle = whenIdle(begin); }, BASELINE_MS);
+  }
+
+  /** Send a snapshot: a big doc in turns, a small one whole. The request goes out in the same turn as its last piece. */
+  private send(backend: HistoryBridge, doc: PMNode, req: Omit<HistorySnapshotReq, 'doc' | 'mediaRefs' | 'media' | 'words' | 'paras'>): { res: ReturnType<HistoryBridge['snapshot']>; sending: Sending | null } {
+    const ask = (packed: { doc: unknown; mediaRefs: string[]; media: Record<string, string> }, words: number) => backend.snapshot({
+      ...req, ...packed, words, paras: doc.childCount, media: Object.keys(packed.media).length ? packed.media : undefined,
+    });
+    if (!inTurns(backend) || doc.content.size <= IN_TURNS) return { res: ask(packDocForHistory(doc, this.sentMedia), quickWordCount(doc)), sending: null };
+    const out = { words: 0, mediaRefs: [] as string[], media: {} };
+    let sending!: Sending;
+    const res = new Promise<Awaited<ReturnType<HistoryBridge['snapshot']>>>((resolve) => {
+      sending = sendPieces(historyPieces(doc, this.sentMedia, out), (parts) => resolve(ask({ doc: parts, mediaRefs: out.mediaRefs, media: out.media }, out.words)));
+    });
+    return { res, sending };
   }
 
   /**
@@ -790,6 +862,8 @@ export class HistoryManager {
     entry.stepsSinceSnapshot += edits;
     entry.dirtySinceSnapshot = true;
     entry.lastEditAt = Date.now();
+    entry.getDoc = getDoc;
+    entry.baseline?.begin();
 
     // Flush journal batch if queue is large or after short debounce
     if (Math.max(edits, entry.pendingSteps.length) >= JOURNAL_BATCH_FLUSH) {
@@ -844,15 +918,20 @@ export class HistoryManager {
   /** Flush all open tabs' pending journals synchronously on pagehide/beforeunload. */
   flushAllJournals() {
     if (!pref(P.versionHistory)) return;
-    for (const docId of this.docs.keys()) {
+    for (const [docId, entry] of this.docs) {
       this.flushJournal(docId);
+      if (!entry.baseline) continue;
+      entry.baseline.finish();
+      // no answer will come back to journal against: what was typed goes in a version of its own, right behind it
+      const doc = entry.pendingSteps.length ? entry.getDoc?.() : null;
+      if (doc) this.send(getHistoryBackend()!, doc, { docKey: entry.docKey, docName: entry.name, filePath: entry.path, kind: 'auto', clearJournal: true }).res.catch(() => {});
     }
   }
 
   private maybeAutoSnapshot(docId: number, getDoc: () => PMNode | null, getInfo: () => DocInfo) {
     if (!pref(P.versionHistory)) return;
     const entry = this.docs.get(docId);
-    if (!entry || !entry.dirtySinceSnapshot || entry.snapshotting) return;
+    if (!entry || !entry.dirtySinceSnapshot || entry.snapshotting || entry.baseline) return;
     const doc = getDoc();
     if (!doc) return;
 
@@ -897,6 +976,8 @@ export class HistoryManager {
     // typed while the snapshot is written queues against it (flushJournal waits while `snapshotting`)
     const doc = typeof docOrGet === 'function' ? docOrGet() : docOrGet;
     if (!doc) return null;
+    entry.baseline?.finish(); // the file as it was opened goes in first
+    entry.baseline = null;
     entry.snapshotting = true;
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
@@ -904,30 +985,7 @@ export class HistoryManager {
     const gen = entry.baseGen;
 
     try {
-      let packed: { doc: unknown; mediaRefs: string[]; media: Record<string, string> }, words: number;
-      if (inTurns(backend) && doc.content.size > IN_TURNS) {
-        const out = { words: 0, mediaRefs: [] as string[], media: {} };
-        const parts = await new Promise<Parts>((sent) => { sendPieces(historyPieces(doc, this.sentMedia, out), sent); });
-        packed = { ...out, doc: parts };
-        words = out.words;
-      } else {
-        packed = packDocForHistory(doc, this.sentMedia);
-        words = quickWordCount(doc);
-      }
-      const res = await backend.snapshot({
-        docKey,
-        docName: info.name || 'Untitled',
-        filePath: info.path,
-        kind,
-        name: customName,
-        words,
-        paras: doc.childCount,
-        summary,
-        doc: packed.doc,
-        mediaRefs: packed.mediaRefs,
-        media: Object.keys(packed.media).length ? packed.media : undefined,
-        clearJournal: true,
-      });
+      const res = await this.send(backend, doc, { docKey, docName: info.name || 'Untitled', filePath: info.path, kind, name: customName, summary, clearJournal: true }).res;
       // the version was deleted / history cleared while it was written: it can't be a base
       if (gen === entry.baseGen) entry.baseVersionId = res.version.id;
       entry.lastSnapshotAt = Date.now();
@@ -962,6 +1020,7 @@ export class HistoryManager {
     this.ensure(docId, newInfo, prevKey ?? nextKey);
     const entry = this.docs.get(docId)!;
     if (prevKey && prevKey !== nextKey) {
+      entry.baseline?.finish();
       this.flushJournal(docId); // what's queued goes in under the key its base lives at
       entry.rekeyTo = nextKey;
     }
@@ -998,6 +1057,8 @@ export class HistoryManager {
     entry.saveIdle = 0;
     entry.autoIdle = 0;
     this.takePending(entry); // a batch landing after the journal is cleared would bring it back
+    entry.baseline?.begin(); // still worth having; nothing waits for it
+    entry.baseline = null;
     this.docs.delete(docId);
     this.closed.add(docId);
     const backend = getHistoryBackend();
@@ -1011,6 +1072,7 @@ export class HistoryManager {
   async list(docId: number, info: DocInfo): Promise<HistoryListResult> {
     const docKey = this.ensure(docId, info);
     const backend = getHistoryBackend();
+    this.docs.get(docId)?.baseline?.finish(); // it belongs in the list
     if (!backend) return { docKey, name: info.name, path: info.path, versions: [], journal: null, totalBytes: 0 };
     return backend.list(docKey);
   }
@@ -1047,6 +1109,7 @@ export class HistoryManager {
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
     const hadPending = this.takePending(entry).length > 0;
+    this.dropBaseline(entry);
     entry.baseVersionId = null;
     entry.baseGen++;
     // steps queued since then are in the doc the next snapshot captures; any steps make it due right away

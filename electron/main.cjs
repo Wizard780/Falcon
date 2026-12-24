@@ -932,7 +932,7 @@ debateStore = registerDebateIpc(ipcMain, {
 }).store;
 
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
-const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData'), takeParts });
+const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData'), takeParts, collectSoon });
 
 async function drainRecovery() {
   while (true) {

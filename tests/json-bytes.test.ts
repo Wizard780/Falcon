@@ -88,14 +88,17 @@ it('sends in turns, all of it at once when the page goes away, and nothing once 
   expect(parts.size).toBe(0);
 });
 
-/** An open file with a base snapshot, and everything typed journaled. */
-async function open() {
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** An open file, with its base snapshot written unless `baseline` is false, and everything typed journaled. */
+async function open(baseline = true) {
   const m = new HistoryManager(), info = { name: 'A', path: '/x/a.docx' }, key = docKeyForPath(info.path);
   let state = EditorState.create({ doc: sample(), plugins: [history()] });
-  await m.onOpen(1, state.doc, info);
+  const opened = state.doc;
+  await m.onOpen(1, opened, info, () => state.doc);
+  if (baseline) { await m.list(1, info); await tick(); }
   const run = (tr: Transaction) => { state = state.apply(tr); m.recordTransaction(1, tr, () => state.doc, () => info); };
   const replay = async (): Promise<PMNode> => { await store.drain(); const j = await store.loadJournal(key); return replayJournal(unpackDocFromHistory(j.baseDoc, j.baseMedia), j.batches).doc; };
-  return { m, info, key, run, replay, get state() { return state; } };
+  return { m, info, key, opened, run, replay, get state() { return state; }, set state(s) { state = s; } };
 }
 
 it('journals a step as big as the doc without holding the key up, in order with what is typed after it', async () => {
@@ -137,5 +140,78 @@ it('a snapshot takes over a batch still on its way, and closing drops it', async
   await new Promise((r) => setTimeout(r, 50));
   await store.drain();
   expect(await store.loadJournal(f.key)).toBeNull();
+  f.m.destroy();
+});
+
+const versions = async (f: Awaited<ReturnType<typeof open>>) => {
+  await store.drain();
+  const { versions: list } = await store.list(f.key), out: { kind: string; doc: PMNode }[] = [];
+  for (const v of list) { const x = await store.load(f.key, v.id); out.push({ kind: v.kind, doc: unpackDocFromHistory(x.doc, x.media) }); }
+  return out;
+};
+
+it('writes the baseline once the page is quiet, not while the file opens', async () => {
+  const f = await open(false);
+  await tick(200);
+  expect(log).toEqual([]);
+  await vi.waitFor(() => expect(log).toEqual(['snapshot']), 4000);
+  await tick(50);
+  const [v] = await versions(f);
+  expect(v.kind).toBe('open');
+  expect(v.doc.eq(f.opened)).toBe(true);
+  f.m.destroy();
+});
+
+it('an edit before the baseline was written: the file as opened is the base, and the edit is journaled on it', async () => {
+  const f = await open(false);
+  f.run(f.state.tr.insertText('early ', 2));
+  f.run(f.state.tr.delete(40, 900));
+  await vi.waitFor(() => expect(log).toEqual(['snapshot', 'journal']), 900); // the edit started it, and followed it
+  f.run(f.state.tr.insertText('and more ', 2));
+  await tick(50);
+  f.m.flushJournal(1); // (the crash comes after the usual pause)
+  expect(log).toEqual(['snapshot', 'journal', 'journal']);
+  expect((await f.replay()).eq(f.state.doc)).toBe(true);
+  expect((await versions(f)).map((v) => [v.kind, v.doc.eq(f.opened)])).toEqual([['open', true]]);
+  // the next session finds it
+  const next = new HistoryManager(), hit = await next.onOpen(2, f.opened, f.info);
+  expect(hit?.appliedSteps).toBe(3);
+  expect((await versions(f))[0].doc.eq(f.state.doc)).toBe(true);
+  f.m.destroy(); next.destroy();
+});
+
+it('quitting before the baseline was written keeps the file as opened and what was typed', async () => {
+  const f = await open(false);
+  f.run(f.state.tr.insertText('early ', 2));
+  f.m.flushAllJournals(); finishSending(); // pagehide
+  expect(log).toEqual(['snapshot', 'snapshot']); // both gone before it returns
+  const [typed, opened] = await versions(f);
+  expect(typed.doc.eq(f.state.doc)).toBe(true);
+  expect(opened.kind).toBe('open');
+  expect(opened.doc.eq(f.opened)).toBe(true);
+  f.m.destroy();
+});
+
+it('saving or naming before the baseline was written puts the file as opened under it', async () => {
+  const f = await open(false);
+  f.run(f.state.tr.insertText('early ', 2));
+  await f.m.snapshotNow(1, () => f.state.doc, f.info, 'save');
+  f.run(f.state.tr.insertText('later ', 2));
+  f.m.flushJournal(1);
+  expect((await versions(f)).map((v) => v.kind)).toEqual(['save', 'open']);
+  expect((await versions(f))[1].doc.eq(f.opened)).toBe(true);
+  expect((await f.replay()).eq(f.state.doc)).toBe(true);
+  f.m.destroy();
+});
+
+it('a change nothing recorded makes the doc as it is the baseline', async () => {
+  const f = await open(false);
+  f.state = f.state.apply(f.state.tr.insertText('unseen ', 2));
+  f.run(f.state.tr.insertText('seen ', 2));
+  await vi.waitFor(() => expect(log).toEqual(['snapshot']), 900);
+  f.run(f.state.tr.insertText('next ', 2));
+  await tick(50);
+  f.m.flushJournal(1);
+  expect((await f.replay()).eq(f.state.doc)).toBe(true);
   f.m.destroy();
 });
