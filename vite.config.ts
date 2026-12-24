@@ -54,6 +54,7 @@ export default defineConfig({
     target: 'es2022',
     modulePreload: { polyfill: false },
     cssMinify: true,
+    license: { fileName: 'licenses.md' }, // the bundled libraries' notices ship with the app
   },
   server: { port: 5173, strictPort: true },
 });

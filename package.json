@@ -72,6 +72,9 @@
       "!node_modules/@anthropic-ai/sdk/src",
       "!node_modules/@anthropic-ai/sdk/**/*.mjs"
     ],
+    "extraResources": [
+      { "from": "node_modules", "to": "font-licenses", "filter": ["@fontsource*/*/LICENSE"] }
+    ],
     "directories": {
       "output": "release"
     },
