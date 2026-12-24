@@ -10,7 +10,7 @@ import type { Step } from 'prosemirror-transform';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bulkMarks } from '../src/editor/bulk-marks';
 import { bridge, type HistoryBridge } from '../src/editor/host';
-import { finishSending, sendPieces, stepsJson, type Pieces } from '../src/editor/json-bytes';
+import { copies, finishSending, sendPieces, stepsJson, type Pieces } from '../src/editor/json-bytes';
 import { P, resetPrefs, setPref } from '../src/editor/prefs';
 import { schema } from '../src/editor/schema';
 import { HistoryManager, docKeyForPath, historyPieces, packDocForHistory, quickWordCount, replayJournal, unpackDocFromHistory } from '../src/editor/version-history';
@@ -270,5 +270,22 @@ it('a send that throws says so and sends nothing', async () => {
   finishSending(); finishSending();
   expect(failed).toHaveBeenCalledTimes(1);
   expect(done).not.toHaveBeenCalled();
+  expect(parts.size).toBe(0);
+});
+
+it('crash copies asked for faster than they can be sent still land, the newest last', async () => {
+  const landed: number[] = [], c = copies((p) => { landed.push(take((p as { parts: number }).parts)[0][0]); });
+  const copy = function* (n: number): Pieces { for (let i = 0; i < 6; i++) yield new Uint8Array(1024 * 1024).fill(n); };
+  for (let n = 1; n <= 12; n++) { c.send(copy(n)); await tick(5); } // each takes longer than the gap between them
+  expect(landed.length).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(landed.at(-1)).toBe(12), 2000);
+  expect(landed).toEqual([...landed].sort((a, b) => a - b));
+  // the page going away sends the newest at once; turning recovery off sends nothing more
+  landed.length = 0;
+  c.send(copy(20)); c.send(copy(21)); c.finish();
+  expect(landed).toEqual([21]);
+  c.send(copy(30)); c.send(copy(31)); c.cancel();
+  await tick(50);
+  expect(landed).toEqual([21]);
   expect(parts.size).toBe(0);
 });

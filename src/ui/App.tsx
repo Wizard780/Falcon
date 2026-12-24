@@ -13,7 +13,7 @@ import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
 import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
-import { finishSending, sendPieces, type Sending } from '../editor/json-bytes';
+import { copies, finishSending } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
@@ -189,11 +189,9 @@ function autosave(list: Backup[]): boolean {
   if (disk.length) writeDisk(disk, list); else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
 }
-let diskCopy: Sending | null = null; // the copy on its way to the desktop app
+const diskCopy = copies((parts) => bridge.recovery!.write(parts)); // on its way to the desktop app; the file keeps the last whole copy until then
 function writeDisk(disk: Backup[], list: Backup[]) {
-  const { write } = bridge.recovery!;
-  diskCopy?.cancel(); // this one has everything it had; the file keeps the last whole copy until then
-  if (bridge.sendPart) diskCopy = sendPieces(diskPieces(disk, list), write); else write(packDisk(disk, list));
+  if (bridge.sendPart) diskCopy.send(diskPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
   diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
@@ -201,7 +199,7 @@ function clearStorage() {
   if (!windowSlot) localStorage.removeItem(AUTOSAVE_KEY);
 }
 function clearDisk() {
-  diskCopy?.cancel();
+  diskCopy.cancel();
   if (diskHeld && bridge.recovery) bridge.recovery.write(new Uint8Array());
   diskHeld = false;
 }
@@ -682,7 +680,7 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); diskCopy?.finish(); historyManager.flushAllJournals(); finishSending(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {
