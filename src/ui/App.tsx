@@ -13,6 +13,7 @@ import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
 import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
+import { copies, finishSending } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
@@ -25,10 +26,10 @@ import { TIMER_EVENT, type TimerRequest } from './timer-event';
 import { TimerWindow, useRoundClocks } from './TimerWindow';
 import { insertIntoSpeech, sendContent } from '../editor/speech';
 import { insertContent, insertLabel } from '../editor/linked-insert';
-import { selectionState } from './selection-state';
+import { selectionRead, selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
+import { diskPieces, mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -163,6 +164,8 @@ const AUTOSAVE_MEDIA_MAX = 3_000_000;
 // size: a 30 MB backfile with pictures is about 6.5M and takes ~60 ms to copy; a block file is under 1M (~7 ms).
 const DISK_MAX = 10_000_000;
 
+const WARM_MS = 250;
+
 let diskHeld = true; // the desktop recovery file may hold docs (from the last run, until the first backup)
 /** Crash-recovery copy of the open doc and every unsaved one. Docs too big for browser storage go to the
  *  desktop app's recovery file, or are left out on the web; returns false when the active doc was left out. */
@@ -183,14 +186,20 @@ function autosave(list: Backup[]): boolean {
   }
   localStorage.removeItem(OLD_AUTOSAVE_KEY);
   const disk = bridge.recovery ? list.filter((b) => !kept.includes(b) && b.doc.content.size <= DISK_MAX) : [];
-  if (disk.length) { bridge.recovery!.write(packDisk(disk, list)); diskHeld = true; } else clearDisk();
+  if (disk.length) writeDisk(disk, list); else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
+}
+const diskCopy = copies((parts) => bridge.recovery!.write(parts)); // on its way to the desktop app; the file keeps the last whole copy until then
+function writeDisk(disk: Backup[], list: Backup[]) {
+  if (bridge.sendPart) diskCopy.send(diskPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
+  diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
 function clearStorage() {
   if (!windowSlot) localStorage.removeItem(AUTOSAVE_KEY);
 }
 function clearDisk() {
+  diskCopy.cancel();
   if (diskHeld && bridge.recovery) bridge.recovery.write(new Uint8Array());
   diskHeld = false;
 }
@@ -609,7 +618,7 @@ export function App() {
       const spoken = backups.findIndex((b) => b.speech);
       if (spoken >= 0) { speechRef.current = restored[spoken].id; setSpeechId(restored[spoken].id); }
     }
-    let saveTimer = 0, outlineTimer = 0;
+    let saveTimer = 0, outlineTimer = 0, warmTimer = 0;
     let lastTickSig = '';
     let lastNumsRef: readonly string[] | null = null;
     const tickSignature = (v: EditorView) => {
@@ -654,6 +663,11 @@ export function App() {
         outlineTimer = window.setTimeout(() => setDocVersion((n) => n + 1), 150);
       }
       backupSoon.current();
+      // a file's next Save: compress what changed at the first pause, so the key only has to write it
+      window.clearTimeout(warmTimer);
+      if (!docsRef.current.find((d) => d.id === id)?.meta.path) return;
+      const doc = v.state.doc, stale = () => v.isDestroyed || v.state.doc !== doc;
+      warmTimer = window.setTimeout(() => whenIdle(() => { if (!stale()) void import('../docx/export').then((m) => m.warmDocx(doc, stale)).catch(() => {}); }), WARM_MS);
     };
     // the main editor sits empty and hidden while joined files show: a settings redraw there isn't an edit
     const view = createView(mountRef.current!, (v) => { if (v === viewRef.current) viewChanged.current(v, activeRef.current); }, doc,
@@ -666,11 +680,11 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {
-      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); historyManager.pauseAll(); view.destroy();
+      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); window.clearTimeout(warmTimer); historyManager.pauseAll(); view.destroy();
       for (const p of panes.current.values()) p.view.destroy();
       panes.current.clear();
     };
@@ -784,7 +798,10 @@ export function App() {
       ? sc.scrollTop + blockRect(el).top - sc.getBoundingClientRect().top - anchor.offset
       : scroll;
   };
+  /** Leave the find box, which runs the search still waiting on its last letter: on the file it was typed for, before that file goes. */
+  const settleFind = () => { if (findRef.current && document.activeElement === findRef.current) findRef.current.blur(); };
   const holdView = (v: EditorView, sc: HTMLElement | null): Held => {
+    if (v === viewRef.current) settleFind();
     if (findInfo(v.state)?.query) clearFind(v);
     saveAnchor(v, sc);
     return { state: v.state, scroll: sc?.scrollTop ?? 0 };
@@ -792,6 +809,7 @@ export function App() {
   /** Put `state` in the editor as document `id`. The caller has already stashed the outgoing doc. */
   const show = useCallback((id: number, state: EditorState, scroll: number) => {
     const v = viewRef.current!;
+    settleFind();
     stopScroll();
     swapState(v, state);
     lastDocs.current.set(v, v.state.doc);
@@ -855,6 +873,7 @@ export function App() {
     if (maxRef.current !== null && maxRef.current !== id) setMax(null);
     if (viewRef.current !== p.view) {
       const old = viewRef.current;
+      settleFind();
       if (old && !old.isDestroyed && findInfo(old.state)?.query) clearFind(old); // find belongs to the file it searched
       setFindOpen(false);
       stopScroll();
@@ -2530,8 +2549,7 @@ export function App() {
       <footer className="status">
         <span>Σ</span>
         <span>Doc: {words.toLocaleString('en-US')} · Reader 1: {r1(split)} · Reader 2: {r2(split)}</span>
-        {/* only what's read aloud counts, the same rule as Doc: highlighted text, tags, analytics and cites */}
-        {sel && sel.selRead > 0 && <span className="sel" title="Words you'd read aloud in the selection (highlighted text, tags, analytics and cites), and how long Reader 1 and Reader 2 take">Sel: {sel.selRead.toLocaleString('en-US')} {sel.selRead === 1 ? 'word' : 'words'} · {r1(sel.selSplit)} / {r2(sel.selSplit)}</span>}
+        <SelCount view={view} tick={tick} speeds={(r) => `${r1(r)} / ${r2(r)}`} />
         {brush && <span className="lit">Paintbrush on · Esc to stop</span>}
         {reading && <span className="lit">Read mode · keyboard locked · Space drops a marker</span>}
         {linkedFrom && <button className="back" title={titled('Back', 'linkBack', 'to where you clicked the card link')}
@@ -2621,6 +2639,16 @@ export function App() {
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>
   );
+}
+
+/** The status bar's count for the selection. Only what's read aloud counts, the same rule as Doc: highlighted text, tags, analytics and cites.
+ *  Counted once the selection is on screen: all of a big file that was just reformatted takes longer than a frame. */
+function SelCount({ view, tick, speeds }: { view: EditorView | null; tick: number; speeds: (r: ReadSplit) => string }) {
+  const [read, setRead] = useState<ReadSplit | null>(null);
+  useEffect(() => setRead(view && !view.isDestroyed && !view.state.selection.empty ? selectionRead(view.state) : null), [view, tick]);
+  const words = read && !view?.state.selection.empty ? read.cards + read.tags : 0;
+  if (!read || !words) return null;
+  return <span className="sel" title="Words you'd read aloud in the selection (highlighted text, tags, analytics and cites), and how long Reader 1 and Reader 2 take">Sel: {words.toLocaleString('en-US')} {words === 1 ? 'word' : 'words'} · {speeds(read)}</span>;
 }
 
 /** Time's up, out loud: two short tones (Settings, Speech and timers). */

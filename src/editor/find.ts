@@ -14,7 +14,8 @@ type Match = { from: number; to: number; cat: number };
  * then tags, analytics, undertags, cites, then card text, like CardMirror.
  */
 type FindState = { query: string; matches: Match[]; order: number[]; index: number; anchor: number; grouped: boolean };
-type Meta = { query?: string; index?: number; anchor?: number; grouped?: boolean };
+/** `matches` and `order`: the new search's, when the caller has already worked them out. */
+type Meta = { query?: string; matches?: Match[]; order?: number[]; index?: number; anchor?: number; grouped?: boolean };
 
 export const findKey = new PluginKey<FindState>('find');
 
@@ -40,35 +41,49 @@ function category(para: PMNode): number {
   return cite ? 4 : 5;
 }
 
-/** Normalized text + category cached per paragraph node: changing the search query reuses it across all 15k lines. */
-const normCache = new WeakMap<PMNode, { text: string; cat: number }>();
-/** Each line's matches (offsets into it) and category, by node: lines an edit didn't touch are the same node, so typing searches only the line it is in. */
-const searched = new WeakMap<PMNode, { q: string; at: number[]; cat: number }>();
+/** What a search keeps per paragraph node, so lines an edit didn't touch aren't read again: its normalized text and category, and
+ *  where the last query `q` was in it (offsets). */
+type Line = { text: string; cat: number; q: string; at: number[] };
+const lines = new WeakMap<PMNode, Line>();
+function lineOf(para: PMNode): Line {
+  let l = lines.get(para);
+  if (!l) lines.set(para, (l = { text: norm(para.textBetween(0, para.content.size, undefined, '￼')), cat: category(para), q: '', at: [] }));
+  return l;
+}
+/** Read the lines while the app is idle (the find bar opened), so the first letter doesn't wait for a big file. Returns the stop. */
+export function warmFind(doc: PMNode): () => void {
+  if (typeof requestIdleCallback === 'undefined') return () => {};
+  let i = 0, id = 0;
+  const go = (idle: IdleDeadline) => {
+    for (; i < doc.childCount && idle.timeRemaining() > 1; i++) if (doc.child(i).isTextblock) lineOf(doc.child(i));
+    if (i < doc.childCount) id = requestIdleCallback(go);
+  };
+  id = requestIdleCallback(go);
+  return () => cancelIdleCallback(id);
+}
 
+const NONE: number[] = [];
 function search(doc: PMNode, query: string): Match[] {
   const q = norm(query);
   if (!q) return [];
   const out: Match[] = [];
   const qlen = q.length;
-  // every paragraph, including the ones in table cells
-  doc.descendants((para, pos) => {
-    if (!para.isTextblock) return true;
-    let hit = searched.get(para);
-    if (hit?.q !== q) {
-      let nc = normCache.get(para);
-      if (!nc) {
-        nc = { text: norm(para.textBetween(0, para.content.size, undefined, '￼')), cat: category(para) };
-        normCache.set(para, nc);
-      }
-      const text = nc.text;
-      const at: number[] = [];
-      for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + qlen)) at.push(i);
-      searched.set(para, (hit = { q, at, cat: nc.cat }));
+  const inLine = (para: PMNode, pos: number) => {
+    const l = lineOf(para);
+    if (l.q !== q) {
+      // a letter more: a line without "sta" has no "stat" either
+      const none = l.q && !l.at.length && q.startsWith(l.q);
+      l.q = q;
+      l.at = NONE;
+      if (!none) for (let i = l.text.indexOf(q); i >= 0; i = l.text.indexOf(q, i + qlen)) if (l.at === NONE) l.at = [i]; else l.at.push(i);
     }
-    const base = pos + 1;
-    const at = hit.at;
-    for (let k = 0; k < at.length; k++) out.push({ from: base + at[k], to: base + at[k] + qlen, cat: hit.cat });
-    return false;
+    const base = pos + 1, { at, cat } = l;
+    for (let k = 0; k < at.length; k++) out.push({ from: base + at[k], to: base + at[k] + qlen, cat });
+  };
+  // every paragraph, including the ones in table cells
+  doc.forEach((block, pos) => {
+    if (block.isTextblock) inLine(block, pos);
+    else block.descendants((n, p) => { if (n.isTextblock) inLine(n, pos + 1 + p); return !n.isTextblock; });
   });
   return out;
 }
@@ -120,8 +135,9 @@ export const findPlugin = new Plugin<FindState>({
       if (!meta && !(tr.docChanged && query)) return prev;
       const anchor = meta?.anchor ?? (tr.docChanged ? tr.mapping.map(prev.anchor) : prev.anchor);
       const grouped = meta?.grouped ?? prev.grouped;
-      const matches = tr.docChanged || query !== prev.query ? search(tr.doc, query) : prev.matches;
-      const order = matches === prev.matches && anchor === prev.anchor && grouped === prev.grouped
+      const matches = meta?.matches ?? (tr.docChanged || query !== prev.query ? search(tr.doc, query) : prev.matches);
+      const order = meta?.order ? meta.order
+        : matches === prev.matches && anchor === prev.anchor && grouped === prev.grouped
         ? prev.order : sortOrder(matches, anchor, grouped);
       return { query, matches, order, index: clamp(meta?.index ?? prev.index, matches.length), anchor, grouped };
     },
@@ -131,8 +147,9 @@ export const findPlugin = new Plugin<FindState>({
 
 /** Set the query and select the first match (the order starts at the cursor). `grouped` keeps the last choice when left out. */
 export function setQuery(view: EditorView, query: string, grouped?: boolean) {
-  view.dispatch(view.state.tr.setMeta(findKey, { query, index: 0, anchor: view.state.selection.from, grouped }));
-  reveal(view);
+  const { state } = view, anchor = state.selection.from, matches = search(state.doc, query);
+  const order = sortOrder(matches, anchor, grouped ?? findKey.getState(state)?.grouped ?? true);
+  goTo(view, { query, matches, order, index: 0, anchor, grouped }, matches[order[0]]);
 }
 
 /** Switch between grouped and position order, staying on the same match. */
@@ -148,15 +165,15 @@ export function setGrouped(view: EditorView, grouped: boolean) {
 export function step(view: EditorView, dir: 1 | -1) {
   const st = findKey.getState(view.state);
   if (!st || !st.matches.length) return;
-  const n = st.matches.length;
-  view.dispatch(view.state.tr.setMeta(findKey, { index: (st.index + dir + n) % n }));
-  reveal(view);
+  const n = st.matches.length, index = (st.index + dir + n) % n;
+  goTo(view, { index }, st.matches[st.order[index]]);
 }
 
-function reveal(view: EditorView) {
-  const m = current(findKey.getState(view.state));
+/** Change the search and select its current match in one transaction: a redraw each is most of a letter's wait in a big file. */
+function goTo(view: EditorView, meta: Meta, m: Match | undefined) {
+  const tr = view.state.tr.setMeta(findKey, meta);
+  view.dispatch(m ? tr.setSelection(TextSelection.create(tr.doc, m.from, m.to)).scrollIntoView() : tr);
   if (!m) return;
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, m.from, m.to)).scrollIntoView());
   // ProseMirror skips scrollIntoView while the DOM selection is outside the editor (the caret in the find box)
   const sc = view.dom.closest('.f-scroll') as HTMLElement | null;
   if (!sc || view.hasFocus()) return;
@@ -181,8 +198,8 @@ export function replaceOne(view: EditorView, text: string): boolean {
   const now = findKey.getState(view.state)!;
   const past = keyOf({ ...m, from: m.from + text.length }, now.anchor, now.grouped);
   const i = now.order.findIndex((k) => cmp(keyOf(now.matches[k], now.anchor, now.grouped), past) >= 0);
-  view.dispatch(view.state.tr.setMeta(findKey, { index: i < 0 ? 0 : i }));
-  reveal(view);
+  const index = i < 0 ? 0 : i;
+  goTo(view, { index }, now.matches[now.order[index]]);
   return true;
 }
 

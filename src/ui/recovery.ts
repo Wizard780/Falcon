@@ -1,4 +1,5 @@
 import { Node as PMNode } from 'prosemirror-model';
+import { COMMA, blockJson, utf8, type Pieces } from '../editor/json-bytes';
 import { schema } from '../editor/schema';
 import type { DocMeta } from './files';
 
@@ -53,36 +54,36 @@ export function unpackList(text: string): Backup[] {
   return list.map(({ media: _m, ...b }) => ({ ...b, doc: PMNode.fromJSON(schema, unpackDoc(b.doc, media)) }));
 }
 
-// The desktop file is the same JSON as packList, encoded once per unchanged paragraph.
-// Picture indices are local to a single backup. A table or a paragraph with pictures
-// must always be repacked, even when the node is unchanged and its picture is repeated.
-const encoded = new WeakMap<PMNode, Uint8Array>();
-const utf8 = new TextEncoder();
-const comma = utf8.encode(',');
-
-export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
+/**
+ * The desktop file: the same JSON as packList, encoded once per unchanged paragraph. Picture indices are local to a
+ * single backup, so a table or a paragraph with pictures is always packed again.
+ */
+export function* diskPieces(list: Backup[], all: Backup[]): Pieces {
   const media: string[] = [], index = new Map<string, number>();
-  const bodies = list.map(({ doc }) => doc.content.content.map(block => {
-    const known = encoded.get(block);
-    if (known) return known;
-    const bytes = utf8.encode(JSON.stringify(packDoc(block, media, index)));
-    if (block.isTextblock && !block.content.content.some(n => n.type.name === 'image')) encoded.set(block, bytes);
-    return bytes;
-  }));
-
-  const chunks: Uint8Array[] = [utf8.encode('[')];
-  list.forEach((b, i) => {
-    if (i) chunks.push(comma);
+  // all of the docs first: every one's pictures go on the first entry
+  const bodies: Uint8Array[][] = [];
+  for (const { doc } of list) {
+    const body: Uint8Array[] = [];
+    for (const block of doc.content.content) { body.push(blockJson(block, (b) => packDoc(b, media, index))); yield null; }
+    bodies.push(body);
+  }
+  yield utf8.encode('[');
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
     const head = JSON.stringify(header(b, all)).slice(0, -1);
-    chunks.push(utf8.encode(head + ',"doc":{"type":"doc","attrs":' + JSON.stringify(b.doc.attrs) + ',"content":['));
-    bodies[i].forEach((bytes, j) => {
-      if (j) chunks.push(comma);
-      chunks.push(bytes);
-    });
-    const pictures = !i && media.length ? ',"media":' + JSON.stringify(media) : '';
-    chunks.push(utf8.encode(']}' + pictures + '}'));
-  });
-  chunks.push(utf8.encode(']'));
+    yield utf8.encode((i ? ',' : '') + head + ',"doc":{"type":"doc","attrs":' + JSON.stringify(b.doc.attrs) + ',"content":[');
+    for (let j = 0; j < bodies[i].length; j++) {
+      if (j) yield COMMA;
+      yield bodies[i][j];
+    }
+    yield utf8.encode(']}' + (!i && media.length ? ',"media":' + JSON.stringify(media) : '') + '}');
+  }
+  yield utf8.encode(']');
+}
+
+/** diskPieces in one go. */
+export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
+  const chunks = [...diskPieces(list, all)].filter((b) => b !== null);
   const out = new Uint8Array(chunks.reduce((n, b) => n + b.length, 0));
   let at = 0;
   for (const bytes of chunks) { out.set(bytes, at); at += bytes.length; }

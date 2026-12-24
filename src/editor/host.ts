@@ -64,11 +64,14 @@ export type HistorySnapshotReq = {
   words: number;
   paras: number;
   summary?: string;
-  doc: unknown;
+  /** or, in pieces, the JSON of { doc, mediaRefs } */
+  doc: unknown | Parts;
   mediaRefs: string[];
   media?: Record<string, string>;
   clearJournal?: boolean;
 };
+/** What `sendPart` sent under this id. */
+export type Parts = { parts: number };
 export type HistoryLoadResult = {
   version: HistoryVersionMeta;
   doc: unknown;
@@ -85,7 +88,7 @@ export type HistoryJournalLoadResult = {
 } | null;
 export type HistoryStats = { docCount: number; versionCount: number; totalBytes: number };
 export type HistoryBridge = {
-  appendJournal: (docKey: string, payload: { baseId: string | null; steps: unknown[]; ts: number; name?: string; path?: string }) => void;
+  appendJournal: (docKey: string, payload: { baseId: string | null; steps: unknown[] | (Parts & { count: number }); ts: number; name?: string; path?: string }) => void;
   clearJournal: (docKey: string) => void;
   snapshot: (req: HistorySnapshotReq) => Promise<{ version: HistoryVersionMeta; skipped: boolean; promoted?: boolean }>;
   list: (docKey: string) => Promise<HistoryListResult>;
@@ -106,6 +109,10 @@ export type FalconBridge = {
   /** Pick .docx files in the native dialog for a template, which lets openPath read them from then on. Returns their paths. */
   pickTemplateFiles?: () => Promise<string[]>;
   saveFile?: (opts: { path?: string; name: string; data: Uint8Array }) => Promise<{ path: string; name: string } | null>;
+  /** `bytes` as DEFLATE ending in a sync flush, off the page's thread, and their CRC-32. `stored`: only the CRC. */
+  deflate?: (bytes: Uint8Array, stored?: boolean) => Promise<{ crc: number; data: Uint8Array | null }>;
+  /** A big message to the main process in pieces, so no one of them holds the page up. The call it's for names `id`; null drops it. */
+  sendPart?: (id: number, bytes: Uint8Array | null) => void;
   /** An open file's modified time and size on disk (null if it's gone or not one Falcon may open). */
   fileStat?: (path: string) => Promise<{ mtime: number; size: number } | null>;
   /** Show the file in Finder or Explorer. */
@@ -145,7 +152,7 @@ export type FalconBridge = {
    *  system: the theme is System, so native stays on the OS setting (forcing it would freeze prefers-color-scheme). */
   setTheme?: (bg: string, dark: boolean, system: boolean) => void;
   /** Crash recovery for docs too big for localStorage: the desktop app keeps them in a file. `write(new Uint8Array())` clears it. */
-  recovery?: { read: () => string; write: (bytes: Uint8Array) => void; orphans?: () => string[] };
+  recovery?: { read: () => string; write: (bytes: Uint8Array | Parts) => void; orphans?: () => string[] };
   /** This window's place among the app's windows, and what it opens with (read once, before the first render). */
   windowStart?: () => WindowStart;
   /** Show `path` in the window that has it, or with `alone` open a new window. False: this page opens it itself. */

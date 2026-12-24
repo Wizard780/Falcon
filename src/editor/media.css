@@ -9,7 +9,7 @@
 .ProseMirror.resize-cursor { cursor: col-resize; }
 /* cells selected by dragging across them */
 .ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgba(80, 140, 255, .22); pointer-events: none; }
-.ProseMirror .selectedCell *::selection { background: transparent; }
+.ProseMirror .selectedCell::selection { background: transparent; }
 
 /* the table bar: a small glass pill above the table the cursor is in */
 .f-tbar { position: fixed; z-index: 40; display: flex; gap: 6px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--u-pop) 94%, transparent); backdrop-filter: blur(12px); box-shadow: 0 6px 20px rgba(0, 0, 0, .25), var(--u-top); }

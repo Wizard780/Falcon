@@ -1,7 +1,7 @@
 import { IS_MAC, titled } from '../editor/keybinds';
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { EditorView } from 'prosemirror-view';
-import { clearFind, findInfo, findRequest, replaceAll, replaceOne, setGrouped, setQuery, step } from '../editor/find';
+import { clearFind, findInfo, findRequest, replaceAll, replaceOne, setGrouped, setQuery, step, warmFind } from '../editor/find';
 import { readSetting } from '../editor/tools';
 import { onPrefs } from '../editor/prefs';
 import { findOrderSetting } from '../editor/nav-keys';
@@ -14,6 +14,18 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
   const [grouped, setGroupedState] = useState(() => readSetting(findOrderSetting) === 'grouped');
   const [with_, setWith] = useState('');
   useEffect(() => onPrefs(() => setGroupedState(readSetting(findOrderSetting) === 'grouped')), []); // Import settings or Restore defaults
+  useEffect(() => warmFind(view.state.doc), [view]);
+  // the letter shows first and the search runs right after that paint: in a big file it takes longer than a frame.
+  // Anything that acts on the matches or leaves the box runs it first, and so does the next letter: each search starts from the
+  // match before it. A bar that went away drops it (another file may show)
+  const waiting = useRef<{ view: EditorView; q: string; grouped: boolean } | null>(null); // with its view and order: an earlier timer can still fire
+  const searchNow = () => { const w = waiting.current; waiting.current = null; if (w && !w.view.isDestroyed) setQuery(w.view, w.q, w.grouped); };
+  const type = (q: string) => {
+    searchNow();
+    waiting.current = { view, q, grouped };
+    requestAnimationFrame(() => setTimeout(searchNow));
+  };
+  useEffect(() => () => { waiting.current = null; }, [view]);
   // a key asked for the replace row or position order: take the request (now, and while open)
   useEffect(() => {
     const take = () => {
@@ -26,13 +38,15 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
     return () => removeEventListener('falcon-find', take);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const order = (g: boolean) => { setGroupedState(g); setGrouped(view, g); };
-  const close = () => { clearFind(view); onClose(); view.focus(); };
+  const order = (g: boolean) => { searchNow(); setGroupedState(g); setGrouped(view, g); };
+  const close = () => { searchNow(); clearFind(view); onClose(); view.focus(); };
   const f = findInfo(view.state);
   const count = f && f.query ? (f.matches.length ? `${f.index + 1}/${f.matches.length}` : 'No results') : '';
   const LOCKED = 'An AI edit is working on some of those matches. Try again in a moment.';
-  const doOne = () => { if (!replaceOne(view, with_)) flash(LOCKED); };
+  const doOne = () => { searchNow(); if (!replaceOne(view, with_)) flash(LOCKED); };
+  const next = (dir: 1 | -1) => { searchNow(); step(view, dir); };
   const doAll = () => {
+    searchNow();
     const n = replaceAll(view, with_);
     flash(n < 0 ? LOCKED : n ? `Replaced ${n} ${n === 1 ? 'match' : 'matches'}` : 'Nothing to replace');
   };
@@ -48,13 +62,13 @@ export function FindBar({ view, inputRef, onClose, flash }: { view: EditorView; 
       <div className="fb-row">
         <SvgIcon name="search" />
         <input ref={inputRef} placeholder="Find" defaultValue={f?.query ?? ''}
-          onChange={(e) => setQuery(view, e.target.value, grouped)}
-          onKeyDown={(e) => keys(e, (shift) => step(view, shift ? -1 : 1))} />
+          onChange={(e) => type(e.target.value)} onBlur={searchNow}
+          onKeyDown={(e) => keys(e, (shift) => next(shift ? -1 : 1))} />
         <span className="count">{count}</span>
         {btn(grouped ? 'Grouped by type: headings, then tags, analytics, undertags, cites, then text. Click to go in order from the cursor' : 'In order from the cursor. Click to group by type',
           () => order(!grouped), grouped ? 'By type' : 'In order', 'fb-txt')}
-        {btn('Previous (⇧Enter): go to the match above', () => step(view, -1), <Icon name="chevronUp" />)}
-        {btn('Next (Enter): go to the match below', () => step(view, 1), <Icon name="chevron" />)}
+        {btn('Previous (⇧Enter): go to the match above', () => next(-1), <Icon name="chevronUp" />)}
+        {btn('Next (Enter): go to the match below', () => next(1), <Icon name="chevron" />)}
         {btn(titled('Replace', 'replace', 'show the replace box'), () => { setReplace((r) => !r); if (!replace) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.findbar .fb-with')?.focus()); }, 'Replace', 'fb-txt', replace)}
         {btn('Close find (Esc)', close, <Icon name="x" />)}
       </div>

@@ -159,7 +159,7 @@ export function parseXml(src: string, onClose?: (el: XEl, parents: readonly XEl[
       while (j < n && isSpace(src.charCodeAt(j))) j++;
       const c = src.charCodeAt(j);
       if (c === 62) { j++; break; }
-      if (c === 47) { selfClose = true; j = src.indexOf('>', j) + 1; break; }
+      if (c === 47) { selfClose = true; j = src.indexOf('>', j) + 1; if (!j) throw new Error('bad XML'); break; } // cut off here: 0 would start over, forever
       if (j >= n) throw new Error('bad XML');
       const eq = src.indexOf('=', j);
       if (eq < 0) throw new Error('bad XML');

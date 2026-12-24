@@ -24,7 +24,6 @@ import { liveHooks } from './live-hooks';
 import { clipboardSerializer } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
-import { ReplaceRangesStep } from './replace-ranges-step';
 import { isReading, moveReadCaret, readPlugin } from './read';
 import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
@@ -250,6 +249,15 @@ export function swapState(view: EditorView, state: EditorState) {
   view.updateState(state);
 }
 
+/** Whether an edit reaches across many top-level paragraphs, from the first that differs to the last. */
+function changesMany(a: PMNode, b: PMNode): boolean {
+  if (a === b) return false;
+  let from = 0, endA = a.childCount, endB = b.childCount;
+  while (from < endA && from < endB && a.child(from) === b.child(from)) from++;
+  while (endA > from && endB > from && a.child(endA - 1) === b.child(endB - 1)) { endA--; endB--; }
+  return Math.max(endA, endB) - from > 50;
+}
+
 export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
     state: doc instanceof EditorState ? doc : createState(doc),
@@ -260,8 +268,8 @@ export function createView(mount: HTMLElement, onChange: (view: EditorView) => v
       // applyTransaction also hands back what plugins appended (Cut's empty-line cleanup, table fixes...), which the version history journals too
       const { state: next, transactions } = view.state.applyTransaction(applied);
       // The browser moves its selection past every paragraph a redraw takes out, walking the page each time: undoing a big
-      // Replace All spent a second or more there. ProseMirror puts the selection back once it has redrawn.
-      if (view.hasFocus() && transactions.some((t) => t.steps.some((s) => s instanceof ReplaceRangesStep))) getSelection()?.removeAllRanges();
+      // Replace All, or making a whole file tags, spent a second or more there. ProseMirror puts the selection back once it has redrawn.
+      if (view.hasFocus() && changesMany(view.state.doc, next.doc)) getSelection()?.removeAllRanges();
       view.updateState(next);
       // the drawn range moved on a scroll: nothing the app shows changed
       if (!tr.getMeta(WINDOW_META)) {

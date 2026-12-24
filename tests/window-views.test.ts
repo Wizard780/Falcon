@@ -95,6 +95,41 @@ describe('far paragraphs are empty placeholders', () => {
     check();
   });
 
+  it('random edits, scrolls and caret moves leave every paragraph where a freshly opened page has it', () => {
+    let seed = 11;
+    const rand = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+    // the browser's layout, as far as groups go: a folded box has no height, a drawn paragraph one line
+    const tops = (v: EditorView) => {
+      let y = 0;
+      for (const el of Array.from(v.dom.children) as HTMLElement[]) {
+        const height = el.classList.contains('f-folded') ? 0 : parseFloat(el.style.height) || 19, top = y;
+        el.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect;
+        y += height;
+      }
+      return Array.from({ length: v.state.doc.childCount }, (_, i) => Math.round(blockRect(kid(v, i)).top * 100) / 100);
+    };
+    const line = () => p('some words '.repeat(1 + rand(40)), rand(12) ? 'normal' : 'undertag');
+    const v = view(paras(1400, line));
+    for (let k = 0; k < 120; k++) {
+      const { doc } = v.state, at = startsOf(doc), i = rand(doc.childCount - 1), j = Math.min(doc.childCount - 1, i + 1 + rand(k % 10 ? 4 : 120)), tr = v.state.tr;
+      const op = rand(7);
+      if (op === 0) tr.split(at[i] + 2);
+      else if (op === 1 && doc.childCount > 1100) tr.delete(at[i], at[j]);
+      else if (op === 2) tr.insert(at[i], Array.from({ length: j - i }, line));
+      else if (op === 3) { const from = rand(doc.childCount); tr.setMeta(windowKey, { from, to: from + 60 }); }
+      else if (op === 4) tr.setSelection(TextSelection.create(doc, at[i] + 1));
+      else if (op === 5) tr.replaceWith(at[i], at[i + 1], table('cell'));
+      else tr.addMark(at[i], at[j], schema.marks.underline.create());
+      v.dispatch(tr);
+      if (k % 6) continue;
+      const fresh = view(v.state.doc), { from, to } = windowKey.getState(v.state)!;
+      fresh.dispatch(fresh.state.tr.setSelection(TextSelection.create(fresh.state.doc, v.state.selection.anchor)).setMeta(windowKey, { from, to }));
+      expect(tops(v), `after ${k}`).toEqual(tops(fresh));
+      expect(v.dom.querySelectorAll('.f-folded').length).toBeGreaterThan(v.state.doc.childCount * 0.6);
+      views.pop()!.destroy();
+    }
+  });
+
   it('keeps hidden Read paragraphs out of groups and releases groups when a document shrinks', () => {
     const v = view(paras(1100, (i) => p('para ' + i, i === 501 ? 'tag' : 'normal')));
     expect(kid(v, 501).classList.contains('f-folded')).toBe(true);
@@ -440,6 +475,25 @@ describe('far paragraphs are empty placeholders', () => {
   });
 
   // One far block built for real and skipped by content-visibility makes Select All quadratic (window.ts)
+  it('an edit over the whole file keeps every far element, at the height a new one would get', () => {
+    for (const n of [300, 1100]) {
+      const doc = paras(n, (i) => p(`para ${i} `.repeat(1 + (i % 40)), i % 25 ? 'normal' : 'tag')), v = view(doc);
+      const far = Array.from({ length: n }, (_, i) => i).filter((i) => isFar(v, i)), els = far.map((i) => kid(v, i));
+      // smaller text and a word more in every paragraph: marks and text both change, and every far height with them
+      const tr = v.state.tr, at = startsOf(doc);
+      for (let i = n - 1; i >= 0; i--) tr.insert(at[i] + 1, schema.text('word '));
+      tr.addMark(0, tr.doc.content.size, schema.marks.size.create({ pt: 22 }));
+      v.dispatch(tr);
+      expect(far.every((i, k) => kid(v, i) === els[k])).toBe(true);
+      const fresh = view(v.state.doc);
+      expect(Array.from(v.dom.children, (e) => (e as HTMLElement).style.height)).toEqual(Array.from(fresh.dom.children, (e) => (e as HTMLElement).style.height));
+      expect(v.dom.innerHTML).toBe(fresh.dom.innerHTML);
+      // near again: drawn with the new text
+      v.dispatch(v.state.tr.setMeta(windowKey, { from: 200, to: 240 }));
+      expect(kid(v, 210).textContent).toBe(v.state.doc.child(210).textContent);
+    }
+  });
+
   it('builds no far block, whatever it holds: tables, pictures, footnotes and breaks are placeholders too', () => {
     const n = schema.nodes, broken = n.paragraph.create(null, [schema.text('a'), n.hard_break.create(), schema.text('b')]);
     const picture = n.paragraph.create(null, n.image.create({ src: 'data:image/png;base64,AA==', width: 300, height: 200 }));

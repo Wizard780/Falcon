@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const { promisify } = require('node:util');
 const { createIndex } = require('./indexer.cjs');
 const { registerDebateIpc } = require('./debate/ipc.cjs');
 const updater = require('./updater.cjs');
@@ -99,7 +101,7 @@ function createWindow(start = null) {
     },
   });
   const page = win.webContents;
-  const entry = { win, slot: windows.size ? `${Date.now().toString(36)}-${nextSlot++}` : '', paths: start?.path ? [start.path] : [], unsaved: [], speech: start?.speech ?? null, start, listening: false, isReady: () => {} };
+  const entry = { win, slot: windows.size ? `${Date.now().toString(36)}-${nextSlot++}` : '', paths: start?.path ? [start.path] : [], unsaved: [], speech: start?.speech ?? null, start, parts: new Map(), listening: false, isReady: () => {} };
   entry.ready = new Promise((resolve) => { entry.isReady = resolve; });
   windows.set(page, entry);
   const unlisten = () => { entry.listening = false; entry.answers = false; };
@@ -188,13 +190,16 @@ const isPdfPath = (p) => p.toLowerCase().endsWith('.pdf');
 // PDFs the OS asked Falcon to open this session. Not recents: a PDF is read once into a new document, never saved back to
 const pdfOpens = new Set();
 // A backfile's bytes wait here for a GC after they're sent, and this process's heap is too small to start one on its
-// own for a long while: 40 MB more after three backfiles open. So ask for one when the opens stop. Not after each
-// crash-recovery write (every typing pause in a big file, and a full GC grows with the card index): V8 collects
-// those itself once they add up. --expose-gc set now reaches a new context's globals.
+// own for a long while: 40 MB more after three backfiles open. So ask for one when the opens stop, and when the page
+// says it has gone quiet (its crash copy and first version of the file came through here: 100 MB for a big one).
+// Not after each crash-recovery write (every typing pause in a big file): V8 collects those itself once they add up.
+// 'last-resort' also gives back the space the heap grew by. --expose-gc set now reaches a new context's globals.
 require('node:v8').setFlagsFromString('--expose-gc');
-const collect = require('node:vm').runInNewContext('gc');
+const gc = require('node:vm').runInNewContext('gc');
+const collect = () => gc({ type: 'major', execution: 'sync', flavor: 'last-resort' });
 let collectTimer = null;
 const collectSoon = () => { clearTimeout(collectTimer); collectTimer = setTimeout(collect, 1000); };
+ipcMain.on('falcon:trim', collectSoon);
 // A file's bytes for the page: the Buffer read, not a copy (a 16 MB backfile would sit here twice). Copied only when
 // it's a slice of a shared pool, since IPC sends a view's whole ArrayBuffer
 const readBytes = async (p) => { const b = await fs.readFile(p); collectSoon(); return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? new Uint8Array(b.buffer) : new Uint8Array(b); };
@@ -537,6 +542,28 @@ async function saveFile(e, opts) {
   }
   return { path: p, name: path.basename(p) };
 }
+// A save's XML comes here in stretches, each compressed on its own (src/docx/zip.ts), on zlib's threads: the page has no
+// DEFLATE that can stop at a byte boundary.
+const deflateRaw = promisify(zlib.deflateRaw);
+ipcMain.handle('falcon:deflate', async (_e, bytes, stored) => {
+  if (!(bytes instanceof Uint8Array)) throw new Error('bad deflate request');
+  const crc = zlib.crc32(bytes);
+  // a copy of just its bytes: IPC sends a view's whole ArrayBuffer
+  return { crc, data: stored ? null : new Uint8Array(await deflateRaw(bytes, { finishFlush: zlib.constants.Z_SYNC_FLUSH })) };
+});
+// Messages too big to send in one go (a 20 MB copy holds the page up): their pieces wait here for the call that names them.
+ipcMain.on('falcon:part', (e, id, bytes) => {
+  const parts = windows.get(e.sender)?.parts;
+  if (!parts || typeof id !== 'number') return;
+  if (!(bytes instanceof Uint8Array)) parts.delete(id);
+  else if (parts.has(id)) parts.get(id).push(bytes);
+  else parts.set(id, [bytes]);
+});
+function takeParts(e, id) {
+  const parts = windows.get(e.sender)?.parts, list = parts?.get(id);
+  parts?.delete(id);
+  return list ?? null;
+}
 // Saves run one at a time, in the order asked: a quick second save of a file can't mix its bytes into the first
 // one's temp file, or finish first and be overwritten by the older copy.
 let saving = Promise.resolve();
@@ -571,7 +598,10 @@ function writeRecovery(slot, text) {
     q.busy = null;
   })();
 }
-ipcMain.on('falcon:recovery-write', (e, text) => { if (typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', text); });
+ipcMain.on('falcon:recovery-write', (e, text) => {
+  if (typeof text?.parts === 'number') text = takeParts(e, text.parts); // written one after the other
+  if (Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', text);
+});
 // read once, as the page starts: synchronous, so these docs come back with the rest before the first render
 ipcMain.on('falcon:recovery-read', (e) => {
   try { e.returnValue = fsSync.readFileSync(recoveryFile(windows.get(e.sender)?.slot), 'utf8'); } catch { e.returnValue = ''; }
@@ -593,6 +623,7 @@ ipcMain.on('falcon:recovery-orphans', (e) => {
 // others left), and what it was opened with. A reload gets the slot alone and comes back from its own backup.
 ipcMain.on('falcon:window-start', (e) => {
   const w = windows.get(e.sender);
+  w?.parts.clear(); // pieces a page that's gone never finished
   e.returnValue = { slot: w?.slot ?? '', alone: windows.size <= 1, ...w?.start };
   if (w) w.start = null;
 });
@@ -904,7 +935,7 @@ debateStore = registerDebateIpc(ipcMain, {
 }).store;
 
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
-const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData') });
+const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData'), takeParts, collectSoon });
 
 async function drainRecovery() {
   while (true) {

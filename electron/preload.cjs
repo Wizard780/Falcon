@@ -4,13 +4,15 @@ const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('falcon', {
   platform: process.platform,
   // let go of what the page no longer uses (a full GC, Blink's caches): the page asks once it's quiet after a file opens, closes or swaps in
-  trimMemory: () => webFrame.clearCache(),
+  trimMemory: () => { webFrame.clearCache(); ipcRenderer.send('falcon:trim'); },
   readClipboardText: () => ipcRenderer.invoke('falcon:read-clipboard-text'),
   // the spelling dictionary, synchronously, for a paste being cleaned up (false for everything when none is loaded)
   isWordMisspelled: (w) => webFrame.isWordMisspelled(String(w)),
   openFile: () => ipcRenderer.invoke('falcon:open-file'),
   openPath: (p) => ipcRenderer.invoke('falcon:open-path', p),
   saveFile: (opts) => ipcRenderer.invoke('falcon:save-file', opts),
+  deflate: (bytes, stored) => ipcRenderer.invoke('falcon:deflate', bytes, stored === true),
+  sendPart: (id, bytes) => ipcRenderer.send('falcon:part', id, bytes),
   fileStat: (p) => ipcRenderer.invoke('falcon:file-stat', p),
   revealFile: (p) => ipcRenderer.invoke('falcon:reveal-file', p),
   saveCopyBeside: (opts) => ipcRenderer.invoke('falcon:save-copy-beside', opts),

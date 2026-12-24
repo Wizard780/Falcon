@@ -1,6 +1,6 @@
 {
   "name": "falcon",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Falcon: a debate evidence editor",
   "main": "electron/main.cjs",
   "scripts": {
@@ -23,6 +23,9 @@
   },
   "homepage": "https://github.com/Wizard780/Falcon#readme",
   "devDependencies": {
+    "@fontsource-variable/figtree": "^5.3.0",
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/inter": "^5.3.0",
     "@fontsource/carlito": "^5.3.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
@@ -33,9 +36,11 @@
     "electron-builder": "^26.18.0",
     "fake-indexeddb": "^6.2.6",
     "fflate": "^0.8.3",
+    "framer-motion": "^15.0.2",
     "jsdom": "^30.1.3",
     "loro-crdt": "^1.17.1",
     "loro-prosemirror": "^0.4.4",
+    "lucide-react": "^1.89.0",
     "pdfjs-dist": "^6.5.438",
     "playwright": "^1.64.1",
     "preact": "10.29.8",
@@ -49,6 +54,7 @@
     "prosemirror-tables": "^1.8.5",
     "prosemirror-transform": "^1.12.4",
     "prosemirror-view": "^1.42.9",
+    "sonner": "^2.0.8",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.0.5",
@@ -61,7 +67,13 @@
     "files": [
       "dist/**",
       "electron/**",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.{map,d.ts,d.mts,d.cts}",
+      "!node_modules/@anthropic-ai/sdk/src",
+      "!node_modules/@anthropic-ai/sdk/**/*.mjs"
+    ],
+    "extraResources": [
+      { "from": "node_modules", "to": "font-licenses", "filter": ["@fontsource*/*/LICENSE"] }
     ],
     "directories": {
       "output": "release"
@@ -116,12 +128,6 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.4.0",
-    "@fontsource-variable/figtree": "^5.3.0",
-    "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource-variable/inter": "^5.3.0",
-    "framer-motion": "^15.0.2",
-    "lucide-react": "^1.89.0",
-    "sonner": "^2.0.8"
+    "@anthropic-ai/sdk": "^1.4.0"
   }
 }

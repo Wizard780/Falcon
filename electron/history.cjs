@@ -8,10 +8,10 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const { promisify } = require('node:util');
 const zlib = require('node:zlib');
 
-const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
 
 const SAFE_DOC_KEY = /^[fu]_[a-zA-Z0-9_-]{1,64}$/;
@@ -25,8 +25,16 @@ const MIN_15_MS = 15 * 60 * 1000;
 const DEDUP_SAVE_WINDOW_MS = 60 * 1000;
 const VALID_KINDS = new Set(['open', 'auto', 'save', 'named', 'restore', 'crash']);
 
-function sha256(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
+/** Of pieces end to end: joining a big doc's first would hold it here twice. */
+function sha256(pieces) {
+  const hash = crypto.createHash('sha256');
+  for (const p of pieces) hash.update(p);
+  return hash.digest('hex');
+}
+async function gzip(pieces) {
+  const out = [];
+  for await (const b of Readable.from(pieces).pipe(zlib.createGzip({ level: 6 }))) out.push(b);
+  return Buffer.concat(out);
 }
 
 function validDocKey(k) {
@@ -294,14 +302,17 @@ function createHistoryStore(rootDir) {
    * Fast, append-only, O(1) disk I/O.
    */
   function appendJournal(docKey, payload) {
-    if (!validDocKey(docKey) || !payload || !Array.isArray(payload.steps) || !payload.steps.length) {
+    if (!validDocKey(docKey) || !payload || !(payload.steps?.length || payload.json)) {
       return Promise.resolve({ ok: false });
     }
     return enqueue(docKey, async () => {
       await ensureBase();
       await fs.mkdir(docPath(docKey), { recursive: true });
       const ts = typeof payload.ts === 'number' ? payload.ts : Date.now();
-      const line = `${JSON.stringify({ ts, baseId: payload.baseId ?? null, steps: payload.steps })}\n`;
+      // `json`: the steps' JSON as the page wrote it, in pieces
+      const line = payload.json
+        ? Buffer.concat([Buffer.from(JSON.stringify({ ts, baseId: payload.baseId ?? null }).slice(0, -1) + ',"steps":'), ...payload.json, Buffer.from('}\n')])
+        : `${JSON.stringify({ ts, baseId: payload.baseId ?? null, steps: payload.steps })}\n`;
       await fs.appendFile(journalPath(docKey), line, 'utf8');
       const meta = await readMeta(docKey);
       if (typeof payload.name === 'string' && payload.name) meta.name = payload.name;
@@ -310,7 +321,7 @@ function createHistoryStore(rootDir) {
       meta.journal = {
         baseId: payload.baseId ?? meta.journal?.baseId ?? null,
         updatedAt: ts,
-        steps: prevSteps + payload.steps.length,
+        steps: prevSteps + (payload.json ? payload.count : payload.steps.length),
         dirty: true,
       };
       meta.updatedAt = Math.max(meta.updatedAt || 0, ts);
@@ -324,7 +335,7 @@ function createHistoryStore(rootDir) {
    * Clears any pending journal atomically after writing the snapshot.
    */
   function snapshot(req) {
-    if (!req || !validDocKey(req.docKey) || !req.doc || typeof req.doc !== 'object') {
+    if (!req || !validDocKey(req.docKey) || !(req.json || (req.doc && typeof req.doc === 'object'))) {
       return Promise.reject(new Error('invalid snapshot request'));
     }
     const { docKey } = req;
@@ -339,13 +350,10 @@ function createHistoryStore(rootDir) {
       await ensureBase();
       if (req.media) await storeMediaMap(req.media);
 
-      const payloadObj = {
-        doc: req.doc,
-        mediaRefs: refs,
-      };
-      // Serialize once into a UTF-8 Buffer: reuse the exact same Buffer for hashing and async gzip
-      const payloadBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
-      const hash = sha256(payloadBuf);
+      // Serialize once into a UTF-8 Buffer: reuse the exact same Buffer for hashing and async gzip.
+      // `json` is the same text, written by the page: the hash has to match what an older version stored
+      const payload = req.json ?? [Buffer.from(JSON.stringify({ doc: req.doc, mediaRefs: refs }), 'utf8')];
+      const hash = sha256(payload);
       const now = typeof req.ts === 'number' ? req.ts : Date.now();
       const kind = VALID_KINDS.has(req.kind) ? req.kind : 'auto';
       const customName = typeof req.name === 'string' && req.name.trim() ? req.name.trim().slice(0, 120) : undefined;
@@ -397,7 +405,7 @@ function createHistoryStore(rootDir) {
         const st = await fs.stat(targetBlob);
         compressedSize = st.size;
       } catch {
-        const gz = await gzip(payloadBuf, { level: 6 });
+        const gz = await gzip(payload);
         await atomicWrite(targetBlob, gz);
         compressedSize = gz.length;
       }
@@ -737,17 +745,21 @@ function createHistoryStore(rootDir) {
   };
 }
 
-function registerHistoryIpc(ipcMain, { userDataDir }) {
+function registerHistoryIpc(ipcMain, { userDataDir, takeParts, collectSoon }) {
   const store = createHistoryStore(path.join(userDataDir, 'version-history'));
   // Fire-and-forget channels (zero await overhead in renderer while typing)
-  ipcMain.on('falcon:history-journal', (_e, docKey, payload) => {
+  ipcMain.on('falcon:history-journal', (e, docKey, payload) => {
+    if (typeof payload?.steps?.parts === 'number') payload = { ...payload, json: takeParts(e, payload.steps.parts), count: payload.steps.count, steps: null };
     void store.appendJournal(docKey, payload).catch(() => {});
   });
   ipcMain.on('falcon:history-journal-clear', (_e, docKey) => {
     void store.clearJournal(docKey).catch(() => {});
   });
   // Request-response channels
-  ipcMain.handle('falcon:history-snapshot', (_e, req) => store.snapshot(req));
+  ipcMain.handle('falcon:history-snapshot', (e, req) => {
+    if (typeof req?.doc?.parts !== 'number') return store.snapshot(req);
+    return store.snapshot({ ...req, doc: null, json: takeParts(e, req.doc.parts) }).finally(collectSoon); // 20 MB for a big doc
+  });
   ipcMain.handle('falcon:history-list', (_e, docKey) => store.list(docKey));
   ipcMain.handle('falcon:history-load', (_e, docKey, versionId) => store.load(docKey, versionId));
   ipcMain.handle('falcon:history-journal-load', (_e, docKey) => store.loadJournal(docKey));

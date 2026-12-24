@@ -90,6 +90,7 @@ export function decodeIn(scroll: HTMLElement): () => void {
   const stop = () => {
     cancelAnimationFrame(raf);
     cv.remove();
+    cv.width = cv.height = 0; // its pictures go now (55 MB at full size), not at some later GC
     for (const ev of ['keydown', 'pointerdown', 'wheel'] as const) removeEventListener(ev, stop, true);
     removeEventListener('resize', resized);
     if (stopLast === stop) stopLast = null;

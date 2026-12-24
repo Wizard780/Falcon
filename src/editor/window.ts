@@ -148,8 +148,23 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
   const height = heightOf(node, view), grouped = view.state.doc.childCount >= GROUP_MIN;
   // ProseMirror can reuse this same DOM node when crossing the grouping threshold.
   if (!grouped) { el.classList.remove('f-folded'); el.style.height = height + 'px'; }
-  placeholders.set(el, { height, lead: el, offset: 0, total: grouped ? 0 : height });
-  return { dom: el, update: (n, d) => n === node && !isNear(d) };
+  const p: Placeholder = { height, lead: el, offset: 0, total: grouped ? 0 : height };
+  placeholders.set(el, p);
+  let cur = node;
+  return {
+    dom: el,
+    // An edit that keeps the paragraph's look (its text or marks changed) only changes the height. Building every far
+    // paragraph's element again was most of the time underlining a big file, or undoing that.
+    update(n, d) {
+      if (isNear(d) || (n !== cur && !(n.isTextblock && n.sameMarkup(cur)))) return false;
+      if (n === cur) return true;
+      cur = n;
+      p.height = heightOf(n, view);
+      // in a big file groupPlaceholders lays out every group between the changed ends
+      if (view.state.doc.childCount < GROUP_MIN) { p.total = p.height; el.style.height = p.height + 'px'; }
+      return true;
+    },
+  };
 }
 
 /** Begin and end on body text so margins at the edges still collapse in the browser. A
@@ -157,21 +172,21 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
 function groupPlaceholders(view: EditorView, prev?: EditorState) {
   const doc = view.state.doc, n = doc.childCount, pending = dirty.get(view)!;
   if (n < GROUP_MIN && prev && prev.doc.childCount < GROUP_MIN) return;
-  const all = !prev || prev.doc.childCount !== n || readKey.getState(view.state) !== readKey.getState(prev);
+  const all = !prev || Math.min(prev.doc.childCount, n) < GROUP_MIN || readKey.getState(view.state) !== readKey.getState(prev);
+  const ranges = all ? [[0, n]] : Array.from(pending, (i) => [i, Math.min(i + STEP, n)]);
   if (!all && prev.doc !== doc) {
     // A move can shift the DOM even across runs of identical shared paragraph nodes.
     // Rebuild every group between the changed ends, including the runs in between.
-    let a = 0, b = n;
-    while (a < b && doc.child(a) === prev.doc.child(a)) a++;
-    while (b > a && doc.child(b - 1) === prev.doc.child(b - 1)) b--;
-    for (let i = a - a % STEP; i < b; i += STEP) pending.add(i);
+    let a = 0, b = n, d = prev.doc.childCount - n;
+    while (a < b && a < b + d && doc.child(a) === prev.doc.child(a)) a++;
+    while (b > a && b + d > a && doc.child(b - 1) === prev.doc.child(b + d - 1)) b--;
+    ranges.push([a, Math.min(b + 1, n)]); // and the one after: its gap depends on what it follows
   }
-  if (!all && !pending.size) return;
+  if (!ranges.length) return;
   const kids = topKids(view), reading = isReading(view.state);
   const body = (i: number) => !margins[doc.child(i).attrs.style];
   const available = (i: number) => doc.child(i).isTextblock && placeholders.has(kids[i]) && !(reading && kids[i].classList.contains('f-read-hidden'));
-  const group = (start: number) => {
-    const end = Math.min(start + STEP, n);
+  const group = (start: number, end: number) => {
     for (let i = start; i < end; i++) {
       const lead = kids[i] as HTMLElement, first = placeholders.get(lead);
       if (!first) continue;
@@ -198,8 +213,16 @@ function groupPlaceholders(view: EditorView, prev?: EditorState) {
       i = last;
     }
   };
-  if (all) { for (let i = 0; i < n; i += STEP) group(i); }
-  else pending.forEach(group);
+  // Groups keep their place when paragraphs are added or removed above them (Enter would redo the whole file's), so they
+  // can start anywhere: take in the whole of the ones a range cuts into, and the one before it.
+  const inGroup = (i: number) => { const p = placeholders.get(kids[i]); return !!p && p.lead !== kids[i]; };
+  let done = 0;
+  for (let [from, to] of ranges.sort((x, y) => x[0] - y[0])) {
+    if (from > done) { from--; while (from > done && inGroup(from)) from--; }
+    while (to < n && inGroup(to)) to++;
+    for (let i = Math.max(from, done); i < to; i += STEP) group(i, Math.min(i + STEP, to));
+    done = Math.max(done, to);
+  }
   pending.clear();
 }
 
@@ -460,8 +483,9 @@ export const windowPlugin = new Plugin<Win>({
       if (w) return decorate(state, w.from, w.to);
       const before = readKey.getState(prev)?.visible, after = readKey.getState(state)?.visible;
       if (before === after && !tr.docChanged) return v;
-      // Fast path for ordinary in-paragraph typing/marking outside Read mode: mapped node decos remain intact
-      if (before === after && !after && isInlineOnly(tr, prev.doc)) return { ...v, decos: v.decos.map(tr.mapping, tr.doc) };
+      // Fast path for ordinary in-paragraph typing/marking outside Read mode: the same paragraphs stay marked. Made again,
+      // not mapped: mapping gives a plain DecorationSet, which searches every mark for every paragraph of the file
+      if (before === after && !after && isInlineOnly(tr, prev.doc)) return decorate(state, v.from, v.to);
       const { from, to } = tr.docChanged ? remark(tr, v) : v;
       // Don't build a sparse Read window's entire contents when leaving Read.
       return decorate(state, from, before && !after ? Math.min(to, from + FIRST) : to);

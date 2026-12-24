@@ -1,8 +1,8 @@
 /* card links (card-links.ts): names are drawn with the CSS Custom Highlight API, never in the document's DOM */
 .ProseMirror.cl-pointer { cursor: pointer; }
-::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; text-underline-offset: 3px; }
+.ProseMirror::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; text-underline-offset: 3px; }
 /* page slice: every linked name on screen is dotted, in the pen color (darkened so a yellow pen still shows on white) */
-::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); text-underline-offset: 3px; }
+.ProseMirror::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); text-underline-offset: 3px; }
 .ProseMirror .cl-flash { background: color-mix(in srgb, var(--ink) 14%, transparent); transition: background .6s; }
 
 .cl-pv { position: fixed; z-index: 2500; opacity: 0; transform: translateY(4px); pointer-events: none; transition: opacity .14s, transform .18s var(--u-ease); }

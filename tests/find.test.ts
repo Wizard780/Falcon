@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { act } from 'preact/test-utils';
 import { TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { redo, undo } from 'prosemirror-history';
@@ -8,6 +11,7 @@ import { findInfo, findKey, replaceAll, replaceOne, setGrouped, setQuery, step }
 import { toggleRead } from '../src/editor/read';
 import { hasNoFootnotes } from '../src/editor/footnotes';
 import { falconKeys as K } from '../src/editor/keymap';
+import { FindBar } from '../src/ui/FindBar';
 
 function viewOf(paras: [ParaStyle, string, boolean?][]) {
   const doc = schema.node('doc', null, paras.map(([style, text, cite]) => schema.node('paragraph', { style }, [schema.text(text, cite ? [schema.marks.cite.create()] : [])])));
@@ -31,6 +35,22 @@ describe('find', () => {
     expect(visits(v)).toEqual(['Nuclear block', 'Nuclear war tag', 'nuclear analytic', 'under “nuclear”', 'Smith 24 nuclear', 'body nuclear war']);
     setGrouped(v, false);
     expect(visits(v)).toEqual(PARAS.map((p) => p[1]));
+  });
+
+  it('finds the same letter by letter, back again, and in table cells as a first search of the whole word', () => {
+    const P = (t: string) => schema.node('paragraph', null, [schema.text(t)]), cell = (t: string) => schema.nodes.table_cell.create(null, [P(t), P('statistic')]);
+    const doc = () => schema.node('doc', null, [P('state of the state'), P('a stat, aaaa'), schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('state'), cell('none')])]), P('st st'), P('nothing')]);
+    const view = () => new EditorView(document.createElement('div'), { state: createState(doc()) });
+    const typed = view();
+    for (const q of ['s', 'st', 'sta', 'stat', 'state', 'stat', 'st', 'a', 'aa', 'aaa', 'zz', 'zzz', 'z', 'no', '']) {
+      const fresh = view(), at = (v: EditorView) => findInfo(v.state)!.matches.map((m) => [m.from, m.to]);
+      setQuery(typed, q);
+      setQuery(fresh, q);
+      expect(at(typed)).toEqual(at(fresh));
+      for (const [a, b] of at(typed)) expect(typed.state.doc.textBetween(a, b)).toBe(q);
+      const f = findInfo(typed.state)!, m = f.matches[f.order[f.index]];
+      if (m) expect([typed.state.selection.from, typed.state.selection.to]).toEqual([m.from, m.to]);
+    }
   });
 
   it('ignores case and curly quotes', () => {
@@ -227,5 +247,76 @@ describe('find while editing', () => {
     expect(findInfo(v.state)!.matches).toHaveLength(1800 * 18);
     expect(typing).toBeLessThan(30);
     expect(stepping).toBeLessThan(30);
+  });
+});
+
+describe('find bar: a letter shows before its search runs', () => {
+  const open = async () => {
+    const view = viewOf([['normal', 'plain'], ['normal', 's one'], ['normal', 'st two'], ['normal', 'st three']]);
+    const el = document.body.appendChild(document.createElement('div')), root = createRoot(el);
+    const show = (v: EditorView) => act(() => root.render(createElement(FindBar, { view: v, inputRef: { current: null }, onClose: () => {}, flash: () => {} })));
+    await show(view);
+    const input = el.querySelector('input')!;
+    const type = (q: string) => { input.value = q; input.dispatchEvent(new Event('input', { bubbles: true })); };
+    const key = (k: string) => input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const order = () => act(() => { el.querySelector('.fb-txt')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); });
+    return { view, input, show, type, key, order, at: (v = view) => v.state.selection.$from.parent.textContent, close: () => { root.unmount(); el.remove(); view.destroy(); } };
+  };
+  const later = () => new Promise((r) => setTimeout(r, 80));
+
+  it('searches on its own a moment later', async () => {
+    const f = await open();
+    f.type('st');
+    expect(findInfo(f.view.state)?.query ?? '').toBe('');
+    await later();
+    expect([findInfo(f.view.state)!.query, findInfo(f.view.state)!.matches.length, f.at()]).toEqual(['st', 2, 'st two']);
+    f.close();
+  });
+  it('typed in one pane, then in another: each search goes to its own', async () => {
+    const f = await open(), other = viewOf([['normal', 'beta target']]);
+    f.type('st');
+    await f.show(other);
+    f.type('beta');
+    await later();
+    expect([findInfo(f.view.state)?.query ?? '', findInfo(other.state)!.query]).toEqual(['', 'beta']);
+    f.close(); other.destroy();
+  });
+  it('Enter, Escape and leaving the box act on what was typed, not the search before it', async () => {
+    let f = await open();
+    f.type('s'); f.type('st'); f.key('Enter');
+    expect([findInfo(f.view.state)!.query, f.at()]).toEqual(['st', 'st three']);
+    f.close();
+    f = await open();
+    f.type('st'); f.key('Escape');
+    expect([findInfo(f.view.state)?.query ?? '', f.at()]).toEqual(['', 'st two']);
+    await later();
+    expect(findInfo(f.view.state)?.query ?? '').toBe('');
+    f.close();
+    f = await open();
+    f.input.focus(); f.type('st'); f.input.blur();
+    expect(f.at()).toBe('st two');
+    f.view.dispatch(f.view.state.tr.setSelection(TextSelection.atStart(f.view.state.doc)));
+    await later();
+    expect(f.at()).toBe('plain'); // the click's caret stays
+    f.close();
+  });
+  it('changing the order between two letters keeps the new order', async () => {
+    const f = await open();
+    f.type('s');
+    f.order();
+    const now = findInfo(f.view.state)!.grouped;
+    f.type('st');
+    await later();
+    expect([findInfo(f.view.state)!.query, findInfo(f.view.state)!.grouped]).toEqual(['st', now]);
+    f.close();
+  });
+  it('never searches a file switched to meanwhile', async () => {
+    const f = await open(), other = viewOf([['normal', 'plain'], ['normal', 'st other']]);
+    f.type('st');
+    await f.show(other);
+    await later();
+    expect([findInfo(other.state)?.query ?? '', f.at(other)]).toEqual(['', 'plain']);
+    f.close();
+    other.destroy();
   });
 });

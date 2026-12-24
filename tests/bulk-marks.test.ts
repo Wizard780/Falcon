@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { AllSelection, EditorState, TextSelection, type Command, type Transaction } from 'prosemirror-state';
@@ -113,7 +115,21 @@ describe('BulkMarkStep against ProseMirror\'s own steps', () => {
       const ops = tr.steps.length === 1 && tr.steps[0] instanceof BulkMarkStep ? tr.steps[0].ops : asOps(tr.steps);
       const str = (o: typeof ops) => o.map((x) => `${x.add ? '+' : '-'}${x.mark.type.name} ${x.from}-${x.to}`);
       expect(str(ops), edits.map((e) => `${e.add} ${'name' in e.mark ? 'all ' + e.mark.name : e.mark.type.name} ${e.from}-${e.to}`).join('; ')).toEqual(str(asOps(old.steps)));
-      if (tr.steps[0] instanceof BulkMarkStep) bulk++;
+      if (tr.steps[0] instanceof BulkMarkStep) {
+        bulk++;
+        // what the step remembers from being made (its result, its inverse, and theirs) against the same worked out afresh
+        const made = tr.steps[0], back = made.invert(doc) as BulkMarkStep;
+        same(reload(made).apply(doc).doc, tr.doc);
+        same(reload(back).apply(tr.doc).doc, doc);
+        same(reload(made).invert(doc).apply(tr.doc).doc, doc);
+        expect(back.apply(tr.doc).doc).toBe(doc);
+        expect(back.invert(tr.doc)).toBe(made);
+        expect(made.apply(doc).doc).toBe(tr.doc);
+        // on any other doc it works the answer out
+        const copy = schema.nodeFromJSON(doc.toJSON());
+        same(made.apply(copy).doc, tr.doc);
+        same(made.invert(copy).apply(tr.doc).doc, doc);
+      }
 
       const step = asBulk(old), inverse = step.invert(doc);
       same(step.apply(doc).doc, old.doc);
@@ -376,4 +392,20 @@ describe('every converted command does what it did on the library\'s steps', () 
     }
     expect(fewer).toBeGreaterThan(200);
   });
+});
+
+it('lets go of a closed file: nothing keeps its docs once its undo history is gone', async () => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const docs = (() => {
+    const text = (i: number) => schema.text(`line ${i}`, i % 2 ? [M.bold.create()] : []);
+    let state = createState(schema.nodes.doc.create(null, Array.from({ length: 40 }, (_, i) => schema.nodes.paragraph.create(null, [text(i), text(i + 1)]))));
+    const before = new WeakRef(state.doc);
+    const tr = bulkMarks(state.tr, [{ from: 0, to: state.doc.content.size, mark: M.bold.create(), add: true }]);
+    expect(tr.steps[0]).toBeInstanceOf(BulkMarkStep);
+    state = state.apply(tr);
+    return [before, new WeakRef(state.doc)];
+  })();
+  for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 10)); gc(); }
+  expect(docs.map((d) => d.deref() === undefined)).toEqual([true, true]);
 });

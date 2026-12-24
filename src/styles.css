@@ -32,7 +32,7 @@ svg { flex: none; }
 .icon { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 .app { position: relative; display: grid; grid-template-columns: var(--strip-w) var(--nav-w) 1fr; grid-template-rows: var(--bar-h) 1fr var(--status-h); height: 100%; }
-.app.no-outline { --nav-w: 0px; }
+.app.no-outline { grid-template-columns: var(--strip-w) 0 1fr; } /* not --nav-w: 0, a variable the whole document inherits and is restyled for */
 
 /* the rail: file and view buttons, always visible */
 .fstrip { grid-column: 1; grid-row: 1 / 4; position: relative; z-index: 270; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 0 12px; background: var(--u-deep); user-select: none; }
@@ -543,12 +543,28 @@ button.b:active { transform: scale(.97); }
 .f-emphasis { font-weight: 700; text-decoration: underline; border: 1pt solid transparent; outline: 1pt solid #000; outline-offset: -1pt; -webkit-box-decoration-break: clone; box-decoration-break: clone; } /* the border holds the box's room; the outline drawn on it paints after every line of the paragraph (so the next line's highlight can't cover it) without positioning the box, whose fill would then cover the caret */
 .f-unbold { font-weight: 400 !important; }
 .ProseMirror .f-size .f-underline, .ProseMirror .f-underline .f-size { text-decoration: underline; }
-.ProseMirror :is(.f-underline, .f-emphasis) :is(.f-highlight, .f-shading) { text-decoration: underline; } /* the line takes the highlight's ink (an underline is drawn in the color of the element that declares it) */
+.ProseMirror :is(.f-underline, .f-emphasis) .f-highlight, .ProseMirror :is(.f-underline, .f-emphasis) .f-shading { text-decoration: underline; } /* the line takes the highlight's ink (an underline is drawn in the color of the element that declares it) */
 .ProseMirror .f-highlight { color: #000; } /* a highlight sets its own ink, like Word: black on a light color, white on a dark one */
 .ProseMirror .f-highlight:is([data-color=blue], [data-color=darkBlue], [data-color=darkCyan], [data-color=darkGreen], [data-color=darkMagenta], [data-color=darkRed], [data-color=darkYellow], [data-color=darkGray], [data-color=black]) { color: #fff; }
-.ProseMirror ::selection { background: rgba(80, 140, 255, 0.35); }
+/* ::selection and ::highlight go on the page itself, and the text in it inherits them (Chromium 134 on). Written for each element
+   (`.ProseMirror ::selection`) they are tried and built for every paragraph: two thirds of the time of a full restyle (Read mode, zoom, a dialog) */
+.ProseMirror::selection { background: rgba(80, 140, 255, 0.35); }
 .ProseMirror.f-brush { cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6'><path d='m9 11-6 6v3h9l3-3'/><path d='m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4'/></svg>") 2 18, text; }
-.ProseMirror-hideselection *::selection { background: transparent; }
+.ProseMirror-hideselection::selection { background: transparent; }
+/* Safari and Firefox (the web version) don't inherit them: each element there, as before. Chromium drops this block whole */
+@supports not (-webkit-app-region: drag) {
+  .ProseMirror ::selection { background: rgba(80, 140, 255, .35); }
+  .ProseMirror-hideselection *::selection { background: transparent; }
+  .ProseMirror .selectedCell *::selection { background: transparent; }
+  :root[data-sel="gray"] .ProseMirror ::selection { background: rgba(0, 0, 0, .16); }
+  :root.page-dark[data-sel="gray"] .ProseMirror ::selection { background: rgba(255, 255, 255, .24); }
+  :root[data-sel="ink"] .ProseMirror ::selection { background: color-mix(in srgb, var(--ink) 45%, transparent); }
+  .pdfv .textLayer ::selection { background: rgba(0, 90, 255, .28); color: transparent; }
+  ::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; text-underline-offset: 3px; }
+  ::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); text-underline-offset: 3px; }
+  ::highlight(pv-find) { background-color: rgba(255, 196, 0, .35); color: transparent; }
+  ::highlight(pv-find-on) { background-color: rgba(255, 120, 0, .45); color: transparent; }
+}
 .ProseMirror-selectednode { outline: 2px solid #8cf; }
 
 
@@ -770,7 +786,7 @@ button.b:active { transform: scale(.97); }
 .cf.cmp button:hover:not(:disabled) { background: var(--u-ctl-on); }
 .cf.cmp button:disabled { opacity: .4; cursor: default; }
 /* dialog buttons press in a little, like the toolbar's (.b) */
-@media (prefers-reduced-motion: no-preference) { :root:not(.reduce-motion) :is(.cf-btns button, .cf.cmp button, .cf.co button, .slot-b, .lv-btn, .tour-foot button, .falcon-toaster [data-sonner-toast] [data-button]):active:not(:disabled) { transform: scale(.97); } }
+@media (prefers-reduced-motion: no-preference) { :root:not(.reduce-motion) button:is(.cf-btns button, .cf.cmp button, .cf.co button, .slot-b, .lv-btn, .tour-foot button, .falcon-toaster [data-sonner-toast] [data-button]):active:not(:disabled) { transform: scale(.97); } }
 .cf.cmp button:focus-visible, .cmp-out:focus-visible, .cmp-text:focus-visible { outline: 2px solid var(--u-tx2); outline-offset: 2px; }
 .cf.cmp .st-seg { background: var(--u-ctl); box-shadow: none; }
 .cf.cmp .st-seg button { height: 24px; background: transparent; box-shadow: none; color: var(--u-mut); }
