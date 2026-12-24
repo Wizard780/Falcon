@@ -3,11 +3,12 @@
  *
  * Performance guarantees:
  * - Zero overhead when `P.versionHistory` is off: single cached Map lookup (~5ns), no timers, no IPC.
- * - Per-keystroke cost when on: O(1) `step.toJSON()` append (~2us), never calls `doc.toJSON()` while typing.
+ * - Per-keystroke cost when on: O(1) push of the step, never calls `doc.toJSON()` while typing.
  * - Journal flushes are debounced (2s) and sent via fire-and-forget IPC (`appendJournal`), writing tiny
  *   append-only NDJSON lines on disk in Electron's main process.
  * - Full snapshots run only on open, save, explicit naming, before restore, or after >=2 min of edits
  *   once typing has paused for >=4.5s — always scheduled inside `requestIdleCallback`.
+ * - A big doc's snapshot, and a step holding a big part of one, go to the main process as JSON bytes in small turns (json-bytes.ts).
  * - Media data URLs are hashed and cached in `sentMedia` so images cross IPC at most once per session.
  * - Renderer holds zero historical snapshots in RAM; past versions are loaded on demand when browsing.
  */
@@ -24,7 +25,9 @@ import {
   type HistoryStats,
   type HistoryVersionKind,
   type HistoryVersionMeta,
+  type Parts,
 } from './host';
+import { COMMA, blockJson, sendPieces, stepsJson, utf8, type Pieces, type Sending } from './json-bytes';
 import { P, onPrefs, pref } from './prefs';
 import { editsIn } from './replace-ranges-step'; // also registers the steps for many edits at once, which a journal can hold
 import { schema } from './schema';
@@ -181,6 +184,25 @@ export function packDocForHistory(
   return { doc: json, mediaRefs: mediaRefsSet ? [...mediaRefsSet] : [], media };
 }
 
+/** packDocForHistory as the bytes the store keeps, block by block; what else a snapshot says goes in `out`. */
+export function* historyPieces(doc: PMNode, sentMedia: Set<string> | undefined, out: { words: number; mediaRefs: string[]; media: Record<string, string> }): Pieces {
+  const refs = new Set<string>();
+  yield utf8.encode(`{"doc":{"type":"doc","attrs":${JSON.stringify(doc.attrs)},"content":[`);
+  for (let i = 0; i < doc.childCount; i++) {
+    const block = doc.child(i);
+    if (i) yield COMMA;
+    yield blockJson(block, (b) => {
+      const packed = packDocForHistory(b, sentMedia);
+      for (const h of packed.mediaRefs) refs.add(h);
+      Object.assign(out.media, packed.media);
+      return packed.doc;
+    });
+    out.words += quickWordCount(block);
+  }
+  out.mediaRefs = [...refs];
+  yield utf8.encode(`]},"mediaRefs":${JSON.stringify(out.mediaRefs)}}`);
+}
+
 /** Restore a packed history JSON + media map back into a live ProseMirror `PMNode`. */
 export function unpackDocFromHistory(docJson: unknown, media?: Record<string, string>): PMNode {
   if (!hasPackedMedia(docJson as JsonNode)) {
@@ -300,7 +322,8 @@ function createIndexedDbBackend(): HistoryBridge | null {
 
   return {
     appendJournal(docKey, payload) {
-      if (!payload.steps.length) return;
+      const { steps } = payload;
+      if (!Array.isArray(steps) || !steps.length) return; // (pieces only go to the desktop app)
       void (async () => {
         try {
           const db = await openDb();
@@ -313,12 +336,12 @@ function createIndexedDbBackend(): HistoryBridge | null {
           const existingJ = (await idbReq(jStore.get(docKey))) as { docKey: string; batches: { ts: number; steps: unknown[] }[] } | undefined;
           // steps made on another base can't replay onto this one
           const batches = meta.journal && meta.journal.baseId === payload.baseId ? existingJ?.batches ?? [] : [];
-          batches.push({ ts: payload.ts, steps: payload.steps });
+          batches.push({ ts: payload.ts, steps });
           const prevSteps = meta.journal && meta.journal.baseId === payload.baseId ? meta.journal.steps : 0;
           meta.journal = {
             baseId: payload.baseId ?? null,
             updatedAt: payload.ts,
-            steps: prevSteps + payload.steps.length,
+            steps: prevSteps + steps.length,
             dirty: true,
           };
           if (payload.name) meta.name = payload.name;
@@ -553,6 +576,11 @@ const whenIdle = (fn: () => void) => {
   }
   return setTimeout(fn, 0) as unknown as number;
 };
+/** Docs and steps bigger than this go to the main process as bytes, in turns (json-bytes.ts); a small one is quicker whole. */
+const IN_TURNS = 20_000;
+const isBigStep = (step: Step) => editsIn(step) > 500 || ((step as { slice?: { size: number } }).slice?.size ?? 0) > IN_TURNS;
+const inTurns = (backend: HistoryBridge) => backend === bridge.history && !!bridge.sendPart;
+
 const cancelIdle = (h: number) => {
   if (!h) return;
   if (typeof window !== 'undefined' && 'cancelIdleCallback' in window) window.cancelIdleCallback(h);
@@ -564,7 +592,9 @@ type TrackedDoc = {
   name: string;
   path?: string;
   baseVersionId: string | null;
-  pendingSteps: unknown[];
+  pendingSteps: Step[];
+  /** the batch on its way to the journal in turns: nothing else may be written there until it's in */
+  writing: { steps: Step[]; sending: Sending } | null;
   stepsSinceSnapshot: number;
   lastEditAt: number;
   lastSnapshotAt: number;
@@ -625,8 +655,16 @@ export class HistoryManager {
       entry.snapshotTimer = 0;
       entry.saveIdle = 0;
       entry.autoIdle = 0;
-      entry.pendingSteps.length = 0;
+      this.takePending(entry);
     }
+  }
+
+  /** Every step not in the journal yet, off the queue and off the batch on its way. */
+  private takePending(entry: TrackedDoc): Step[] {
+    const steps = [...(entry.writing?.steps ?? []), ...entry.pendingSteps.splice(0)];
+    entry.writing?.sending.cancel();
+    entry.writing = null;
+    return steps;
   }
 
   /** Version history turned off: edits made while it's off are never journaled, so the old base and journal can't be
@@ -657,6 +695,7 @@ export class HistoryManager {
       path: info.path,
       baseVersionId: null,
       pendingSteps: [],
+      writing: null,
       stepsSinceSnapshot: 0,
       lastEditAt: 0,
       lastSnapshotAt: Date.now(),
@@ -745,7 +784,7 @@ export class HistoryManager {
 
     let edits = 0;
     for (const step of tr.steps) {
-      entry.pendingSteps.push(step.toJSON());
+      entry.pendingSteps.push(step); // its JSON waits for the flush: a whole document's would hold the key up
       edits += editsIn(step);
     }
     entry.stepsSinceSnapshot += edits;
@@ -756,12 +795,12 @@ export class HistoryManager {
     if (Math.max(edits, entry.pendingSteps.length) >= JOURNAL_BATCH_FLUSH) {
       clearTimeout(entry.journalTimer);
       entry.journalTimer = 0;
-      this.flushJournal(docId);
+      this.writeJournal(docId);
     } else {
       clearTimeout(entry.journalTimer);
       entry.journalTimer = window.setTimeout(() => {
         entry.journalTimer = 0;
-        this.flushJournal(docId);
+        this.writeJournal(docId);
       }, JOURNAL_DEBOUNCE_MS);
     }
 
@@ -773,10 +812,18 @@ export class HistoryManager {
     }, AUTO_SNAPSHOT_IDLE_MS);
   }
 
-  /** Flush queued keystroke steps to disk via fire-and-forget IPC. */
+  /** Flush queued keystroke steps to disk via fire-and-forget IPC, all of them before this returns. */
   flushJournal(docId: number) {
     const entry = this.docs.get(docId);
-    if (!entry || !entry.pendingSteps.length || !pref(P.versionHistory)) return;
+    entry?.writing?.sending.finish();
+    this.writeJournal(docId);
+    entry?.writing?.sending.finish();
+  }
+
+  /** The same, but a big batch goes over a few turns. */
+  private writeJournal(docId: number) {
+    const entry = this.docs.get(docId);
+    if (!entry || entry.writing || !entry.pendingSteps.length || !pref(P.versionHistory)) return;
     // Steps only replay onto the exact doc they were made on: with no base yet, or while a snapshot is becoming the
     // new base, they wait here (the snapshot's doc includes them, or they flush against it once it lands)
     // nor while Save As moves the history to its new key (the old key's journal is dropped by the move)
@@ -784,13 +831,14 @@ export class HistoryManager {
     const backend = getHistoryBackend();
     if (!backend) return;
     const steps = entry.pendingSteps.splice(0);
-    backend.appendJournal(entry.docKey, {
-      baseId: entry.baseVersionId,
-      steps,
-      ts: Date.now(),
-      name: entry.name,
-      path: entry.path,
+    const { docKey } = entry, rest = { baseId: entry.baseVersionId, ts: Date.now(), name: entry.name, path: entry.path };
+    if (!inTurns(backend) || !steps.some(isBigStep)) { backend.appendJournal(docKey, { ...rest, steps: steps.map((s) => s.toJSON()) }); return; }
+    const sending = sendPieces(stepsJson(steps), (parts) => {
+      entry.writing = null;
+      backend.appendJournal(docKey, { ...rest, steps: { ...parts, count: steps.length } });
+      if (!entry.journalTimer) this.writeJournal(docId); // what came meanwhile
     });
+    entry.writing = { steps, sending };
   }
 
   /** Flush all open tabs' pending journals synchronously on pagehide/beforeunload. */
@@ -852,12 +900,20 @@ export class HistoryManager {
     entry.snapshotting = true;
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
-    const dropped = entry.pendingSteps.splice(0), counted = entry.stepsSinceSnapshot;
+    const dropped = this.takePending(entry), counted = entry.stepsSinceSnapshot;
     const gen = entry.baseGen;
 
     try {
-      const packed = packDocForHistory(doc, this.sentMedia);
-      const words = quickWordCount(doc);
+      let packed: { doc: unknown; mediaRefs: string[]; media: Record<string, string> }, words: number;
+      if (inTurns(backend) && doc.content.size > IN_TURNS) {
+        const out = { words: 0, mediaRefs: [] as string[], media: {} };
+        const parts = await new Promise<Parts>((sent) => { sendPieces(historyPieces(doc, this.sentMedia, out), sent); });
+        packed = { ...out, doc: parts };
+        words = out.words;
+      } else {
+        packed = packDocForHistory(doc, this.sentMedia);
+        words = quickWordCount(doc);
+      }
       const res = await backend.snapshot({
         docKey,
         docName: info.name || 'Untitled',
@@ -941,6 +997,7 @@ export class HistoryManager {
     cancelIdle(entry.autoIdle);
     entry.saveIdle = 0;
     entry.autoIdle = 0;
+    this.takePending(entry); // a batch landing after the journal is cleared would bring it back
     this.docs.delete(docId);
     this.closed.add(docId);
     const backend = getHistoryBackend();
@@ -989,8 +1046,7 @@ export class HistoryManager {
   private dropBase(entry: TrackedDoc) {
     clearTimeout(entry.journalTimer);
     entry.journalTimer = 0;
-    const hadPending = entry.pendingSteps.length > 0;
-    entry.pendingSteps.length = 0;
+    const hadPending = this.takePending(entry).length > 0;
     entry.baseVersionId = null;
     entry.baseGen++;
     // steps queued since then are in the doc the next snapshot captures; any steps make it due right away

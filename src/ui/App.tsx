@@ -13,6 +13,7 @@ import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
 import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
+import { finishSending, sendPieces, type Sending } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
@@ -28,7 +29,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
+import { diskPieces, mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -163,6 +164,8 @@ const AUTOSAVE_MEDIA_MAX = 3_000_000;
 // size: a 30 MB backfile with pictures is about 6.5M and takes ~60 ms to copy; a block file is under 1M (~7 ms).
 const DISK_MAX = 10_000_000;
 
+const WARM_MS = 250;
+
 let diskHeld = true; // the desktop recovery file may hold docs (from the last run, until the first backup)
 /** Crash-recovery copy of the open doc and every unsaved one. Docs too big for browser storage go to the
  *  desktop app's recovery file, or are left out on the web; returns false when the active doc was left out. */
@@ -183,14 +186,22 @@ function autosave(list: Backup[]): boolean {
   }
   localStorage.removeItem(OLD_AUTOSAVE_KEY);
   const disk = bridge.recovery ? list.filter((b) => !kept.includes(b) && b.doc.content.size <= DISK_MAX) : [];
-  if (disk.length) { bridge.recovery!.write(packDisk(disk, list)); diskHeld = true; } else clearDisk();
+  if (disk.length) writeDisk(disk, list); else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
+}
+let diskCopy: Sending | null = null; // the copy on its way to the desktop app
+function writeDisk(disk: Backup[], list: Backup[]) {
+  const { write } = bridge.recovery!;
+  diskCopy?.cancel(); // this one has everything it had; the file keeps the last whole copy until then
+  if (bridge.sendPart) diskCopy = sendPieces(diskPieces(disk, list), write); else write(packDisk(disk, list));
+  diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
 function clearStorage() {
   if (!windowSlot) localStorage.removeItem(AUTOSAVE_KEY);
 }
 function clearDisk() {
+  diskCopy?.cancel();
   if (diskHeld && bridge.recovery) bridge.recovery.write(new Uint8Array());
   diskHeld = false;
 }
@@ -609,7 +620,7 @@ export function App() {
       const spoken = backups.findIndex((b) => b.speech);
       if (spoken >= 0) { speechRef.current = restored[spoken].id; setSpeechId(restored[spoken].id); }
     }
-    let saveTimer = 0, outlineTimer = 0;
+    let saveTimer = 0, outlineTimer = 0, warmTimer = 0;
     let lastTickSig = '';
     let lastNumsRef: readonly string[] | null = null;
     const tickSignature = (v: EditorView) => {
@@ -654,6 +665,11 @@ export function App() {
         outlineTimer = window.setTimeout(() => setDocVersion((n) => n + 1), 150);
       }
       backupSoon.current();
+      // a file's next Save: compress what changed at the first pause, so the key only has to write it
+      window.clearTimeout(warmTimer);
+      if (!docsRef.current.find((d) => d.id === id)?.meta.path) return;
+      const doc = v.state.doc, stale = () => v.isDestroyed || v.state.doc !== doc;
+      warmTimer = window.setTimeout(() => whenIdle(() => { if (!stale()) void import('../docx/export').then((m) => m.warmDocx(doc, stale)).catch(() => {}); }), WARM_MS);
     };
     // the main editor sits empty and hidden while joined files show: a settings redraw there isn't an edit
     const view = createView(mountRef.current!, (v) => { if (v === viewRef.current) viewChanged.current(v, activeRef.current); }, doc,
@@ -666,11 +682,11 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {
-      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); historyManager.pauseAll(); view.destroy();
+      mounted.current = false; removeEventListener('pagehide', flush); window.clearTimeout(saveTimer); window.clearTimeout(outlineTimer); window.clearTimeout(warmTimer); historyManager.pauseAll(); view.destroy();
       for (const p of panes.current.values()) p.view.destroy();
       panes.current.clear();
     };
