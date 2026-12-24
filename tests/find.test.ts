@@ -271,6 +271,15 @@ describe('find bar: a letter shows before its search runs', () => {
     expect([findInfo(f.view.state)!.query, findInfo(f.view.state)!.matches.length, f.at()]).toEqual(['st', 2, 'st two']);
     f.close();
   });
+  it('typed in one pane, then in another: each search goes to its own', async () => {
+    const f = await open(), other = viewOf([['normal', 'beta target']]);
+    f.type('st');
+    await f.show(other);
+    f.type('beta');
+    await later();
+    expect([findInfo(f.view.state)?.query ?? '', findInfo(other.state)!.query]).toEqual(['', 'beta']);
+    f.close(); other.destroy();
+  });
   it('Enter, Escape and leaving the box act on what was typed, not the search before it', async () => {
     let f = await open();
     f.type('s'); f.type('st'); f.key('Enter');

@@ -289,3 +289,32 @@ it('crash copies asked for faster than they can be sent still land, the newest l
   expect(landed).toEqual([21]);
   expect(parts.size).toBe(0);
 });
+
+it('clearing the history clears a version still on its way, an open tab\'s or a closed one\'s', async () => {
+  const f = await open(false);
+  const saving = f.m.snapshotNow(1, f.opened, f.info, 'save');
+  await f.m.clearAll();
+  await saving;
+  expect(await versions(f)).toEqual([]);
+  f.m.destroy();
+  const g = await open(false);
+  g.m.onClose(1); // sends its baseline
+  await g.m.clearAll();
+  await tick(100);
+  expect(await versions(g)).toEqual([]);
+  g.m.destroy();
+});
+
+it('history turned off while a version is on its way: it is not a base for what is typed once it is back on', async () => {
+  const f = await open(false);
+  const saving = f.m.snapshotNow(1, f.opened, f.info, 'save');
+  setPref(P.versionHistory, false);
+  await saving;
+  f.state = f.state.apply(f.state.tr.delete(1, 200)); // not recorded: it's off
+  setPref(P.versionHistory, true);
+  f.run(f.state.tr.insertText('back on ', 2));
+  f.m.flushJournal(1);
+  await store.drain();
+  expect(await store.loadJournal(docKeyForPath(f.info.path))).toBe(null);
+  f.m.destroy();
+});

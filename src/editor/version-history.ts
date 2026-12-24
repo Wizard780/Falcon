@@ -26,7 +26,7 @@ import {
   type HistoryVersionKind,
   type HistoryVersionMeta,
 } from './host';
-import { COMMA, blockJson, sendPieces, stepsJson, utf8, type Pieces, type Sending } from './json-bytes';
+import { COMMA, blockJson, finishSending, sendPieces, stepsJson, utf8, type Pieces, type Sending } from './json-bytes';
 import { P, onPrefs, pref } from './prefs';
 import { editsIn } from './replace-ranges-step'; // also registers the steps for many edits at once, which a journal can hold
 import { schema } from './schema';
@@ -686,10 +686,12 @@ export class HistoryManager {
   /** Version history turned off: edits made while it's off are never journaled, so the old base and journal can't be
    *  replayed onto later. Turning it back on starts from a fresh snapshot (no base = nothing flushes until one exists). */
   private disableAll() {
+    finishSending(); // a version asked for while it was on goes in before the journals are cleared
     this.pauseAll();
     const backend = getHistoryBackend();
     for (const entry of this.docs.values()) {
       entry.baseVersionId = null;
+      entry.baseGen++; // nor is a version still being written a base
       backend?.clearJournal(entry.docKey);
     }
   }
@@ -1149,6 +1151,7 @@ export class HistoryManager {
 
   async clearAll(): Promise<{ ok: boolean }> {
     const backend = getHistoryBackend();
+    finishSending(); // a version on its way (a closed tab's too) is cleared with the rest, not written after them
     this.sentMedia.clear();
     // every base and journal is gone: no open tab may keep flushing against them
     for (const entry of this.docs.values()) {
