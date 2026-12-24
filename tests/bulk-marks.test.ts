@@ -113,7 +113,21 @@ describe('BulkMarkStep against ProseMirror\'s own steps', () => {
       const ops = tr.steps.length === 1 && tr.steps[0] instanceof BulkMarkStep ? tr.steps[0].ops : asOps(tr.steps);
       const str = (o: typeof ops) => o.map((x) => `${x.add ? '+' : '-'}${x.mark.type.name} ${x.from}-${x.to}`);
       expect(str(ops), edits.map((e) => `${e.add} ${'name' in e.mark ? 'all ' + e.mark.name : e.mark.type.name} ${e.from}-${e.to}`).join('; ')).toEqual(str(asOps(old.steps)));
-      if (tr.steps[0] instanceof BulkMarkStep) bulk++;
+      if (tr.steps[0] instanceof BulkMarkStep) {
+        bulk++;
+        // what the step remembers from being made (its result, its inverse, and theirs) against the same worked out afresh
+        const made = tr.steps[0], back = made.invert(doc) as BulkMarkStep;
+        same(reload(made).apply(doc).doc, tr.doc);
+        same(reload(back).apply(tr.doc).doc, doc);
+        same(reload(made).invert(doc).apply(tr.doc).doc, doc);
+        expect(back.apply(tr.doc).doc).toBe(doc);
+        expect(back.invert(tr.doc)).toBe(made);
+        expect(made.apply(doc).doc).toBe(tr.doc);
+        // on any other doc it works the answer out
+        const copy = schema.nodeFromJSON(doc.toJSON());
+        same(made.apply(copy).doc, tr.doc);
+        same(made.invert(copy).apply(tr.doc).doc, doc);
+      }
 
       const step = asBulk(old), inverse = step.invert(doc);
       same(step.apply(doc).doc, old.doc);

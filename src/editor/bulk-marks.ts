@@ -22,34 +22,38 @@ function sweep(doc: PMNode, ranges: readonly Range[], visit: (node: PMNode, pare
     let out: PMNode[] | null = null;
     for (let i = 0, pos = start; i < parent.childCount; i++) {
       const child = parent.child(i), end = pos + child.nodeSize;
-      if (live.length) live = live.filter((r) => ranges[r].to > pos);
-      let now: PMNode[] = [child];
+      if (live.some((r) => ranges[r].to <= pos)) live = live.filter((r) => ranges[r].to > pos);
+      let now = child, pieces: PMNode[] | null = null;
       if (!child.isInline) {
         // ranges are picked up run by run, not here: a big table would check all of its ranges against every run
-        if (live.length || (next < order.length && ranges[order[next]].from < end)) now = [walk(child, pos + 1)];
+        if (live.length || (next < order.length && ranges[order[next]].from < end)) now = walk(child, pos + 1);
       } else {
         const had = live.length;
         for (; next < order.length && ranges[order[next]].from < end; next++) if (ranges[order[next]].to > pos) live.push(order[next]);
         if (live.length > had) live.sort((a, b) => a - b);
       }
       if (live.length && child.isInline && child.isAtom) {
-        const cuts = [pos, end];
+        const cuts: number[] = [];
         if (child.isText) for (const r of live) for (const p of [ranges[r].from, ranges[r].to]) if (p > pos && p < end) cuts.push(p);
-        if (cuts.length > 2) cuts.sort((a, b) => a - b);
-        const pieces: PMNode[] = [];
-        let changed = false;
-        for (let c = 1; c < cuts.length; c++) {
-          const a = cuts[c - 1], b = cuts[c];
-          if (a === b) continue;
-          const here = cuts.length > 2 ? live.filter((r) => ranges[r].from < b && ranges[r].to > a) : live;
-          const marks = here.length ? visit(child, parent, a, b, here) : child.marks;
-          if (!Mark.sameSet(marks, child.marks)) changed = true;
-          pieces.push((a > pos || b < end ? child.cut(a - pos, b - pos) : child).mark(marks));
+        if (!cuts.length) {
+          const marks = visit(child, parent, pos, end, live);
+          if (!Mark.sameSet(marks, child.marks)) now = child.mark(marks);
+        } else {
+          cuts.push(pos, end);
+          cuts.sort((a, b) => a - b);
+          const cut: PMNode[] = [];
+          for (let c = 1; c < cuts.length; c++) {
+            const a = cuts[c - 1], b = cuts[c];
+            if (a === b) continue;
+            const here = live.filter((r) => ranges[r].from < b && ranges[r].to > a);
+            const marks = here.length ? visit(child, parent, a, b, here) : child.marks;
+            if (!Mark.sameSet(marks, child.marks)) pieces = cut;
+            cut.push(child.cut(a - pos, b - pos).mark(marks));
+          }
         }
-        if (changed) now = pieces;
       }
-      if (!out && (now.length > 1 || now[0] !== child)) { out = []; for (let k = 0; k < i; k++) out.push(parent.child(k)); }
-      if (out) for (const n of now) out.push(n);
+      if (!out && (pieces || now !== child)) { out = []; for (let k = 0; k < i; k++) out.push(parent.child(k)); }
+      if (out) { if (pieces) out.push(...pieces); else out.push(now); }
       pos = end;
     }
     return out ? parent.copy(Fragment.fromArray(out)) : parent;
@@ -62,6 +66,38 @@ function applyOp(op: MarkOp, marks: readonly Mark[], parent: PMNode): readonly M
   if (!parent.type.allowsMarkType(op.mark.type)) return marks;
   return op.exact ?? op.mark.addToSet(marks);
 }
+
+/** Collects the step that takes a set of mark changes back, from every piece of content they touch, in order. */
+function inverter() {
+  // all the removals, then the additions: a mark the changes pushed out (underline, under emphasis) can go back in
+  const off: MarkOp[] = [], on: MarkOp[] = [];
+  let open: MarkOp[] = [];
+  const put = (list: MarkOp[], from: number, to: number, mark: Mark, add: boolean) => {
+    const last = open.find((o) => o.add === add && o.mark.eq(mark));
+    if (last) last.to = to; else { const op = { from, to, mark, add }; list.push(op); open.push(op); }
+  };
+  return {
+    see(was: readonly Mark[], now: readonly Mark[], from: number, to: number) {
+      if (Mark.sameSet(was, now)) return;
+      if (open.some((o) => o.to !== from)) open = open.filter((o) => o.to === from);
+      const gone = now.filter((m) => !m.isInSet(was)), back = was.filter((m) => !m.isInSet(now));
+      const left = gone.reduce((marks, m) => m.removeFromSet(marks), now);
+      if (Mark.sameSet(back.reduce((marks, m) => m.addToSet(marks), left), was)) {
+        for (const m of gone) put(off, from, to, m, false);
+        for (const m of back) put(on, from, to, m, true);
+      } else if (was.length) on.push({ from, to, mark: was[0], add: true, exact: was });
+    },
+    step: () => new BulkMarkStep(off.concat(on)),
+  };
+}
+
+/**
+ * The last step bulkMarks made, the step that takes it back, and the doc on each side. History asks for the inverse right
+ * after a step is made, and undo and redo run the two on those same docs: known answers, where working them out goes over
+ * the whole file. The same old doc back also keeps what is remembered per paragraph (heights, word counts).
+ * shortcut: holds one older version of one doc, until the next big change
+ */
+let last: { step: BulkMarkStep; inverse: BulkMarkStep; before: PMNode; after: PMNode } | null = null;
 
 /**
  * Many mark changes as one step. ProseMirror's addMark and removeMark make a step per run of text, each with its own
@@ -81,31 +117,21 @@ export class BulkMarkStep extends Step {
   }
 
   apply(doc: PMNode) {
+    if (last?.step === this && last.before === doc) return StepResult.ok(last.after);
+    if (last?.inverse === this && last.after === doc) return StepResult.ok(last.before);
     if (this.from < 0 || this.to > doc.content.size) return StepResult.fail('Mark change outside the document');
     return StepResult.ok(sweep(doc, this.ops, (node, parent, _a, _b, here) => here.reduce((marks, i) => applyOp(this.ops[i], marks, parent), node.marks)));
   }
 
   invert(doc: PMNode) {
-    // all the removals, then the additions: a mark this step pushed out (underline, under emphasis) can go back in
-    const off: MarkOp[] = [], on: MarkOp[] = [];
-    let open: MarkOp[] = [];
+    if (last?.step === this && last.before === doc) return last.inverse;
+    if (last?.inverse === this && last.after === doc) return last.step;
+    const inverse = inverter();
     sweep(doc, this.ops, (node, parent, from, to, here) => {
-      const was = node.marks, now = here.reduce((marks, i) => applyOp(this.ops[i], marks, parent), was);
-      if (Mark.sameSet(was, now)) return was;
-      open = open.filter((o) => o.to === from);
-      const put = (list: MarkOp[], mark: Mark, add: boolean) => {
-        const last = open.find((o) => o.add === add && o.mark.eq(mark));
-        if (last) last.to = to; else { const op = { from, to, mark, add }; list.push(op); open.push(op); }
-      };
-      const gone = now.filter((m) => !m.isInSet(was)), back = was.filter((m) => !m.isInSet(now));
-      const left = gone.reduce((marks, m) => m.removeFromSet(marks), now);
-      if (Mark.sameSet(back.reduce((marks, m) => m.addToSet(marks), left), was)) {
-        for (const m of gone) put(off, m, false);
-        for (const m of back) put(on, m, true);
-      } else if (was.length) on.push({ from, to, mark: was[0], add: true, exact: was });
-      return was;
+      inverse.see(node.marks, here.reduce((marks, i) => applyOp(this.ops[i], marks, parent), node.marks), from, to);
+      return node.marks;
     });
-    return new BulkMarkStep(off.concat(on));
+    return inverse.step();
   }
 
   map(mapping: Mappable) {
@@ -165,20 +191,22 @@ export function bulkMarks(tr: Transaction, edits: readonly MarkEdit[]): Transact
   const found = edits.map((): MarkOp[] => []);
   // the ranges ProseMirror would find: an addition runs on inside its paragraph, a removal across paragraphs too
   const open = edits.map((): { op: MarkOp; seen: number }[] => []);
+  const before = tr.doc, inverse = inverter();
   let seen = 0;
-  sweep(tr.doc, edits, (node, parent, from, to, here) => {
+  const after = sweep(before, edits, (node, parent, from, to, here) => {
     seen++;
     let marks = node.marks;
     for (const i of here) {
       const e = edits[i];
       if (e.add) {
         if (e.mark.isInSet(marks) || !parent.type.allowsMarkType(e.mark.type)) continue;
-        const last = found[i][found[i].length - 1];
-        if (last?.to === from) last.to = to; else found[i].push({ from, to, mark: e.mark, add: true });
+        const run = found[i][found[i].length - 1];
+        if (run?.to === from) run.to = to; else found[i].push({ from, to, mark: e.mark, add: true });
         marks = e.mark.addToSet(marks);
       } else {
-        const off = marks.filter((m) => (e.mark instanceof MarkType ? m.type === e.mark : m.eq(e.mark)));
-        if (!off.length) continue;
+        const taken = (m: Mark) => (e.mark instanceof MarkType ? m.type === e.mark : m.eq(e.mark));
+        if (!marks.some(taken)) continue;
+        const off = marks.filter(taken);
         const was = open[i].filter((o) => o.seen === seen - 1);
         open[i] = off.map((mark) => {
           const run = was.find((o) => o.op.mark.eq(mark));
@@ -190,10 +218,15 @@ export function bulkMarks(tr: Transaction, edits: readonly MarkEdit[]): Transact
         marks = marks.filter((m) => !off.includes(m));
       }
     }
-    return node.marks;
+    inverse.see(node.marks, marks, from, to);
+    return marks;
   });
   const ops = found.flat();
-  if (ops.length > PLAIN_MAX) return tr.step(new BulkMarkStep(ops));
+  if (ops.length > PLAIN_MAX) {
+    const step = new BulkMarkStep(ops);
+    last = { step, inverse: inverse.step(), before, after };
+    return tr.step(step);
+  }
   for (const o of ops) tr.step(o.add ? new AddMarkStep(o.from, o.to, o.mark) : new RemoveMarkStep(o.from, o.to, o.mark));
   return tr;
 }

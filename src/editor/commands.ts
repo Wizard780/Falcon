@@ -58,12 +58,13 @@ function targetRanges(state: EditorState, fallback: 'word' | 'none'): Range[] {
   return [];
 }
 
-/** Calls fn for each text node slice inside the ranges, with its paragraph. */
-function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode) => void) {
+/** Calls fn for each text node slice inside the ranges, with its paragraph, until `done` says to skip the rest. */
+function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode) => void, done = () => false) {
   // ranges in order (nearly always): one walk, not one from the top of the doc for each
   if (ranges.length > 1 && ranges.every((r, i) => !i || r.from >= ranges[i - 1].to)) {
     let i = 0;
     doc.nodesBetween(ranges[0].from, ranges[ranges.length - 1].to, (node, pos, parent) => {
+      if (done()) return false;
       const end = pos + node.nodeSize;
       while (i < ranges.length && ranges[i].to <= pos) i++;
       if (i === ranges.length || ranges[i].from >= end) return false;
@@ -73,7 +74,8 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
     return;
   }
   for (const { from, to } of ranges) {
-    doc.nodesBetween(from, to, (node, pos, parent) => {
+    if (!done()) doc.nodesBetween(from, to, (node, pos, parent) => {
+      if (done()) return false;
       if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent);
       return true;
     });
@@ -137,7 +139,7 @@ function allHave(doc: PMNode, ranges: Range[], test: (marks: readonly Mark[]) =>
   eachText(doc, ranges, (node) => {
     any = true;
     if (!test(node.marks)) all = false;
-  });
+  }, () => !all);
   return any && all;
 }
 
