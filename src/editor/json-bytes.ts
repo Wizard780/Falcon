@@ -88,3 +88,20 @@ export function sendPieces(pieces: Pieces, done: (parts: Parts) => void, failed:
   timer = window.setTimeout(() => turn(performance.now() + TURN_MS), 0);
   return self;
 }
+
+/**
+ * Copies that each replace the one before (the crash copy), one at a time: the one on its way always lands, however often
+ * a newer one is asked for, and only the newest waits.
+ */
+export function copies(done: (parts: Parts) => void) {
+  let now: Sending | null = null, next: Pieces | null = null;
+  const start = (pieces: Pieces) => { now = sendPieces(pieces, (parts) => { done(parts); after(); }, (e) => { console.error(e); after(); }); };
+  const after = () => { const pieces = next; now = next = null; if (pieces) start(pieces); };
+  const cancel = () => { now?.cancel(); now = next = null; };
+  return {
+    send: (pieces: Pieces) => { if (now) next = pieces; else start(pieces); },
+    /** The newest, now (the page is going away): one it replaces needn't be sent first. */
+    finish: () => { const pieces = next; if (pieces) { cancel(); start(pieces); } now?.finish(); },
+    cancel,
+  };
+}
