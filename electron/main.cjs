@@ -188,13 +188,16 @@ const isPdfPath = (p) => p.toLowerCase().endsWith('.pdf');
 // PDFs the OS asked Falcon to open this session. Not recents: a PDF is read once into a new document, never saved back to
 const pdfOpens = new Set();
 // A backfile's bytes wait here for a GC after they're sent, and this process's heap is too small to start one on its
-// own for a long while: 40 MB more after three backfiles open. So ask for one when the opens stop. Not after each
-// crash-recovery write (every typing pause in a big file, and a full GC grows with the card index): V8 collects
-// those itself once they add up. --expose-gc set now reaches a new context's globals.
+// own for a long while: 40 MB more after three backfiles open. So ask for one when the opens stop, and when the page
+// says it has gone quiet (its crash copy and first version of the file came through here: 100 MB for a big one).
+// Not after each crash-recovery write (every typing pause in a big file): V8 collects those itself once they add up.
+// 'last-resort' also gives back the space the heap grew by. --expose-gc set now reaches a new context's globals.
 require('node:v8').setFlagsFromString('--expose-gc');
-const collect = require('node:vm').runInNewContext('gc');
+const gc = require('node:vm').runInNewContext('gc');
+const collect = () => gc({ type: 'major', execution: 'sync', flavor: 'last-resort' });
 let collectTimer = null;
 const collectSoon = () => { clearTimeout(collectTimer); collectTimer = setTimeout(collect, 1000); };
+ipcMain.on('falcon:trim', collectSoon);
 // A file's bytes for the page: the Buffer read, not a copy (a 16 MB backfile would sit here twice). Copied only when
 // it's a slice of a shared pool, since IPC sends a view's whole ArrayBuffer
 const readBytes = async (p) => { const b = await fs.readFile(p); collectSoon(); return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? new Uint8Array(b.buffer) : new Uint8Array(b); };
