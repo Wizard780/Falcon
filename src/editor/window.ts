@@ -172,21 +172,21 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
 function groupPlaceholders(view: EditorView, prev?: EditorState) {
   const doc = view.state.doc, n = doc.childCount, pending = dirty.get(view)!;
   if (n < GROUP_MIN && prev && prev.doc.childCount < GROUP_MIN) return;
-  const all = !prev || prev.doc.childCount !== n || readKey.getState(view.state) !== readKey.getState(prev);
+  const all = !prev || Math.min(prev.doc.childCount, n) < GROUP_MIN || readKey.getState(view.state) !== readKey.getState(prev);
+  const ranges = all ? [[0, n]] : Array.from(pending, (i) => [i, Math.min(i + STEP, n)]);
   if (!all && prev.doc !== doc) {
     // A move can shift the DOM even across runs of identical shared paragraph nodes.
     // Rebuild every group between the changed ends, including the runs in between.
-    let a = 0, b = n;
-    while (a < b && doc.child(a) === prev.doc.child(a)) a++;
-    while (b > a && doc.child(b - 1) === prev.doc.child(b - 1)) b--;
-    for (let i = a - a % STEP; i < b; i += STEP) pending.add(i);
+    let a = 0, b = n, d = prev.doc.childCount - n;
+    while (a < b && a < b + d && doc.child(a) === prev.doc.child(a)) a++;
+    while (b > a && b + d > a && doc.child(b - 1) === prev.doc.child(b + d - 1)) b--;
+    ranges.push([a, Math.min(b + 1, n)]); // and the one after: its gap depends on what it follows
   }
-  if (!all && !pending.size) return;
+  if (!ranges.length) return;
   const kids = topKids(view), reading = isReading(view.state);
   const body = (i: number) => !margins[doc.child(i).attrs.style];
   const available = (i: number) => doc.child(i).isTextblock && placeholders.has(kids[i]) && !(reading && kids[i].classList.contains('f-read-hidden'));
-  const group = (start: number) => {
-    const end = Math.min(start + STEP, n);
+  const group = (start: number, end: number) => {
     for (let i = start; i < end; i++) {
       const lead = kids[i] as HTMLElement, first = placeholders.get(lead);
       if (!first) continue;
@@ -213,8 +213,16 @@ function groupPlaceholders(view: EditorView, prev?: EditorState) {
       i = last;
     }
   };
-  if (all) { for (let i = 0; i < n; i += STEP) group(i); }
-  else pending.forEach(group);
+  // Groups keep their place when paragraphs are added or removed above them (Enter would redo the whole file's), so they
+  // can start anywhere: take in the whole of the ones a range cuts into, and the one before it.
+  const inGroup = (i: number) => { const p = placeholders.get(kids[i]); return !!p && p.lead !== kids[i]; };
+  let done = 0;
+  for (let [from, to] of ranges.sort((x, y) => x[0] - y[0])) {
+    if (from > done) { from--; while (from > done && inGroup(from)) from--; }
+    while (to < n && inGroup(to)) to++;
+    for (let i = Math.max(from, done); i < to; i += STEP) group(i, Math.min(i + STEP, to));
+    done = Math.max(done, to);
+  }
   pending.clear();
 }
 
