@@ -560,8 +560,8 @@ button.b:active { transform: scale(.97); }
   :root.page-dark[data-sel="gray"] .ProseMirror ::selection { background: rgba(255, 255, 255, .24); }
   :root[data-sel="ink"] .ProseMirror ::selection { background: color-mix(in srgb, var(--ink) 45%, transparent); }
   .pdfv .textLayer ::selection { background: rgba(0, 90, 255, .28); color: transparent; }
-  ::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; }
-  ::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); }
+  ::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; text-underline-offset: 3px; }
+  ::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); text-underline-offset: 3px; }
   ::highlight(pv-find) { background-color: rgba(255, 196, 0, .35); color: transparent; }
   ::highlight(pv-find-on) { background-color: rgba(255, 120, 0, .45); color: transparent; }
 }
