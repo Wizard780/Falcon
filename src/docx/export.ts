@@ -484,9 +484,9 @@ async function packedEntries(doc: PMNode, stop?: () => boolean): Promise<Entry[]
       runs.set(run.nodes[0], run);
       found = false;
       if (stop && waits.length) await waits[waits.length - 1]; // two at a time
-      if (stop || performance.now() - turn > 4) { await nextTurn(); turn = performance.now(); }
-      if (stop?.()) return null;
+      if (stop) turn = 0;
     } else found = true;
+    if (performance.now() - turn > 4) { await nextTurn(); turn = performance.now(); if (stop?.()) return null; } // a run that held can hold big pictures
     waits.push(run.packed);
     i += run.nodes.length;
     prevTable = isTable(run.nodes[run.nodes.length - 1]);

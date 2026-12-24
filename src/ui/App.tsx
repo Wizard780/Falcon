@@ -682,7 +682,7 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); historyManager.flushAllJournals(); finishSending(); };
+    const flush = () => { window.clearTimeout(saveTimer); backup(); diskCopy?.finish(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {

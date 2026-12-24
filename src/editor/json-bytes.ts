@@ -48,8 +48,8 @@ const sending = new Set<Sending>();
 /** Finish what's being sent, now: on pagehide. */
 export const finishSending = () => { for (const s of [...sending]) s.finish(); };
 
-/** Send `pieces` to the main process in turns of a few ms, then call `done` with what names them there. */
-export function sendPieces(pieces: Pieces, done: (parts: Parts) => void): Sending {
+/** Send `pieces` to the main process in turns of a few ms, then call `done` with what names them there; or `failed`, with nothing sent. */
+export function sendPieces(pieces: Pieces, done: (parts: Parts) => void, failed: (e: unknown) => void = console.error): Sending {
   const id = ++lastId;
   let part = new Uint8Array(PART), at = 0, over = false, timer = 0;
   const add = (bytes: Uint8Array) => {
@@ -63,6 +63,9 @@ export function sendPieces(pieces: Pieces, done: (parts: Parts) => void): Sendin
   /** Runs until `until`; the piece that fills a part ends the turn too, as sending one takes a millisecond or so. */
   const turn = (until: number) => {
     timer = 0;
+    try { run(until); } catch (e) { self.cancel(); failed(e); }
+  };
+  const run = (until: number) => {
     while (!over) {
       const before = at, next = pieces.next();
       if (next.done) {

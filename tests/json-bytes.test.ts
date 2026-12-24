@@ -215,3 +215,60 @@ it('a change nothing recorded makes the doc as it is the baseline', async () => 
   expect((await f.replay()).eq(f.state.doc)).toBe(true);
   f.m.destroy();
 });
+
+it('what a plugin adds to the first edit is journaled on the file as opened too', async () => {
+  const f = await open(false);
+  // the editor redraws, then reports each transaction: the doc already has both when the first is recorded
+  const typed = f.state.tr.delete(1, 30), mid = f.state.apply(typed), added = mid.tr.delete(0, mid.doc.child(0).nodeSize);
+  f.state = mid.apply(added);
+  for (const tr of [typed, added]) f.m.recordTransaction(1, tr, () => f.state.doc, () => f.info);
+  await vi.waitFor(() => expect(log).toEqual(['snapshot', 'journal']), 900);
+  expect((await f.replay()).eq(f.state.doc)).toBe(true);
+  expect((await versions(f)).map((v) => [v.kind, v.doc.eq(f.opened)])).toEqual([['open', true]]);
+  f.m.destroy();
+});
+
+it('a big file opened into a blank tab that had a history of its own gets its baseline', async () => {
+  const m = new HistoryManager(), info = { name: 'A', path: '/x/a.docx' }, blank = schema.node('doc', null, [schema.node('paragraph')]);
+  await m.snapshotNow(1, blank, { name: 'Untitled' }, 'auto');
+  let state = EditorState.create({ doc: sample() });
+  await m.onOpen(1, state.doc, info, () => state.doc);
+  const tr = state.tr.insertText('early ', 2);
+  state = state.apply(tr);
+  m.recordTransaction(1, tr, () => state.doc, () => info);
+  await vi.waitFor(() => expect(log).toEqual(['snapshot', 'snapshot', 'journal']), 900);
+  await store.drain();
+  const j = await store.loadJournal(docKeyForPath(info.path));
+  expect(replayJournal(unpackDocFromHistory(j.baseDoc, j.baseMedia), j.batches).doc.eq(state.doc)).toBe(true);
+  m.destroy();
+});
+
+it('snapshots of one file arrive in the order they were taken, and before its history moves', async () => {
+  const f = await open(), moved: string[] = [];
+  f.run(f.state.tr.insertText('changed ', 2));
+  const first = f.m.snapshotNow(1, f.state.doc, f.info, 'save');
+  f.run(f.state.tr.delete(5, f.state.doc.content.size - 5)); // small now: sent whole
+  await Promise.all([first, f.m.snapshotNow(1, f.state.doc, f.info, 'named')]);
+  expect((await versions(f)).map((v) => v.kind).slice(0, 2)).toEqual(['named', 'save']);
+  f.run(f.state.tr.insertText('later ', 2));
+  f.m.flushJournal(1);
+  expect((await f.replay()).eq(f.state.doc)).toBe(true);
+
+  const { snapshot, rekey } = bridge.history!;
+  bridge.history!.snapshot = (r) => { moved.push(r.kind); return snapshot(r); };
+  bridge.history!.rekey = (...a) => { moved.push('rekey'); return rekey(...a); };
+  void f.m.snapshotNow(1, sample(), f.info, 'auto');
+  f.m.onSave(1, f.state.doc, { name: 'B', path: '/x/b.docx' });
+  await vi.waitFor(() => expect(moved).toEqual(['auto', 'rekey', 'save']), 2000);
+  bridge.history!.snapshot = snapshot; bridge.history!.rekey = rekey;
+  f.m.destroy();
+});
+
+it('a send that throws says so and sends nothing', async () => {
+  const done = vi.fn(), failed = vi.fn();
+  sendPieces((function* (): Pieces { yield new Uint8Array(2_000_000); throw new Error('no'); })(), done, failed);
+  finishSending(); finishSending();
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+  expect(parts.size).toBe(0);
+});
