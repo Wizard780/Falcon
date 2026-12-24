@@ -551,6 +551,20 @@ button.b:active { transform: scale(.97); }
 .ProseMirror::selection { background: rgba(80, 140, 255, 0.35); }
 .ProseMirror.f-brush { cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6'><path d='m9 11-6 6v3h9l3-3'/><path d='m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4'/></svg>") 2 18, text; }
 .ProseMirror-hideselection::selection { background: transparent; }
+/* Safari and Firefox (the web version) don't inherit them: each element there, as before. Chromium drops this block whole */
+@supports not (-webkit-app-region: drag) {
+  .ProseMirror ::selection { background: rgba(80, 140, 255, .35); }
+  .ProseMirror-hideselection *::selection { background: transparent; }
+  .ProseMirror .selectedCell *::selection { background: transparent; }
+  :root[data-sel="gray"] .ProseMirror ::selection { background: rgba(0, 0, 0, .16); }
+  :root.page-dark[data-sel="gray"] .ProseMirror ::selection { background: rgba(255, 255, 255, .24); }
+  :root[data-sel="ink"] .ProseMirror ::selection { background: color-mix(in srgb, var(--ink) 45%, transparent); }
+  .pdfv .textLayer ::selection { background: rgba(0, 90, 255, .28); color: transparent; }
+  ::highlight(falcon-ref-hot) { text-decoration: underline dotted 1.5px; }
+  ::highlight(falcon-ref) { text-decoration: underline dotted 1.5px color-mix(in srgb, var(--ink) 60%, #000); }
+  ::highlight(pv-find) { background-color: rgba(255, 196, 0, .35); color: transparent; }
+  ::highlight(pv-find-on) { background-color: rgba(255, 120, 0, .45); color: transparent; }
+}
 .ProseMirror-selectednode { outline: 2px solid #8cf; }
 
 
