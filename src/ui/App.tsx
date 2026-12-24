@@ -25,7 +25,7 @@ import { TIMER_EVENT, type TimerRequest } from './timer-event';
 import { TimerWindow, useRoundClocks } from './TimerWindow';
 import { insertIntoSpeech, sendContent } from '../editor/speech';
 import { insertContent, insertLabel } from '../editor/linked-insert';
-import { selectionState } from './selection-state';
+import { selectionRead, selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
 import { mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
@@ -2530,8 +2530,7 @@ export function App() {
       <footer className="status">
         <span>Σ</span>
         <span>Doc: {words.toLocaleString('en-US')} · Reader 1: {r1(split)} · Reader 2: {r2(split)}</span>
-        {/* only what's read aloud counts, the same rule as Doc: highlighted text, tags, analytics and cites */}
-        {sel && sel.selRead > 0 && <span className="sel" title="Words you'd read aloud in the selection (highlighted text, tags, analytics and cites), and how long Reader 1 and Reader 2 take">Sel: {sel.selRead.toLocaleString('en-US')} {sel.selRead === 1 ? 'word' : 'words'} · {r1(sel.selSplit)} / {r2(sel.selSplit)}</span>}
+        <SelCount view={view} tick={tick} speeds={(r) => `${r1(r)} / ${r2(r)}`} />
         {brush && <span className="lit">Paintbrush on · Esc to stop</span>}
         {reading && <span className="lit">Read mode · keyboard locked · Space drops a marker</span>}
         {linkedFrom && <button className="back" title={titled('Back', 'linkBack', 'to where you clicked the card link')}
@@ -2621,6 +2620,16 @@ export function App() {
       <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>
   );
+}
+
+/** The status bar's count for the selection. Only what's read aloud counts, the same rule as Doc: highlighted text, tags, analytics and cites.
+ *  Counted once the selection is on screen: all of a big file that was just reformatted takes longer than a frame. */
+function SelCount({ view, tick, speeds }: { view: EditorView | null; tick: number; speeds: (r: ReadSplit) => string }) {
+  const [read, setRead] = useState<ReadSplit | null>(null);
+  useEffect(() => setRead(view && !view.isDestroyed && !view.state.selection.empty ? selectionRead(view.state) : null), [view, tick]);
+  const words = read && !view?.state.selection.empty ? read.cards + read.tags : 0;
+  if (!read || !words) return null;
+  return <span className="sel" title="Words you'd read aloud in the selection (highlighted text, tags, analytics and cites), and how long Reader 1 and Reader 2 take">Sel: {words.toLocaleString('en-US')} {words === 1 ? 'word' : 'words'} · {speeds(read)}</span>;
 }
 
 /** Time's up, out loud: two short tones (Settings, Speech and timers). */

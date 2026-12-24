@@ -5,7 +5,7 @@
  */
 import { citePresets, currentPreset } from '../editor/ai-cite';
 import type { EditorView } from 'prosemirror-view';
-import type { Command } from 'prosemirror-state';
+import type { Command, EditorState } from 'prosemirror-state';
 import type { Node as PMNode } from 'prosemirror-model';
 import { version } from '../../package.json';
 import '../editor/keymap'; // registers the editor's bindings
@@ -122,7 +122,15 @@ type Extra = Omit<Entry, 'source'>;
 const safe = (f: () => boolean) => () => { try { return f(); } catch { return true; } };
 
 export function commandEntries(ctx: Ctx): Entry[] {
-  const can = (cmd: Command) => safe(() => !!ctx.view && cmd(ctx.view.state));
+  // asked again for every row at every letter typed, and some commands work their whole edit out to know
+  const can = (cmd: Command) => {
+    let state: EditorState | undefined, ok = false;
+    return safe(() => {
+      if (!ctx.view) return false;
+      if (ctx.view.state !== state) { ok = cmd(ctx.view.state); state = ctx.view.state; }
+      return ok;
+    });
+  };
   const out: Entry[] = [];
   for (const b of BINDINGS) {
     if (HIDDEN.has(b.id)) continue;

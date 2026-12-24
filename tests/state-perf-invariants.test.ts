@@ -30,7 +30,7 @@ import { childOffsets, windowKey } from '../src/editor/window';
 import { deleteSections } from '../src/editor/nav/sections';
 import { numberMarks, outlineNumbers, toggleRole } from '../src/editor/nav/numbering';
 import { buildOutline, readWords } from '../src/editor/outline';
-import { selectionState } from '../src/ui/selection-state';
+import { selectionRead, selectionState } from '../src/ui/selection-state';
 import { packDocForHistory, unpackDocFromHistory } from '../src/editor/version-history';
 import { caret, make, run, select } from './helpers';
 
@@ -363,7 +363,7 @@ describe('state-machine & performance invariants', () => {
     }
   });
 
-  it('6. selectionState counts split-mark words as 1, cross-paragraph words as 2, intersects marks, and caches accurately', () => {
+  it('6. the selection counts split-mark words as 1, cross-paragraph words as 2, intersects marks, and caches accurately', () => {
     const bold = schema.marks.bold.create();
     const underline = schema.marks.underline.create();
     const hl = schema.marks.highlight.create({ color: 'yellow' });
@@ -380,7 +380,7 @@ describe('state-machine & performance invariants', () => {
     let s1 = createState(splitWordDoc);
     s1 = s1.apply(s1.tr.setSelection(TextSelection.create(s1.doc, 1, 6)));
     const info1 = selectionState(s1);
-    expect(info1.selWords).toBe(1);
+    expect(selectionRead(s1)).toEqual({ cards: 0, tags: 0 }); // nothing read aloud
     expect([...info1.marks]).toEqual([]);
     expect(info1.style).toBe('normal');
 
@@ -403,25 +403,39 @@ describe('state-machine & performance invariants', () => {
     let s2 = createState(sharedMarkDoc);
     s2 = s2.apply(s2.tr.setSelection(TextSelection.create(s2.doc, 1, 6)));
     const info2 = selectionState(s2);
-    expect(info2.selWords).toBe(1);
+    expect(selectionRead(s2)).toEqual({ cards: 1, tags: 0 });
     expect([...info2.marks].sort()).toEqual(['highlight', 'size']);
     expect(info2.size).toBe(10);
 
     // Selection across two paragraphs: "hello" + "world" = 2 words, mixed sizes -> size null
     const s3 = s2.apply(s2.tr.setSelection(TextSelection.create(s2.doc, 1, 13)));
     const info3 = selectionState(s3);
-    expect(info3.selWords).toBe(2);
+    expect(selectionRead(s3)).toEqual({ cards: 2, tags: 0 });
+    expect(selectionRead(s3.apply(s3.tr.setSelection(TextSelection.create(s3.doc, 3, 10))))).toEqual({ cards: 2, tags: 0 }); // part of each: "llo", "wo"
     expect([...info3.marks].sort()).toEqual(['highlight', 'size']);
     expect(info3.size).toBeNull();
 
     // Two adjacent paragraphs with no spaces still count as 2 words
     const twoParaDoc = schema.node('doc', null, [
-      schema.node('paragraph', { style: 'normal' }, [schema.text('hel')]),
-      schema.node('paragraph', { style: 'normal' }, [schema.text('lo')]),
+      schema.node('paragraph', { style: 'normal' }, [schema.text('hel', [hl])]),
+      schema.node('paragraph', { style: 'normal' }, [schema.text('lo', [hl])]),
     ]);
     let s4 = createState(twoParaDoc);
     s4 = s4.apply(s4.tr.setSelection(TextSelection.create(s4.doc, 1, 8)));
-    expect(selectionState(s4).selWords).toBe(2);
+    expect(selectionRead(s4)).toEqual({ cards: 2, tags: 0 });
+  });
+
+  it('6b. a big selection shares a mark or size only if its last run has it too', () => {
+    const [underline, sz10, sz12] = [schema.marks.underline.create(), schema.marks.size.create({ pt: 10 }), schema.marks.size.create({ pt: 12 })];
+    const all = (runs: Parameters<typeof schema.text>[1][]) => {
+      const s = createState(schema.node('doc', null, runs.map((m) => schema.node('paragraph', { style: 'normal' }, [schema.text('word', m)]))));
+      return selectionState(s.apply(s.tr.setSelection(TextSelection.create(s.doc, 1, s.doc.content.size - 1))));
+    };
+    const many = Array.from({ length: 50 }, () => [underline, sz10]);
+    expect(all(many)).toMatchObject({ marks: new Set(['underline', 'size']), size: 10 });
+    expect(all([...many, [underline, sz12]])).toMatchObject({ marks: new Set(['underline', 'size']), size: null });
+    expect(all([...many, [sz10]])).toMatchObject({ marks: new Set(['size']), size: 10 });
+    expect(all([[], ...many])).toMatchObject({ marks: new Set(), size: null });
   });
 
   it('7. outline readWords & buildOutline handle highlights, cites, tags, punctuation, Unicode apostrophes, and single-paragraph edits', () => {

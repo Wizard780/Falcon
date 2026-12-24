@@ -106,7 +106,7 @@ describe('UISC-8: dark paper', () => {
     expect(rule(media, '.page-dark .f-notes')).toMatch(/color:\s*#c/i);
     expect(rule(media, '.page-dark .f-notes li:hover')).toMatch(/background:\s*rgba\(255, 255, 255/);
     expect(rule(media, '.page-dark .ProseMirror-gapcursor::after')).toMatch(/border-top-color:\s*#fff/);
-    expect(rule(st, ':root.page-dark[data-sel="gray"] .ProseMirror ::selection')).toMatch(/rgba\(255, 255, 255/);
+    expect(rule(st, ':root.page-dark[data-sel="gray"] .ProseMirror::selection')).toMatch(/rgba\(255, 255, 255/);
   });
 });
 

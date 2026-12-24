@@ -3,11 +3,9 @@ import type { Mark, Node as PMNode } from 'prosemirror-model';
 import type { ParaStyle } from '../editor/schema';
 import { readSplit, type ReadSplit } from '../editor/outline';
 
-const ZERO_SPLIT: ReadSplit = { cards: 0, tags: 0 };
-type SelResult = { style: ParaStyle; marks: Set<string>; size: number | null; selWords: number; selRead: number; selSplit: ReadSplit };
+type SelResult = { style: ParaStyle; marks: Set<string>; size: number | null };
 const cache = new WeakMap<EditorState, SelResult>();
 let lastRange: { doc: PMNode; from: number; to: number; res: SelResult } | null = null;
-const UNICODE_ALNUM = /[\p{L}\p{N}]/u;
 
 /** What the toolbar lights up: the paragraph style at the cursor and the marks the selection fully carries. */
 export function selectionState(state: EditorState): SelResult {
@@ -25,7 +23,7 @@ export function selectionState(state: EditorState): SelResult {
       marks.add(m.type.name);
       if (m.type.name === 'size') size = m.attrs.pt ?? null;
     }
-    const res: SelResult = { style, marks, size, selWords: 0, selRead: 0, selSplit: ZERO_SPLIT };
+    const res: SelResult = { style, marks, size };
     cache.set(state, res);
     return res;
   }
@@ -39,18 +37,11 @@ export function selectionState(state: EditorState): SelResult {
   let hasSize = false;
   let commonSize: number | null = null;
   let multipleSizes = false;
-  let selWords = 0;
-  let inWord = false;
-  doc.nodesBetween(from, to, (n, pos) => {
-    if (n.isBlock) {
-      inWord = false;
-      return true;
-    }
-    if (!n.isText) {
-      // leaf nodes with leafText (image, footnote -> '\ufffc') separate words; hard_break emits ''
-      if (n.type.spec.leafText) inWord = false;
-      return false;
-    }
+  doc.nodesBetween(from, to, (n) => {
+    // no mark and no size left in common: the rest of a big selection can't change that
+    if (!first && !marks.size && multipleSizes) return false;
+    if (n.isBlock) return true;
+    if (!n.isText) return false;
     const nMarks = n.marks;
     if (first) {
       for (let i = 0; i < nMarks.length; i++) {
@@ -61,7 +52,7 @@ export function selectionState(state: EditorState): SelResult {
       }
       if (!hasSize) { hasSize = true; commonSize = null; }
       first = false;
-    } else if (marks.size > 0 || !multipleSizes) {
+    } else {
       if (!multipleSizes) {
         let pt: number | null = null;
         for (let i = 0; i < nMarks.length; i++) {
@@ -83,32 +74,14 @@ export function selectionState(state: EditorState): SelResult {
         }
       }
     }
-    const text = n.text!;
-    const start = Math.max(0, from - pos);
-    const end = Math.min(text.length, to - pos);
-    for (let i = start; i < end; i++) {
-      const c = text.charCodeAt(i);
-      if (c < 128) {
-        const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-        if (alnum) { if (!inWord) { selWords++; inWord = true; } }
-        else inWord = false;
-      } else if (c === 0x00a0 || (c >= 0x2000 && c <= 0x206f)) {
-        // NBSP and General Punctuation (curly quotes, en/em-dashes, ellipsis) are never \p{L} or \p{N}
-        inWord = false;
-      } else {
-        const cp = c >= 0xd800 && c <= 0xdbff && i + 1 < end ? text.codePointAt(i)! : c;
-        if (cp > 0xffff) i++;
-        if (UNICODE_ALNUM.test(String.fromCodePoint(cp))) { if (!inWord) { selWords++; inWord = true; } }
-        else inWord = false;
-      }
-    }
     return false;
   });
   const size = hasSize && !multipleSizes ? commonSize : null;
-  const selSplit = readSplit(doc.cut(from, to));
-  const selRead = selSplit.cards + selSplit.tags;
-  const res: SelResult = { style, marks, size, selWords, selRead, selSplit };
+  const res: SelResult = { style, marks, size };
   lastRange = { doc, from, to, res };
   cache.set(state, res);
   return res;
 }
+
+/** The words read aloud in the selection. Apart from selectionState because it can walk the whole file: the status bar asks after the paint. */
+export const selectionRead = ({ doc, selection: { from, to } }: EditorState): ReadSplit => readSplit(doc.cut(from, to));
