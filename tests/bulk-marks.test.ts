@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { AllSelection, EditorState, TextSelection, type Command, type Transaction } from 'prosemirror-state';
@@ -390,4 +392,20 @@ describe('every converted command does what it did on the library\'s steps', () 
     }
     expect(fewer).toBeGreaterThan(200);
   });
+});
+
+it('lets go of a closed file: nothing keeps its docs once its undo history is gone', async () => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const docs = (() => {
+    const text = (i: number) => schema.text(`line ${i}`, i % 2 ? [M.bold.create()] : []);
+    let state = createState(schema.nodes.doc.create(null, Array.from({ length: 40 }, (_, i) => schema.nodes.paragraph.create(null, [text(i), text(i + 1)]))));
+    const before = new WeakRef(state.doc);
+    const tr = bulkMarks(state.tr, [{ from: 0, to: state.doc.content.size, mark: M.bold.create(), add: true }]);
+    expect(tr.steps[0]).toBeInstanceOf(BulkMarkStep);
+    state = state.apply(tr);
+    return [before, new WeakRef(state.doc)];
+  })();
+  for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 10)); gc(); }
+  expect(docs.map((d) => d.deref() === undefined)).toEqual([true, true]);
 });

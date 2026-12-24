@@ -946,11 +946,11 @@ export class HistoryManager {
     if (!pref(P.versionHistory)) return;
     for (const [docId, entry] of this.docs) {
       this.flushJournal(docId);
-      if (!entry.baseline) continue;
-      entry.baseline.finish();
-      // no answer will come back to journal against: what was typed goes in a version of its own, right behind it
+      if (!entry.baseline && !entry.rekeyTo) continue;
+      entry.baseline?.finish();
+      // no answer will come back to journal against, nor will a Save As finish moving the history: what was typed goes in a version of its own
       const doc = entry.pendingSteps.length ? entry.getDoc?.() : null;
-      if (doc) this.send(entry, getHistoryBackend()!, doc, { docKey: entry.docKey, docName: entry.name, filePath: entry.path, kind: 'auto', clearJournal: true }).res.catch(() => {});
+      if (doc) this.send(entry, getHistoryBackend()!, doc, { docKey: entry.rekeyTo ?? entry.docKey, docName: entry.name, filePath: entry.path, kind: 'auto', clearJournal: true }).res.catch(() => {});
     }
   }
 

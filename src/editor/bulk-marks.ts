@@ -95,9 +95,9 @@ function inverter() {
  * The last step bulkMarks made, the step that takes it back, and the doc on each side. History asks for the inverse right
  * after a step is made, and undo and redo run the two on those same docs: known answers, where working them out goes over
  * the whole file. The same old doc back also keeps what is remembered per paragraph (heights, word counts).
- * shortcut: holds one older version of one doc, until the next big change
+ * shortcut: holds one older version of one doc, until the next big change or until its undo history goes (the tab closes)
  */
-let last: { step: BulkMarkStep; inverse: BulkMarkStep; before: PMNode; after: PMNode } | null = null;
+let last = new WeakMap<BulkMarkStep, { inverse: BulkMarkStep; from: PMNode; to: PMNode }>();
 
 /**
  * Many mark changes as one step. ProseMirror's addMark and removeMark make a step per run of text, each with its own
@@ -117,15 +117,15 @@ export class BulkMarkStep extends Step {
   }
 
   apply(doc: PMNode) {
-    if (last?.step === this && last.before === doc) return StepResult.ok(last.after);
-    if (last?.inverse === this && last.after === doc) return StepResult.ok(last.before);
+    const known = last.get(this);
+    if (known?.from === doc) return StepResult.ok(known.to);
     if (this.from < 0 || this.to > doc.content.size) return StepResult.fail('Mark change outside the document');
     return StepResult.ok(sweep(doc, this.ops, (node, parent, _a, _b, here) => here.reduce((marks, i) => applyOp(this.ops[i], marks, parent), node.marks)));
   }
 
   invert(doc: PMNode) {
-    if (last?.step === this && last.before === doc) return last.inverse;
-    if (last?.inverse === this && last.after === doc) return last.step;
+    const known = last.get(this);
+    if (known?.from === doc) return known.inverse;
     const inverse = inverter();
     sweep(doc, this.ops, (node, parent, from, to, here) => {
       inverse.see(node.marks, here.reduce((marks, i) => applyOp(this.ops[i], marks, parent), node.marks), from, to);
@@ -223,8 +223,8 @@ export function bulkMarks(tr: Transaction, edits: readonly MarkEdit[]): Transact
   });
   const ops = found.flat();
   if (ops.length > PLAIN_MAX) {
-    const step = new BulkMarkStep(ops);
-    last = { step, inverse: inverse.step(), before, after };
+    const step = new BulkMarkStep(ops), back = inverse.step();
+    last = new WeakMap([[step, { inverse: back, from: before, to: after }], [back, { inverse: step, from: after, to: before }]]);
     return tr.step(step);
   }
   for (const o of ops) tr.step(o.add ? new AddMarkStep(o.from, o.to, o.mark) : new RemoveMarkStep(o.from, o.to, o.mark));

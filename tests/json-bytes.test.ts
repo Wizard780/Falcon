@@ -318,3 +318,20 @@ it('history turned off while a version is on its way: it is not a base for what 
   expect(await store.loadJournal(docKeyForPath(f.info.path))).toBe(null);
   f.m.destroy();
 });
+
+it('Save As right after opening, then quitting before the history moved: what was typed is in the new file\'s history', async () => {
+  const f = await open(false), key = docKeyForPath('/tmp/Copy.docx');
+  f.run(f.state.tr.insertText('early ', 2));
+  Object.assign(window, { requestIdleCallback: () => 1, cancelIdleCallback: () => {} }); // no idle moment comes before the quit
+  try {
+    f.m.onSave(1, () => f.state.doc, { name: 'Copy.docx', path: '/tmp/Copy.docx' });
+    await tick(50); // the file as opened is written
+    f.m.flushAllJournals(); finishSending(); // pagehide
+    await store.drain();
+    const { versions: list } = await store.list(key);
+    expect(list.length).toBe(1);
+    const x = await store.load(key, list[0].id);
+    expect(unpackDocFromHistory(x.doc, x.media).eq(f.state.doc)).toBe(true);
+    expect((await versions(f)).map((v) => v.doc.eq(f.opened))).toEqual([true]);
+  } finally { f.m.destroy(); Reflect.deleteProperty(window, 'requestIdleCallback'); Reflect.deleteProperty(window, 'cancelIdleCallback'); }
+});
