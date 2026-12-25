@@ -62,17 +62,24 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install chromium
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --only-shell chromium # headless is all these scripts launch
       - run: npm run build
       - name: Keyboard and mouse parity with CardMirror
         shell: bash
         run: |
-          npx vite preview --port 5173 --strictPort &
+          # its own log, not this step's: the runner waits 5 s on a step whose output something still holds open
+          npx vite preview --port 5173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
           npx wait-on tcp:5173
-          node scripts/probe.mjs falcon | tail -40
-          node scripts/mouse.mjs falcon | tail -2
-          node scripts/paste-word.mjs | tail -1
+          # side by side, each in its own browser; any one failing fails the step
+          node scripts/mouse.mjs falcon > "$RUNNER_TEMP/mouse.log" 2>&1 & mouse=$!
+          node scripts/paste-word.mjs > "$RUNNER_TEMP/paste.log" 2>&1 & paste=$!
+          failed=0
+          node scripts/probe.mjs falcon | tail -40 || failed=1
+          wait "$mouse" || failed=1
+          wait "$paste" || failed=1
+          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log"
+          exit "$failed"
 
   package:
     strategy:
