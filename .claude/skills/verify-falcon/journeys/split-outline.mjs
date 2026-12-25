@@ -1,7 +1,7 @@
 // Three files split side by side: the outline gives each file its own part of the pane, and each part scrolls on
 // its own, like CardMirror's (before, the whole stack scrolled as one list). Also: the speech doc key from the
 // command center.
-import { openFalcon } from '../lib/falcon.mjs';
+import { openFalcon, toastText } from '../lib/falcon.mjs';
 
 const f = await openFalcon('split-outline', { viewport: { width: 1500, height: 820 } });
 const { page, want } = f;
@@ -80,10 +80,11 @@ want(vis.every((w) => w > 200), `going to a hidden file shows the split again: $
 
 // the speech doc key, through the command center
 await page.keyboard.press('Meta+Shift+Space');
-await page.keyboard.type('speech doc, or stop');
+await page.waitForSelector('.cc input'); // keys typed before it's up are lost
+await page.fill('.cc input', 'speech doc, or stop');
 await page.waitForTimeout(300);
 await page.keyboard.press('Enter');
 await page.waitForTimeout(300);
-const toast = await page.evaluate(() => { const t = document.querySelector('[data-sonner-toast]:not([data-removed="true"])'); return t?.querySelector('[data-msg]')?.dataset.msg ?? t?.querySelector('[data-title]')?.textContent ?? ''; }).catch(() => '');
+const toast = await toastText(page, /is the speech doc now/);
 want(/is the speech doc now/.test(toast), `the command makes the open file the speech doc: ${toast}`);
 await f.done();

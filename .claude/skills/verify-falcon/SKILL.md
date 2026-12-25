@@ -56,6 +56,18 @@ $V run [run-id] .claude/skills/verify-falcon/journeys/open-save-docx.mjs
 $V run my-check.mjs  # your own script, anywhere
 ```
 
+To run more than one journey, use `suite`, not a shell loop. It runs them side by side against the same
+server and prints one line per journey, with the `FAIL` lines and the log path under any that failed:
+
+```sh
+$V suite                        # every web journey
+$V suite outline find-replace   # just these
+$V suite -j 1 outline           # one at a time, to rule out load as the cause of a failure
+```
+
+Start `wrangler dev` with `--inspector-port 0` in a journey: two starting together otherwise pick the same debugger port and one dies.
+It exits 1 if any journey failed. The `*desktop*` journeys and `read-pdf` (needs `PDF=<file>`) run only when named.
+
 The journey scripts in `journeys/` drive each mapped feature end to end and exit non-zero on any
 `FAIL`. To write your own, import the library by absolute path:
 
@@ -118,7 +130,7 @@ Run it after every failed attempt too. `dist/` is the repo's normal build output
 
 ## Helpers
 
-- `bin/falcon-verify`: launch, doctor, run, cleanup, list (usage in its header).
+- `bin/falcon-verify`: launch, doctor, run, suite, cleanup, list (usage in its header).
 - `lib/falcon.mjs`: `openFalcon(feature, { storage })` returns `{ page, want, shot, markMap, select, open, save, done }`. `storage` pre-seeds `localStorage` before the first render.
 - `journeys/*.mjs`: one proven journey per feature file.
 - `bin/make-seed.mjs`: rebuilds `fixtures/seed.docx` by typing it in the app. Run it only when the

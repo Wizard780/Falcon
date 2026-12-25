@@ -1,8 +1,8 @@
 // Drag a .docx onto the window: a drop zone covers the editor, closes its edge to solid once the file is over
-// it, and the drop opens the file as a tab. A PDF opens too, in Verbatim styles; anything else shows "Word documents
+// it, and the drop opens the file as a tab. A PDF opens to read, and Edit as document gives it Verbatim styles; anything else shows "Word documents
 // and PDFs only"; pictures and SpeechDrop's room keep their own drops. Drags are DragEvents carrying a real DataTransfer, as Chromium hands them over.
 import fs from 'node:fs';
-import { openFalcon, SEED } from '../lib/falcon.mjs';
+import { editPdfAsDocument, openFalcon, SEED } from '../lib/falcon.mjs';
 
 const pdf = [...fs.readFileSync(new URL('../../../../tests/fixtures/pdf/card-tagged.pdf', import.meta.url))];
 
@@ -89,13 +89,15 @@ await page.locator('.doc-row .doc-nm[aria-label="Two"]').waitFor({ timeout: 5000
 want(await page.locator('.doc-row .doc-nm[aria-label="One"]').count() === 1 && await page.locator('.doc-row .doc-nm[aria-label="Two"]').count() === 1, 'both dropped files open');
 await page.waitForTimeout(1100);
 
-// a PDF: offered, and the drop opens it in Verbatim styles
+// a PDF: offered, and the drop opens it to read; Edit as document makes it a file in Verbatim styles
 await page.evaluate(([x, y]) => window.__drag.start('pdf', x, y), [W / 2, 400]);
 await page.waitForTimeout(300);
 want((await look()).includes('open'), `a PDF is offered the zone (${await look()})`);
 await page.evaluate(() => window.__drag.drop());
-await page.locator('.doc-row .doc-nm[aria-label="Grid Card"]').waitFor({ timeout: 15000 }).catch(() => {});
-want(await page.locator('.doc-row .doc-nm[aria-label="Grid Card"]').count() === 1, 'the dropped PDF opens as a tab');
+await page.waitForSelector('.pdfv.open .pv-page', { timeout: 15000 }).catch(() => {});
+want(await page.locator('.sd-tab .doc-nm[aria-label^="PDF: Grid Card"]').count() === 1, 'the dropped PDF opens to read, in a tab of its own');
+await editPdfAsDocument(page, 'Grid Card');
+want(await page.locator('.doc-row .doc-nm[aria-label="Grid Card"]').count() === 1, 'Edit as document adds it to the rail');
 want(/^hat: 1AC---Grid\ntag: Data centers strain the grid now\./.test(await page.evaluate(() => window.__falconMarkMap())), 'in Verbatim styles');
 await f.shot('pdf-opened');
 await page.waitForTimeout(1100);

@@ -21,7 +21,7 @@ async function startRelay() {
   const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-relay-journey-'));
   const port = 18800 + Math.floor(Math.random() * 400);
   const r = { url: `http://127.0.0.1:${port}`, persist, log: '' };
-  const p = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--show-interactive-dev-session=false'],
+  const p = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--show-interactive-dev-session=false'],
     { cwd: path.join(REPO, 'relay'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   p.stdout.on('data', (d) => { r.log += d; });
   p.stderr.on('data', (d) => { r.log += d; });
