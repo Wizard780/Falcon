@@ -1,4 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
+import { beforeAll } from 'vitest';
 /** The toast on screen that came last (Sonner puts the newest toast first), leaving ones aside. */
 export const newestToast = (el: ParentNode) => el.querySelector<HTMLElement>('[data-sonner-toast]:not([data-removed="true"])');
 
@@ -11,6 +12,27 @@ const fake: Bridge = {};
 (globalThis as unknown as { falcon: Bridge }).falcon = fake;
 // a test drives the page the way Playwright does, and like it says so: the first-run tutorial waits for a person (Tutorial.tsx)
 Object.defineProperty(navigator, 'webdriver', { value: true, configurable: true });
+
+/** jsdom has no layout: ProseMirror and the outline ask for geometry it cannot give. */
+function fillJsdomGaps() {
+  Object.assign(document, { elementFromPoint: () => null });
+  const zero = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) };
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => zero as DOMRect;
+  window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as unknown as typeof matchMedia;
+  Element.prototype.scrollTo = (() => {}) as unknown as typeof Element.prototype.scrollTo;
+  Element.prototype.scrollIntoView = () => {};
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+}
+
+// Load the app before the first test, not inside it. The first file to load it compiles it, which takes seconds on a CI
+// runner, and that would count against that one test's 5 s.
+beforeAll(async () => {
+  fillJsdomGaps(); // the app asks for matchMedia as it loads
+  await import('../src/docx/export');
+  const { prefetch } = await import('../src/ui/App');
+  await prefetch();
+}, 30_000);
 
 const roots: (() => Promise<void>)[] = [];
 
@@ -36,16 +58,7 @@ export async function freshStorage(extra: Record<string, string> = {}) {
  * Calling it again after `unmount()` is a restart: same storage, new page.
  */
 export async function mountApp(bridge: Bridge = {}) {
-  // jsdom has no layout: ProseMirror and the outline ask for geometry it cannot give
-  Object.assign(document, { elementFromPoint: () => null });
-  const zero = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) };
-  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-  Range.prototype.getBoundingClientRect = () => zero as DOMRect;
-  window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as unknown as typeof matchMedia;
-  Element.prototype.scrollTo = (() => {}) as unknown as typeof Element.prototype.scrollTo;
-  Element.prototype.scrollIntoView = () => {};
-  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
-
+  fillJsdomGaps();
   for (const k of Object.keys(fake)) delete fake[k];
   let onMenu: (c: string) => void = () => {};
   Object.assign(fake, { platform: 'darwin', onMenu: (f: (c: string) => void) => { onMenu = f; return () => {}; } }, bridge);
