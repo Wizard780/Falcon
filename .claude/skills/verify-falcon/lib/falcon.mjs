@@ -8,6 +8,8 @@ export const URL = process.env.FALCON_URL;
 export const EVIDENCE = process.env.FALCON_EVIDENCE;
 export const SEED = path.join(process.env.FALCON_SKILL ?? '', 'fixtures/seed.docx');
 export const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+// stopped from outside (Ctrl-C, a timeout): leave through exit, so 'exit' handlers stop the relays a journey started
+for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => process.exit(1));
 if (!URL || !EVIDENCE) throw new Error('start drive scripts with: falcon-verify run <script.mjs>');
 
 /** A fresh browser on a clean profile, Home dismissed, editor focused. `feature` names the evidence folder; `scale` is the device pixel ratio (2 for a retina screen). */
