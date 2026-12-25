@@ -84,6 +84,7 @@
       ],
       "category": "public.app-category.productivity",
       "identity": "-",
+      "signIgnore": "\\.pak$",
       "hardenedRuntime": false
     },
     "win": {
