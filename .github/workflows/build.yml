@@ -111,9 +111,10 @@ jobs:
           rm -f "$p12"
           security find-identity -v -p codesigning "$kc"
           echo "MAC_IDENTITY=Falcon Self-Signed" >> "$GITHUB_ENV"
+      # Only the app here: its installer is made below, while the smoke test runs.
       # Signing asks Apple's timestamp server about every file in the app, one after another: 1 to 3 minutes. A PR's
       # build is never released, so it skips that; builds of main, which releases come from, keep their timestamps.
-      - run: npx electron-builder --publish never ${MAC_IDENTITY:+"-c.mac.identity=$MAC_IDENTITY"} ${NO_TIMESTAMP:+"-c.mac.timestamp=none"}
+      - run: npx electron-builder --dir --publish never ${MAC_IDENTITY:+"-c.mac.identity=$MAC_IDENTITY"} ${NO_TIMESTAMP:+"-c.mac.timestamp=none"}
         shell: bash
         env:
           NO_TIMESTAMP: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -129,12 +130,22 @@ jobs:
           codesign -d -r- release/mac*/Falcon.app 2>&1 | tail -1
           # signed with the certificate: the keychain knows the app by it, not by this build's hash
           if [ -n "$MAC_IDENTITY" ]; then codesign -d -r- release/mac*/Falcon.app 2>&1 | grep -q 'certificate leaf'; fi
-      # launch the packaged app (hidden window), type and format a card with the real keys, and check it
-      - name: Smoke test the packaged app
+      # Launch the packaged app (hidden window), type and format a card with the real keys, and check it, while the
+      # installer is made from that same app. Both only read it. Each keeps its own log, and either one failing fails the step.
+      - name: Smoke test the packaged app, and make its installer
         shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then exe="release/win-unpacked/Falcon.exe"; else exe="$(ls -d release/mac*/Falcon.app)/Contents/MacOS/Falcon"; fi
-          FALCON_EXE="$exe" node scripts/electron-smoke.mjs
+          # a PR's installer is never released, so it skips the slow, tightest compression that main's gets
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then export ELECTRON_BUILDER_COMPRESSION_LEVEL=1; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then app="release/win-unpacked"; exe="$app/Falcon.exe"; else app="$(ls -d release/mac*/Falcon.app)"; exe="$app/Contents/MacOS/Falcon"; fi
+          npx electron-builder --prepackaged "$app" --publish never > "$RUNNER_TEMP/installer.log" 2>&1 & installer=$!
+          smoke=0; FALCON_EXE="$exe" node scripts/electron-smoke.mjs || smoke=$?
+          made=0; wait "$installer" || made=$?
+          cat "$RUNNER_TEMP/installer.log"
+          echo "smoke test exit $smoke, installer exit $made"
+          [ "$smoke" -eq 0 ] && [ "$made" -eq 0 ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -143,6 +154,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: falcon-${{ matrix.os }}
+          compression-level: 0 # installers are already compressed
           path: |
             release/*.dmg
             release/*.exe
