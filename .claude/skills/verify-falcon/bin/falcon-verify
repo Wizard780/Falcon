@@ -3,12 +3,14 @@
 //   falcon-verify launch [--no-build] [--port N]   build dist/, start vite preview, wait until the editor renders
 //   falcon-verify doctor [RUN]                     read-only: is this instance worth driving?
 //   falcon-verify run [RUN] <script.mjs> [args]    run a Playwright drive script against RUN
+//   falcon-verify suite [RUN] [-j N] [journey...]  run many journeys side by side (default: every web journey), one line each
 //   falcon-verify cleanup [RUN]                    stop what launch started; keep the evidence
 //   falcon-verify list                             runs under /tmp/falcon-verify and whether they are up
 // RUN defaults to the newest run. State lives in /tmp/falcon-verify/<RUN>/; evidence in <RUN>/evidence/.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -133,6 +135,49 @@ function list() {
   }
 }
 
-const cmds = { launch, doctor, run, cleanup, list };
-if (!cmds[cmd]) die('usage: falcon-verify launch|doctor|run|cleanup|list (see the header of this file)');
+// Journeys spend most of their time waiting on the page, not the CPU, so several share one server: each has its own
+// browser and its own evidence folder. Half the cores at most, so the Mac stays usable while it runs.
+async function suite() {
+  let id;
+  if (rest[0] && fs.existsSync(`${ROOT}/${rest[0]}/state.json`)) id = rest.shift();
+  const s = load(id);
+  let jobs = Math.max(1, Math.min(8, Math.floor(os.availableParallelism() / 2)));
+  const j = rest.indexOf('-j');
+  if (j >= 0) { jobs = Number(rest.splice(j, 2)[1]); if (!Number.isInteger(jobs) || jobs < 1) die('-j needs a whole number, 1 or more'); }
+  const dir = path.join(SKILL, 'journeys');
+  // the *desktop* journeys start Electron themselves and read-pdf needs PDF=<file>: by name only
+  const names = rest.length ? [...new Set(rest.map((n) => path.basename(n, '.mjs')))] : fs.readdirSync(dir).filter((n) => n.endsWith('.mjs') && !n.includes('desktop') && (n !== 'read-pdf.mjs' || process.env.PDF)).map((n) => n.slice(0, -4));
+  for (const n of names) if (!fs.existsSync(`${dir}/${n}.mjs`)) die(`no journey ${n} in ${dir}`);
+  // longest first, by how long each took last time, so a slow one doesn't start last and hold up the end
+  const timesFile = `${ROOT}/journey-seconds.json`;
+  let times = {};
+  try { times = JSON.parse(fs.readFileSync(timesFile, 'utf8')); } catch { /* first suite here */ }
+  const queue = names.sort((a, b) => (times[b] ?? 1e9) - (times[a] ?? 1e9));
+  const logs = `${s.dir}/logs`;
+  fs.mkdirSync(logs, { recursive: true });
+  const env = { ...process.env, FALCON_URL: s.url, FALCON_RUN: s.id, FALCON_EVIDENCE: `${s.dir}/evidence`, FALCON_SCRATCH: `${s.dir}/scratch`, FALCON_SKILL: SKILL };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const t0 = Date.now(), failed = [], took = {}, total = names.length;
+  const one = (n) => new Promise((done) => {
+    const log = `${logs}/${n}.log`, out = fs.openSync(log, 'w'), t = Date.now();
+    const p = spawn(process.execPath, [`${dir}/${n}.mjs`], { stdio: ['ignore', out, out], env, cwd: s.repo, timeout: 300_000 });
+    p.on('exit', (code, signal) => {
+      fs.closeSync(out);
+      took[n] = (Date.now() - t) / 1000;
+      const text = fs.readFileSync(log, 'utf8'), bad = text.split('\n').filter((l) => /^(FAIL\b|\w*Error\b|[\w.]+: Timeout )/.test(l));
+      const ok = code === 0;
+      console.log(`${ok ? 'ok  ' : 'FAIL'} ${n}  ${took[n].toFixed(1)}s  ${(text.match(/^ok /gm) ?? []).length} checks`);
+      if (!ok) { failed.push(n); for (const l of bad.slice(0, 4)) console.log(`       ${l.slice(0, 240)}`); console.log(`       ${signal ? 'stopped after 5 minutes; ' : ''}log: ${log}`); }
+      done();
+    });
+  });
+  await Promise.all(Array.from({ length: jobs }, async () => { while (queue.length) await one(queue.shift()); }));
+  fs.writeFileSync(timesFile, JSON.stringify({ ...times, ...took }));
+  const sum = Object.values(took).reduce((a, b) => a + b, 0);
+  console.log(`${total - failed.length}/${total} journeys passed in ${((Date.now() - t0) / 1000).toFixed(0)}s (${sum.toFixed(0)}s one after another), ${jobs} at a time${failed.length ? `. Failed: ${failed.join(', ')}` : ''}`);
+  if (failed.length) process.exit(1);
+}
+
+const cmds = { launch, doctor, run, suite, cleanup, list };
+if (!cmds[cmd]) die('usage: falcon-verify launch|doctor|run|suite|cleanup|list (see the header of this file)');
 await cmds[cmd]();

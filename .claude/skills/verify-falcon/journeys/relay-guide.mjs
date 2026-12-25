@@ -14,7 +14,7 @@ const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-relay-guide-'));
 const port = 19200 + Math.floor(Math.random() * 400);
 const RELAY = `http://127.0.0.1:${port}`;
 let relayLog = '';
-const relay = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--show-interactive-dev-session=false'],
+const relay = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--show-interactive-dev-session=false'],
   { cwd: path.join(REPO, 'relay'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 relay.stdout.on('data', (d) => { relayLog += d; });
 relay.stderr.on('data', (d) => { relayLog += d; });

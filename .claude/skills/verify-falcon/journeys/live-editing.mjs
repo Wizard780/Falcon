@@ -17,7 +17,7 @@ setTimeout(() => { console.log('FAIL timed out'); process.exit(1); }, 600_000).u
 /** wrangler dev on `dir` (relay/ or a copy of an older one), on a port of its own. */
 async function startRelay(dir, port, persist, config) {
   let log = '';
-  const p = spawn('npx', ['wrangler', 'dev', ...(config ? ['--config', config] : []), '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--show-interactive-dev-session=false'],
+  const p = spawn('npx', ['wrangler', 'dev', ...(config ? ['--config', config] : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--show-interactive-dev-session=false'],
     { cwd: dir, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   p.stdout.on('data', (d) => { log += d; });
   p.stderr.on('data', (d) => { log += d; });

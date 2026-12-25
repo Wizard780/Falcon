@@ -18,7 +18,7 @@ setTimeout(() => { console.log('FAIL timed out after the checks above'); process
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-live-desktop-'));
 const port = 19700 + Math.floor(Math.random() * 200);
 const RELAY = `http://127.0.0.1:${port}`;
-const relay = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--show-interactive-dev-session=false'],
+const relay = spawn('npx', ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--show-interactive-dev-session=false'],
   { cwd: path.join(REPO, 'relay'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: 'ignore', detached: true });
 const stopRelay = () => { try { process.kill(-relay.pid, 'SIGTERM'); } catch { /* gone */ } };
 process.on('exit', stopRelay);
