@@ -106,9 +106,12 @@ jobs:
           rm -f "$p12"
           security find-identity -v -p codesigning "$kc"
           echo "MAC_IDENTITY=Falcon Self-Signed" >> "$GITHUB_ENV"
-      - run: npx electron-builder --publish never ${MAC_IDENTITY:+"-c.mac.identity=$MAC_IDENTITY"}
+      # Signing asks Apple's timestamp server about every file in the app, one after another: 1 to 3 minutes. A PR's
+      # build is never released, so it skips that; builds of main, which releases come from, keep their timestamps.
+      - run: npx electron-builder --publish never ${MAC_IDENTITY:+"-c.mac.identity=$MAC_IDENTITY"} ${NO_TIMESTAMP:+"-c.mac.timestamp=none"}
         shell: bash
         env:
+          NO_TIMESTAMP: ${{ github.event_name == 'pull_request' && '1' || '' }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
           # electron-builder skips signing on PR builds to protect certificates; the Mac
           # signature is ad-hoc (no secrets), and an unsigned app opens as "damaged"
