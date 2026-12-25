@@ -1,7 +1,7 @@
 // ` sends the card, section or selection at the caret into the speech doc without touching the file:
 // the speech doc appears in the rail, sends land in order, and Undo (toast button or Mod-Z) takes one back.
 // The key changes in Settings > Keybindings: rebound to ~, ~ sends and ` types again.
-import { openFalcon, SEED, MOD } from '../lib/falcon.mjs';
+import { openFalcon, toastText, SEED, MOD } from '../lib/falcon.mjs';
 
 const f = await openFalcon('send-to-speech');
 const { page, want } = f;
@@ -81,7 +81,8 @@ await goto(SPEECH);
 await page.keyboard.type('x');
 await page.click('[data-sonner-toast]:not([data-removed="true"]) [data-button] >> nth=0');
 const typed = await f.markMap();
-want(typed.endsWith('The needle finds this line.x') && (await toast()).includes('has changed since'), `Undo steps aside once the speech doc was edited: ${await toast()}`);
+const aside = await toastText(page, /has changed since/);
+want(typed.endsWith('The needle finds this line.x') && aside.includes('has changed since'), `Undo steps aside once the speech doc was edited: ${aside}`);
 await page.keyboard.press(`${MOD}+z`);
 
 const before = await f.markMap();

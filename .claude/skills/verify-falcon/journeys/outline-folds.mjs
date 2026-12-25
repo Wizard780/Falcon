@@ -2,7 +2,7 @@
 // name), and a fast double-click on the chevron doesn't flicker it open-closed-open.
 import { openFalcon, MOD } from '../lib/falcon.mjs';
 
-const f = await openFalcon('outline-folds');
+const f = await openFalcon('outline-folds', { storage: { 'falcon.depth': '2' } }); // depth counts steps of nesting: hats, then blocks
 const { page, want } = f;
 const k = (key) => page.keyboard.press(key);
 await page.click('.ProseMirror');
@@ -22,7 +22,7 @@ for (const [pos, key] of todo) {
 await page.waitForTimeout(400);
 const rows = () => page.$$eval('.sb-row.ol', (r) => r.map((x) => `${x.className.match(/l\d/)[0]} ${x.querySelector('.nm').textContent.trim()}${x.getAttribute('aria-expanded') ? ' ' + x.getAttribute('aria-expanded') : ''}`));
 let r = await rows();
-want(r.length === 7 && r.filter((x) => x.startsWith('l3 Main')).length === 3, `depth 3 lists three Main blocks: ${JSON.stringify(r)}`);
+want(r.length === 7 && r.filter((x) => x.startsWith('l3 Main')).length === 3, `two levels list three Main blocks: ${JSON.stringify(r)}`);
 await f.shot('before');
 const mains = () => page.$$('.sb-row.ol.l3:has(.nm:text-is("Main")) [data-tw]');
 let m = await mains();

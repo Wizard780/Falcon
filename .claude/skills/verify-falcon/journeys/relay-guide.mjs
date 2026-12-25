@@ -35,7 +35,7 @@ const saved = () => page.evaluate(() => Object.entries(localStorage).find(([k]) 
 await page.click('.fstrip [aria-label="Settings"]');
 await wait(300);
 const nav = await page.$$eval('[aria-label="Settings sections"] button', (b) => b.map((x) => x.textContent.trim()));
-want(nav.indexOf('Sharing') === nav.indexOf('Speech and timers') + 1, `Sharing sits under Debate after Speech and timers (${nav.join(', ')})`);
+want(nav.includes('Sharing') && nav.indexOf('Sharing') === nav.indexOf('Speech and timers') - 1, `Sharing sits under Debate, just before Speech and timers (${nav.join(', ')})`);
 await page.click('[aria-label="Settings sections"] button:has-text("Sharing")');
 await wait(300);
 want(await page.isVisible('.st-row:has-text("Relay") .st-help'), 'the Relay row has a ? beside its label');

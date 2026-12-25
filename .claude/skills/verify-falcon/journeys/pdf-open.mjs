@@ -1,10 +1,10 @@
-// Open a PDF through Open… and check it comes in with Verbatim styles; save it (a .docx download) and reopen that.
+// Open a PDF through Open…: it opens to read, and Edit as document brings it in with Verbatim styles; save it (a .docx download) and reopen that.
 // Then open a .docx with no Verbatim styles (tags and cites only in bold, the way Google Docs downloads one), take
 // the toast's Auto-Format, and check the result and that Undo brings the file back.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openFalcon, MOD } from '../lib/falcon.mjs';
+import { editPdfAsDocument, openFalcon, MOD } from '../lib/falcon.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const PDF = path.join(repo, 'tests/fixtures/pdf/card-tagged.pdf');
@@ -21,8 +21,14 @@ async function open(f, file) {
 
 const f = await openFalcon('pdf-open');
 const { page, want } = f;
-await open(f, PDF);
-want(await page.locator('.doc-row .doc-nm[aria-label="card-tagged"]').count() === 1, 'rail shows the PDF as "card-tagged"');
+{
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.tools [aria-label="Open…"]')]);
+  await fc.setFiles(PDF);
+}
+await page.waitForSelector('.pdfv.open .pv-page', { timeout: 15000 });
+want(await page.locator('.sd-tab .doc-nm[aria-label^="PDF: card-tagged"]').count() === 1, 'the PDF opens to read, in a tab of its own');
+await editPdfAsDocument(page, 'card-tagged');
+want(await page.locator('.doc-row .doc-nm[aria-label="card-tagged"]').count() === 1, 'Edit as document adds "card-tagged" to the rail');
 const map = await f.markMap();
 fs.writeFileSync(`${f.out}/pdf.markmap.txt`, map + '\n');
 const lines = map.split('\n');
