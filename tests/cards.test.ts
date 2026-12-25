@@ -297,14 +297,43 @@ describe('createCardIndex', () => {
     // the file changes, and making the new index's scratch files fails once (a full disk, say)
     fs.writeFileSync(a, Buffer.from(await docToDocx(make([['tag', 'Warming causes extinction'], ['normal', 'Chen 25']]).doc)));
     fs.utimesSync(a, new Date(), new Date(Date.now() + 5000));
-    const builder = CS.builder;
+    // (one changed file goes into the changes index beside the big one: that write fails)
+    const builder = CS.builder, writeChanges = CS.writeChanges;
     CS.builder = () => { CS.builder = builder; throw new Error('ENOSPC'); };
-    try { await expect(idx.scan()).rejects.toThrow('ENOSPC'); } finally { CS.builder = builder; }
+    CS.writeChanges = () => { CS.writeChanges = writeChanges; throw new Error('ENOSPC'); };
+    try { await expect(idx.scan()).rejects.toThrow('ENOSPC'); } finally { CS.builder = builder; CS.writeChanges = writeChanges; }
     expect(idx.status()).toMatchObject({ files: 1, cards: 3 });
     expect((await idx.search('plan solves')).hits).toHaveLength(1);
     // and the next scan goes through
     await idx.scan();
     expect(idx.status()).toMatchObject({ files: 1, cards: 1 });
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it('a full write that fails part way keeps the index it had, changes index and all', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cards-'));
+    const a = path.join(dir, 'Aff.docx'), n = path.join(dir, 'Neg.docx'), k = path.join(dir, 'K.docx'), store = path.join(dir, 'index.bin');
+    fs.writeFileSync(a, await docx());
+    fs.writeFileSync(n, Buffer.from(await docToDocx(make([['tag', 'Neg card'], ['normal', 'Ortiz 23']]).doc)));
+    fs.writeFileSync(k, Buffer.from(await docToDocx(make([['tag', 'Kritik'], ['normal', 'Zed 20']]).doc)));
+    let order = [a, k, n];
+    const idx = createCardIndex(store, async () => order.map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs })));
+    await idx.scan();
+    fs.writeFileSync(n, Buffer.from(await docToDocx(make([['tag', 'Neg card two'], ['normal', 'Ortiz 24']]).doc)));
+    fs.utimesSync(n, new Date(), new Date(Date.now() + 5000));
+    await idx.scan(); // into the changes index
+    expect(fs.existsSync(CS.changesFile(store))).toBe(true);
+    // the big index's files come back in another order: a full write, which puts them in that order; it fails
+    order = [k, a, n];
+    fs.utimesSync(n, new Date(), new Date(Date.now() + 9000));
+    const builder = CS.builder;
+    CS.builder = () => { CS.builder = builder; throw new Error('ENOSPC'); };
+    try { await expect(idx.scan()).rejects.toThrow('ENOSPC'); } finally { CS.builder = builder; }
+    expect(idx.status()).toMatchObject({ files: 3, cards: 5 });
+    expect((await idx.search('ortiz 24')).hits.map((h: { tag: string }) => h.tag)).toEqual(['Neg card two']);
+    await idx.scan();
+    expect(fs.existsSync(CS.changesFile(store))).toBe(false);
+    expect(CS.fileList(CS.openAll(store)).map((f: { path: string }) => path.basename(f.path))).toEqual(['K.docx', 'Aff.docx', 'Neg.docx']);
     fs.rmSync(dir, { recursive: true });
   });
 
@@ -358,6 +387,118 @@ describe('createCardIndex', () => {
     expect((await idx.search('tag0')).hits.map((h: { file: string }) => h.file)).toEqual(['Doc00']);
     fs.rmSync(dir, { recursive: true });
   });
+});
+
+describe('the changes index', () => {
+  // Saved files go into a small index beside the big one, and the big one's copies are skipped. Searching both has to
+  // give exactly what reading every card gives, in the order a full write would have put the files in (which copy
+  // is newest when two are as new, and how ties are left, go by it), step after step: files added, changed, deleted,
+  // put in another order, and the app started again; a card in both indexes; the small one folded into the big one.
+  // (CARDS_SEEDS=1-500 runs more of them)
+  const [s0, s1] = (process.env.CARDS_SEEDS ?? '7-9').split('-').map(Number);
+  it.each(Array.from({ length: s1 - s0 + 1 }, (_, k) => s0 + k))('gives exactly what reading every card gives, after every change (seed %i)', async (seed0) => {
+    let seed = seed0;
+    const rnd = (n: number) => { let t = (seed = (seed + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % n; };
+    const vocab = ['chen', 'kitchen', 'nuclear', 'war', 'warming', 'état', 'u.s.', 'ai', 'the', 'x', 'naïve', 'prolif', 'kroenig', 'china', 'econ'];
+    const text = (n: number) => Array.from({ length: n }, () => vocab[rnd(vocab.length)]).join(' ');
+    const pool: [string, string][] = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
+    for (const d of ['d0', 'd1', 'd2']) fs.mkdirSync(path.join(dir, d));
+    const store = path.join(dir, 'index.bin');
+    // what's on disk: path -> cards as Falcon reads them; and the list, in the order it comes
+    const disk = new Map<string, Card[]>(), saved = new Map<string, Card[][]>();
+    let order: string[] = [], indexed: string[] = [];
+    const MT = [1e12, 1e12 + 1000, 1e12 + 2000, 1e12 + 3000]; // few times, so copies are often as new as each other
+    const write = async (p: string, cards?: Card[]) => {
+      let items: Parameters<typeof make>[0] = [];
+      if (cards) for (const [tag, cite] of cards) items.push(['tag', tag], ['normal', cite]);
+      else {
+        items = [['pocket', text(1)], ['block', text(2)]];
+        for (let k = rnd(6); k >= 0; k--) {
+          // a third are a card some file already has (often as new: the same card in both indexes)
+          const [tag, cite] = pool.length && !rnd(3) ? pool[rnd(pool.length)] : [text(1 + rnd(4)), rnd(4) ? `${text(1)} ${rnd(30)}` : ''];
+          if (!rnd(4)) items.push(['hat', text(1)]);
+          items.push(['tag', tag]); if (cite) items.push(['normal', cite]);
+          pool.push([tag, cite]);
+        }
+      }
+      const buf = Buffer.from(await docToDocx(make(items).doc));
+      // (a new time each save, so the scan sees it: the same time and size is an unchanged file)
+      const was = disk.has(p) ? fs.statSync(p).mtimeMs : -1;
+      fs.writeFileSync(p, buf);
+      const mt = MT.filter((m) => m !== was)[rnd(MT.length - 1)] / 1000;
+      fs.utimesSync(p, mt, mt);
+      const got = parseDocx(buf) as Card[];
+      disk.set(p, got);
+      saved.set(p, [...(saved.get(p) ?? []), got]);
+    };
+    const list = async () => order.map((p) => { const st = fs.statSync(p); return { path: p, mtime: st.mtimeMs, size: st.size }; });
+    const opts = { changesMin: 60 };
+    let idx = createCardIndex(store, list, opts);
+    const qs = ['chen', 'kitchen', 'war', 'warming', 'war chen', 'the', 'ai', 'x', 'état', 'u.s', 'naïve', 'econ china', 'kroenig 1', 'pro', 'd1', 'arm', 'zzz', 'the the'];
+    let stepsWithChanges = 0, folds = 0, checked = 0;
+    const check = async (label: string) => {
+      const live = indexed.filter((p) => disk.has(p));
+      for (const hide of [[], [path.join(dir, 'd1')]]) {
+        const hay = live.filter((p) => !hide.some((d) => p.startsWith(`${d}${path.sep}`))).flatMap((p) => disk.get(p)!.map(([tag, cite, hd], i) =>
+          ({ path: p, i, mtime: fs.statSync(p).mtimeMs, tag: tag.toLowerCase(), cite: cite.toLowerCase(), heads: hd.toLowerCase(), name: nameOf(p) })));
+        const both = CS.openAll(store);
+        const hidden = hide.length ? Uint8Array.from({ length: both.F }, () => 0) : null;
+        if (hidden) for (const f of CS.fileList(both)) if (hide.some((d) => f.path.startsWith(`${d}${path.sep}`))) hidden[f.id] = 1;
+        for (const q of qs) for (const limit of [60, 3]) {
+          const want = rank(hay, q, limit).map((g: { h: { path: string; i: number }; copies: number; score: number }) => `${g.h.path}#${g.h.i}#${g.h.tag}#${g.copies}#${g.score}`);
+          const got = CS.query(both, q, limit, hidden).map((g: Hit) => `${CS.filePath(both, CS.fileOf(both, g.c))}#${CS.ordinal(both, g.c)}#${CS.card(both, g.c)[0].toLowerCase()}#${g.copies}#${g.score}`);
+          expect([label, q, limit, hide.length, ...got]).toEqual([label, q, limit, hide.length, ...want]);
+          const app = (await idx.search(q, limit, hide)).hits.map((h: { path: string; ordinal: number; tag: string; copies: number }) => `${h.path}#${h.ordinal}#${h.tag.toLowerCase()}#${h.copies}`);
+          expect([label, q, limit, hide.length, ...app]).toEqual([label, q, limit, hide.length, ...want.map((w: string) => w.slice(0, w.lastIndexOf('#')))]);
+          checked++;
+        }
+        CS.close(both);
+      }
+      expect(idx.status()).toMatchObject({ files: live.length, cards: live.reduce((s, p) => s + disk.get(p)!.length, 0) });
+    };
+    const fresh = (p: string) => !disk.has(p);
+    for (let n = 0; n < 12; n++) { const p = path.join(dir, `d${n % 3}`, `${text(1)} ${n}.docx`); if (fresh(p)) { await write(p); order.push(p); } }
+    await idx.scan();
+    indexed = [...order];
+    await check('first');
+    let made = 100;
+    for (let step = 0; step < 70; step++) {
+      const op = rnd(10);
+      let changed = true;
+      if (op < 3 || order.length < 4) { // a new file, anywhere in the list
+        const p = path.join(dir, `d${rnd(3)}`, `${text(1)} ${made++}.docx`);
+        await write(p);
+        order.splice(rnd(order.length + 1), 0, p);
+      } else if (op < 6) { // a file saved again: new cards, another file's cards, or what it had before
+        const p = order[rnd(order.length)], r = rnd(3), other = order[rnd(order.length)];
+        await write(p, r === 0 ? disk.get(other)!.map(([t, c]) => [t, c, ''] as Card) : r === 1 ? saved.get(p)![rnd(saved.get(p)!.length)] : undefined);
+      } else if (op < 8) { // deleted
+        const p = order.splice(rnd(order.length), 1)[0];
+        fs.rmSync(p); disk.delete(p);
+      } else if (op < 9) { // the list comes back in another order: two files swapped, with or without a change
+        const i = rnd(order.length), j = rnd(order.length);
+        [order[i], order[j]] = [order[j], order[i]];
+        changed = !!rnd(2);
+        if (changed) await write(order[rnd(order.length)]);
+      } else { // the app starts again: searches answer from what's saved, before any scan
+        idx = createCardIndex(store, list, opts);
+        changed = false;
+      }
+      const hadChanges = fs.existsSync(CS.changesFile(store));
+      await idx.scan();
+      if (changed) indexed = [...order];
+      const hasChanges = fs.existsSync(CS.changesFile(store));
+      if (hasChanges) stepsWithChanges++;
+      if (hadChanges && !hasChanges) folds++;
+      await check(`step ${step} op ${op}`);
+    }
+    // the steps went through the changes index, folded it into the big one, and searched both all along
+    expect(stepsWithChanges).toBeGreaterThan(20);
+    expect(folds).toBeGreaterThan(0);
+    expect(checked).toBeGreaterThan(5000);
+    fs.rmSync(dir, { recursive: true });
+  }, 120000);
 });
 
 describe('an older Falcon\'s index', () => {
