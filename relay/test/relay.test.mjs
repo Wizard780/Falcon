@@ -16,7 +16,8 @@ const servers = [];
 async function startRelay(vars = {}, cwd = here) {
   const persist = mkdtempSync(join(tmpdir(), 'falcon-relay-'));
   const port = 18000 + Math.floor(Math.random() * 2000);
-  const args = ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
+  // inspector port 0: any free one. Two relays starting together would both pick the default, and one would exit
+  const args = ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
     ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
   const proc = spawn('npx', args, { cwd, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let log = '';
@@ -83,7 +84,10 @@ async function owner(url, me) {
 let relay;
 before(async () => { relay = await startRelay(); });
 
-describe('relay', () => {
+// The suites run side by side: two of them mostly wait on a clock. Tests inside a suite still run in order.
+describe('relay worker', { concurrency: true }, () => {
+
+describe('relay', { concurrency: 1 }, () => {
   test('a card waits, and is delivered only after the owner proves the key', async () => {
     const a = await makeIdentity(), b = await makeIdentity(), inbox = await inboxId(b.pub);
     const r = await post(relay.url, inbox, await seal(a, b.pub, card('First card')));
@@ -217,7 +221,7 @@ describe('relay', () => {
   });
 });
 
-describe('expiry', () => {
+describe('expiry', { concurrency: 1 }, () => {
   test('an undelivered card is deleted by the inbox alarm once it expires', { timeout: 60_000 }, async () => {
     const short = await startRelay({ EXPIRY_MS: '10000' }); // 3 hours in production; seconds here
     const a = await makeIdentity(), b = await makeIdentity(), inbox = await inboxId(b.pub);
@@ -293,7 +297,7 @@ const roomRows = (persist) => {
   return { rows, tables };
 };
 
-describe('rooms', () => {
+describe('rooms', { concurrency: 1 }, () => {
   test('GET /v1/rooms says this relay has rooms, without a Durable Object', async () => {
     const r = await fetch(`${relay.url}/v1/rooms`);
     assert.equal(r.status, 200);
@@ -386,7 +390,7 @@ const usage = async (url) => { const r = await fetch(`${url}/v1/usage`); return 
 /** What changed between two readings. */
 const delta = (a, b) => Object.fromEntries(['requests', 'objects', 'rows', 'msgs'].map((k) => [k, b[k] - a[k]]));
 
-describe('usage', () => {
+describe('usage', { concurrency: 1 }, () => {
   let metered;
   before(async () => { metered = await startRelay({ METER_TEST: 'on' }); });
 
@@ -516,4 +520,6 @@ describe('usage', () => {
     assert.equal(u.status, 429);
     assert.deepEqual(u.body, { error: 'daily_limit' });
   });
+});
+
 });
