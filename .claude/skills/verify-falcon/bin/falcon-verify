@@ -38,6 +38,14 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
 const portOwner = (port) => { try { return Number(execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' }).split('\n')[0]); } catch { return null; } };
 // vite preview runs as a child of npx/node: the listener's pid may be a descendant of the one we spawned
 const descends = (pid, root) => { for (let p = pid, i = 0; p > 1 && i < 10; i++) { if (p === root) return true; p = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(p)], { encoding: 'utf8' }).trim() || 0); } return false; };
+// everything pid started, and what those started. Ask before stopping pid: once it is gone its children belong to process 1
+const started = (pid) => {
+  const all = execFileSync('ps', ['-Ao', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+  const found = [pid];
+  for (const p of found) for (const [c, parent] of all) if (parent === p) found.push(c);
+  return found.slice(1);
+};
+const killAll = (pids) => { for (const p of pids) try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } };
 
 // Usable means the editor mounted, not just that the port answers.
 async function editorReady(url, timeoutMs) {
@@ -157,17 +165,28 @@ async function suite() {
   fs.mkdirSync(logs, { recursive: true });
   const env = { ...process.env, FALCON_URL: s.url, FALCON_RUN: s.id, FALCON_EVIDENCE: `${s.dir}/evidence`, FALCON_SCRATCH: `${s.dir}/scratch`, FALCON_SKILL: SKILL };
   delete env.ELECTRON_RUN_AS_NODE;
+  // A stopped journey gets a moment to close its browser and relays; what it leaves is killed, relays in their own process group too.
   const running = new Set();
-  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { for (const p of running) p.kill('SIGTERM'); process.exit(130); });
+  let interrupted;
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => {
+    const all = [...running].flatMap((p) => [p.pid, ...started(p.pid)]);
+    interrupted = () => { killAll(all); process.exit(130); };
+    if (!running.size) interrupted();
+    for (const p of running) p.kill('SIGTERM');
+    setTimeout(interrupted, 3000);
+  });
   const t0 = Date.now(), failed = [], took = {}, total = names.length;
   const one = (n) => new Promise((done) => {
     const log = `${logs}/${n}.log`, out = fs.openSync(log, 'w'), t = Date.now();
     const p = spawn(process.execPath, [`${dir}/${n}.mjs`], { stdio: ['ignore', out, out], env, cwd: s.repo });
-    let late = false;
-    const stop = setTimeout(() => { late = true; p.kill('SIGTERM'); }, 300_000), force = setTimeout(() => p.kill('SIGKILL'), 310_000);
+    let late = false, left = [];
+    const stop = setTimeout(() => { late = true; left = started(p.pid); p.kill('SIGTERM'); }, 300_000);
+    const force = setTimeout(() => { left.push(...started(p.pid)); p.kill('SIGKILL'); }, 310_000);
     running.add(p);
     p.on('exit', (code) => {
       clearTimeout(stop); clearTimeout(force); running.delete(p);
+      if (interrupted) { if (!running.size) interrupted(); return; }
+      killAll(left);
       fs.closeSync(out);
       took[n] = (Date.now() - t) / 1000;
       const text = fs.readFileSync(log, 'utf8'), bad = text.split('\n').filter((l) => /^(FAIL\b|\w*Error\b|[\w.]+: Timeout )/.test(l));
