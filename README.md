@@ -13,6 +13,9 @@ npm run electron:dev     # desktop app against the dev server
 npm run dist             # build the installer for this OS (.dmg on Mac, .exe on Windows)
 ```
 
+In another git worktree, run `node scripts/worktree-deps.mjs` instead of `npm install`: on a Mac it copies the packages from a
+worktree that already has them, in seconds and without using the disk space again.
+
 CI (`.github/workflows/build.yml`) runs the tests, then builds the `.dmg` on macOS and the `.exe` on Windows.
 
 ## Install on a Mac
