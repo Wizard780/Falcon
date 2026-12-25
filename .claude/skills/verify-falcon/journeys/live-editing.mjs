@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openFalcon, SEED, MOD } from '../lib/falcon.mjs';
+import { openFalcon, toastText, SEED, MOD } from '../lib/falcon.mjs';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../..');
 setTimeout(() => { console.log('FAIL timed out'); process.exit(1); }, 600_000).unref();
@@ -379,7 +379,8 @@ await A.page.waitForSelector('.lv-pop');
 await wait(A, 250); // its fade-in
 await A.page.hover('.lv-pop .pr:has(b:text-is("Blake"))');
 await A.page.click('.lv-pop .pr:has(b:text-is("Blake")) button:has-text("Remove")');
-want((await toast(A)).startsWith('Removed Blake. They keep their copy'), `A: says Blake was removed (${await toast(A)})`);
+const removed = await toastText(A.page, /^Removed Blake/);
+want(removed.startsWith('Removed Blake. They keep their copy'), `A: says Blake was removed (${removed})`);
 want(await until(B, () => !document.querySelector('.who')), "B: taken out: Who's here is gone from B's toolbar");
 want((await toast(B)).startsWith('Avery took you out of the session. “seed” stays open here as it is'), `B: says who took B out, and the doc stays (${await toast(B)})`);
 const invitesLeft = () => B.page.evaluate(() => new Promise((r) => { const q = indexedDB.open('falcon-collab'); q.onsuccess = () => { const g = q.result.transaction('meta').objectStore('meta').get('invites'); g.onsuccess = () => r((g.result ?? []).length); g.onerror = () => r(-1); }; q.onerror = () => r(-1); }));

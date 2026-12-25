@@ -10,6 +10,21 @@ export const SEED = path.join(process.env.FALCON_SKILL ?? '', 'fixtures/seed.doc
 export const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 if (!URL || !EVIDENCE) throw new Error('start drive scripts with: falcon-verify run <script.mjs>');
 
+/** The newest toast's text once it matches `re`, or whatever is showing after `ms`. Sonner draws a toast a moment after
+ *  the action that raised it, so reading straight away finds none, or the one before. */
+export async function toastText(page, re, ms = 3000) {
+  const read = ([src, flags]) => { const t = document.querySelector('[data-sonner-toast]:not([data-removed="true"])'); const s = (t?.querySelector('[data-msg]')?.dataset.msg ?? t?.querySelector('[data-title]')?.textContent ?? '').trim(); return src === undefined || new RegExp(src, flags).test(s) ? s || null : null; };
+  const h = await page.waitForFunction(read, [re.source, re.flags], { timeout: ms }).catch(() => null);
+  return h ? h.jsonValue() : (await page.evaluate(read, [])) ?? '';
+}
+
+/** Read the open PDF tab into a document with its "Edit as document" button, and wait for that document's tab. */
+export async function editPdfAsDocument(page, name) {
+  await page.click('.pdfv.open .pv-edit', { timeout: 15000 });
+  await page.waitForSelector(`.doc-row .doc-nm[aria-label="${name}"]`, { timeout: 15000 });
+  await page.waitForTimeout(400);
+}
+
 /** A fresh browser on a clean profile, Home dismissed, editor focused. `feature` names the evidence folder; `scale` is the device pixel ratio (2 for a retina screen). */
 export async function openFalcon(feature, { viewport = { width: 1400, height: 900 }, storage = {}, scale = 1 } = {}) {
   const out = path.join(EVIDENCE, feature);

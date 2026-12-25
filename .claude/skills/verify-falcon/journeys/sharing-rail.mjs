@@ -103,7 +103,8 @@ try {
   want(await until(B, () => { const t = document.querySelector('[data-sonner-toast]:not([data-removed="true"])'); return (t?.querySelector('[data-msg]')?.dataset.msg ?? t?.querySelector('[data-title]')?.textContent ?? '').includes('invited you'); }), 'B: the invite arrives as a toast');
   const t = await toastOnTop(B);
   want(t.text.startsWith("A code not in your recipients, who says they're Avery, invited you to live-edit “seed”"), `B: it says who, as the panel does (${t.text})`);
-  want(t.onTop, 'B: the toast draws over the Card sharing dialog, not under its backdrop');
+  // measured once its entrance has carried it into the window
+  want(await until(B, () => { const t = document.querySelector('[data-sonner-toast]:not([data-removed="true"])'), r = t?.getBoundingClientRect(), top = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!top && t.contains(top); }, undefined, 3000), 'B: the toast draws over the Card sharing dialog, not under its backdrop');
   await A.page.keyboard.press('Escape'); // A's Live editing panel
   await B.shot('invite-toast-over-card-sharing');
   // Join on the toast with Card sharing still open: what's open comes first, and it says where the invite waits

@@ -1,6 +1,6 @@
 // Toasts: saving says so, a failure reads as one, the stack holds three at the bottom right, a pointer on the stack
 // holds the countdown, and Home's Clear is undone from a toast.
-import { openFalcon, SEED, MOD } from '../lib/falcon.mjs';
+import { openFalcon, toastText, SEED, MOD } from '../lib/falcon.mjs';
 
 const f = await openFalcon('toasts');
 const { page, want } = f;
@@ -48,7 +48,8 @@ await page.waitForSelector('.home.open');
 const rows = await page.locator('.hm-row').count();
 if (rows) {
   await page.click('.hm-clear');
-  want((await newest()) === 'Recent cleared', `Clear says so, with Undo (${await newest()})`);
+  const cleared = await toastText(page, /^Recent cleared$/);
+  want(cleared === 'Recent cleared', `Clear says so, with Undo (${cleared})`);
   await f.shot('home-cleared');
   await page.click('[data-sonner-toast]:not([data-removed="true"]) [data-button]:has-text("Undo") >> nth=0');
   await page.waitForTimeout(300);
