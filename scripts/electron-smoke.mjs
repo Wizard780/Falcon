@@ -17,6 +17,14 @@ const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(e.message));
 await win.waitForSelector('.ProseMirror', { state: 'attached' });
+// Windows draws a hidden window about once a second, and Playwright waits for two frames before each click: 2s a click.
+// So on its CI runner (no user to disturb) the window goes up now, without focus. The hidden-window check below then
+// asks whether it was hidden until here, and whether the app itself ever tried to show it.
+if (process.env.CI && process.platform === 'win32') await app.evaluate(({ BrowserWindow }) => {
+  const w = BrowserWindow.getAllWindows()[0], s = globalThis.smokeShown = { id: w.id, byApp: w.isVisible() };
+  w.showInactive();
+  for (const k of ['show', 'showInactive']) { const f = w[k].bind(w); w[k] = () => { s.byApp = true; f(); }; }
+});
 const homeAtLaunch = await win.evaluate(() => !!document.querySelector('.home.open'));
 await win.keyboard.press('Escape'); await win.waitForTimeout(400); // close Home
 const homeAfterEsc = await win.evaluate(() => !!document.querySelector('.home.open'));
@@ -162,7 +170,7 @@ const readCutKept = (await docText()) === before;
 await win.click('.tools [aria-label="Read mode"]'); await win.waitForTimeout(300);
 const bridge = await win.evaluate(() => Object.keys(window.falcon || {}).sort().join(','));
 const platform = await win.evaluate(() => window.falcon?.platform);
-const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible()));
+const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => (w.id === globalThis.smokeShown?.id ? globalThis.smokeShown.byApp : w.isVisible())));
 const menu = await app.evaluate(({ Menu }) => (Menu.getApplicationMenu()?.items ?? []).map((i) => i.label));
 // a theme change reaches the window: its background and the next launch's (userData/theme.json) follow it
 await win.click('.fstrip [aria-label="Settings"]');
