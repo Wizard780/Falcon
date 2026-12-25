@@ -203,7 +203,9 @@ await tryClose();
 await win.waitForSelector('.cf', { timeout: 5000 }).catch(() => {});
 const closedNow = new Promise((ok) => win.once('close', () => ok(true)));
 await win.click('.cf-ok').catch(() => {});
-const closedAfterOk = await Promise.race([closedNow, new Promise((ok) => setTimeout(() => ok(false), 5000))]);
+let giveUp; // cleared once the window closes: left running, it keeps this script alive for its 5 s
+const closedAfterOk = await Promise.race([closedNow, new Promise((ok) => { giveUp = setTimeout(() => ok(false), 5000); })]);
+clearTimeout(giveUp);
 if (!closedAfterOk) await app.evaluate(() => { globalThis.falconSkipUnloadGuard = true; }); // never hang on a dialog left up
 await app.close();
 
