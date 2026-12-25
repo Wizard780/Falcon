@@ -16,7 +16,8 @@ const servers = [];
 async function startRelay(vars = {}, cwd = here) {
   const persist = mkdtempSync(join(tmpdir(), 'falcon-relay-'));
   const port = 18000 + Math.floor(Math.random() * 2000);
-  const args = ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
+  // inspector port 0: any free one. Two relays starting together would both pick the default, and one would exit
+  const args = ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
     ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
   const proc = spawn('npx', args, { cwd, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let log = '';
