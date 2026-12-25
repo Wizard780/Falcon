@@ -68,14 +68,18 @@ function rng(seed: number) {
 
 /** Reads come back in a random order, as on a busy disk; counts every read. */
 let reads = 0;
-function shuffleReads(seed: number) {
+let readLog: string[] = [];
+function shuffleReads(seed: number, slow: (dir: string) => number = () => 0) {
   const r = rng(seed);
   reads = 0;
+  readLog = [];
   nodeFsp.readdir = ((...a: Parameters<typeof readdir>) => {
     reads++;
+    readLog.push(`start ${a[0]}`);
     const p = realReaddir(...a);
-    const ms = Math.floor(r() * 4);
-    return p.then((v) => new Promise((res) => setTimeout(() => res(v), ms)), (e) => new Promise((_, rej) => setTimeout(() => rej(e), ms)));
+    const ms = Math.floor(r() * 4) + slow(String(a[0]));
+    const back = () => readLog.push(`back ${a[0]}`);
+    return p.then((v) => new Promise((res) => setTimeout(() => { back(); res(v); }, ms)), (e) => new Promise((_, rej) => setTimeout(() => { back(); rej(e); }, ms)));
   }) as typeof readdir;
 }
 afterEach(() => { nodeFsp.readdir = realReaddir; });
@@ -128,6 +132,20 @@ describe('folder walk', () => {
     } finally { await chmod(join(root, 'locked'), 0o755); }
   });
 
+  it('keeps reading the rest of the tree while one folder is slow, and still gives the same files', async () => {
+    const root = join(dir, 'slow');
+    for (const top of ['a', 'b', 'c']) for (let i = 0; i < 5; i++) {
+      await mkdir(join(root, top, `s${i}`, 'deep'), { recursive: true });
+      await writeFile(join(root, top, `s${i}`, 'deep', 'f.docx'), '');
+    }
+    const want = await reference(root);
+    shuffleReads(9, (d) => (d === join(root, 'a') ? 60 : 0));
+    expect(await paths(root)).toEqual(want);
+    // every other folder was started before the slow one answered, not one level at a time behind it
+    const back = readLog.indexOf(`back ${join(root, 'a')}`);
+    expect(readLog.slice(0, back).filter((l) => l.startsWith('start ')).length).toBe(1 + 3 + 2 * 5 * 2);
+  });
+
   describe('over the cap', () => {
     // 30 folders of 700 files: the cap lands in the 29th. 'zz' holds 200 folders the walk must never reach.
     let root = '';
@@ -148,9 +166,11 @@ describe('folder walk', () => {
       for (let seed = 1; seed <= 4; seed++) {
         shuffleReads(seed);
         expect(await paths(root)).toEqual(want);
-        // root, its 31 folders at most: none of the 200 under zz
-        expect(reads).toBeLessThanOrEqual(32);
       }
+      // zz answers after the cap is reached: none of the 200 folders under it is read
+      shuffleReads(5, (d) => (d === join(root, 'zz') ? 40 : 0));
+      expect(await paths(root)).toEqual(want);
+      expect(reads).toBe(32);
     }, 60000);
 
     it('a file added or deleted near the cap moves only that file in or out', async () => {

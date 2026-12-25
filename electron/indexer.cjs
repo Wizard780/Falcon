@@ -40,42 +40,56 @@ const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
  * the same tree always gives the same files: the first MAX_FILES breadth first, each folder's entries by name. */
 async function scan(root) {
   const files = [];
-  const queue = [[root, 0]]; // folders in walk order
-  const read = []; // read[k]: queue[k]'s entries once its read is back
-  let head = 0; // next folder to read
-  let next = 0; // next folder to take entries from
+  // Up to WALK_CONCURRENCY reads run at once, but folders are taken strictly in walk order, so which files make the
+  // cap never depends on which read came back first (a different 20,000 each time rewrites the whole card index).
+  const node = (dir, depth) => ({ dir, depth, started: false, names: null, kids: null });
+  const order = [node(root, 0)]; // folders in walk order, as far as it has got
+  const ahead = []; // every folder found so far: read ahead while the walk waits on a slow folder
+  let next = 0; // next folder in `order` to take files from
+  let head = 0; // `order` before this has been started
+  let aheadHead = 0;
+  let found = 0; // .docx files found by every read back, taken or not
   let active = 0;
 
   await new Promise((resolve) => {
-    // Up to WALK_CONCURRENCY reads run at once, but their entries are taken strictly in queue order, so which
-    // files make the cap never depends on which read came back first (a rescan would rewrite the card index).
-    const take = () => {
-      while (next < head && read[next] && files.length < MAX_FILES) {
-        const [dir, depth] = queue[next];
-        const entries = read[next];
-        read[next++] = null;
+    const read = (f) => {
+      f.started = true;
+      active++;
+      fs.readdir(f.dir, { withFileTypes: true }).then((entries) => entries.sort(byName), () => [] /* no access: skip it */).then((entries) => {
+        f.names = [];
+        f.kids = [];
         for (let i = 0; i < entries.length; i++) {
           const e = entries[i];
           const name = e.name;
           if (name.charCodeAt(0) === 46) continue; // '.'
           if (e.isDirectory()) {
-            if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
+            if (f.depth < MAX_DEPTH && !SKIP_DIRS.has(name)) {
+              const kid = node(path.join(f.dir, name), f.depth + 1);
+              f.kids.push(kid);
+              ahead.push(kid);
+            }
           } else if (e.isFile() && isDocxName(name)) {
-            if (files.length < MAX_FILES) files.push(path.join(dir, name));
+            f.names.push(name);
+            found++;
           }
         }
-      }
+        active--;
+        pump();
+      });
     };
     const pump = () => {
-      take();
-      while (active < WALK_CONCURRENCY && head < queue.length && files.length < MAX_FILES) {
-        const k = head++;
-        active++;
-        fs.readdir(queue[k][0], { withFileTypes: true }).then((entries) => entries.sort(byName), () => [] /* no access: skip it */).then((entries) => {
-          read[k] = entries;
-          active--;
-          pump();
-        });
+      while (next < order.length && order[next].names && files.length < MAX_FILES) {
+        const f = order[next++];
+        for (let i = 0; i < f.names.length && files.length < MAX_FILES; i++) files.push(path.join(f.dir, f.names[i]));
+        for (let i = 0; i < f.kids.length; i++) order.push(f.kids[i]);
+        f.names = f.kids = null;
+      }
+      while (active < WALK_CONCURRENCY && files.length < MAX_FILES) {
+        while (head < order.length && order[head].started) head++;
+        while (aheadHead < ahead.length && ahead[aheadHead].started) aheadHead++;
+        if (head < order.length) read(order[head]); // what the walk needs next, first
+        else if (found < MAX_FILES && aheadHead < ahead.length) read(ahead[aheadHead]);
+        else break;
       }
       if (active === 0) resolve();
     };
