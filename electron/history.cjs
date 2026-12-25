@@ -234,6 +234,37 @@ function createHistoryStore(rootDir) {
     return { kept, removed };
   }
 
+  // A blob's pictures, by its hash. The hash is of the whole payload, mediaRefs included, so an entry can't go stale;
+  // a lost or old file only means reading blobs again. Kept beside media/ and trimmed to the live blobs when rewritten.
+  const refsFile = path.join(rootDir, 'media-refs.json');
+  let knownRefs = null;
+
+  async function loadKnownRefs() {
+    if (knownRefs) return knownRefs;
+    const map = new Map();
+    try {
+      const raw = JSON.parse(await fs.readFile(refsFile, 'utf8'));
+      for (const [h, refs] of Object.entries(raw?.refs ?? {})) {
+        if (validHash(h) && Array.isArray(refs) && refs.every(validHash)) map.set(h, refs);
+      }
+    } catch { /* missing or corrupt: read the blobs */ }
+    return (knownRefs ??= map);
+  }
+
+  const REFS_KEY = Buffer.from(',"mediaRefs":');
+  /** The mediaRefs of a blob's JSON, from its end when both writers' `...,"mediaRefs":[...]}` is there: parsing a big doc's 14 MB would hold the main process. */
+  function blobRefs(buf) {
+    const at = buf.lastIndexOf(REFS_KEY);
+    if (at > 0 && buf[0] === 0x7b && buf[buf.length - 1] === 0x7d) {
+      try {
+        const refs = JSON.parse(buf.toString('utf8', at + REFS_KEY.length, buf.length - 1));
+        if (Array.isArray(refs)) return refs.filter(validHash);
+      } catch { /* not that shape */ }
+    }
+    const parsed = JSON.parse(buf.toString('utf8'));
+    return Array.isArray(parsed.mediaRefs) ? parsed.mediaRefs.filter(validHash) : [];
+  }
+
   async function gcMedia() {
     let mFiles;
     try {
@@ -246,6 +277,9 @@ function createHistoryStore(rootDir) {
 
     const epoch = mediaEpoch;
     const used = new Set(pinnedMedia.keys());
+    const known = await loadKnownRefs();
+    const live = new Map();
+    let learned = false;
     let dirs;
     try {
       dirs = await fs.readdir(docsDir);
@@ -255,21 +289,27 @@ function createHistoryStore(rootDir) {
     for (const d of dirs) {
       if (!validDocKey(d)) continue;
       const meta = await readMeta(d);
-      const seen = new Set();
       for (const v of meta.versions) {
-        if (!validHash(v.hash) || seen.has(v.hash)) continue;
-        seen.add(v.hash);
-        try {
-          const gz = await fs.readFile(blobFile(d, v.hash));
-          const parsed = JSON.parse((await gunzip(gz)).toString('utf8'));
-          if (Array.isArray(parsed.mediaRefs)) {
-            for (const h of parsed.mediaRefs) if (validHash(h)) used.add(h);
+        if (!validHash(v.hash) || live.has(v.hash)) continue;
+        let refs = known.get(v.hash);
+        if (!refs) {
+          try {
+            refs = blobRefs(await gunzip(await fs.readFile(blobFile(d, v.hash))));
+            known.set(v.hash, refs);
+            learned = true;
+          } catch (err) {
+            // If a live blob can't be read/parsed (other than missing), bail out rather than deleting referenced media
+            if (err && err.code !== 'ENOENT') return;
+            continue;
           }
-        } catch (err) {
-          // If a live blob can't be read/parsed (other than missing), bail out rather than deleting referenced media
-          if (err && err.code !== 'ENOENT') return;
         }
+        live.set(v.hash, refs);
+        for (const h of refs) used.add(h);
       }
+    }
+    if (learned) {
+      knownRefs = live;
+      await atomicWrite(refsFile, JSON.stringify({ refs: Object.fromEntries(live) })).catch(() => {});
     }
     if (mediaEpoch !== epoch) return;
     await Promise.all(
@@ -742,6 +782,7 @@ function createHistoryStore(rootDir) {
     drain,
     // exposed for tests
     _pruneVersionList: pruneVersionList,
+    _blobRefs: blobRefs,
   };
 }
 
