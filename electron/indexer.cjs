@@ -34,33 +34,47 @@ function isDocxName(name) {
   );
 }
 
-/** Every .docx under `root`, skipping hidden folders, Word's ~$ lock files and app folders. */
+const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+/** Every .docx under `root`, skipping hidden folders, Word's ~$ lock files and app folders. Over the cap,
+ * the same tree always gives the same files: the first MAX_FILES breadth first, each folder's entries by name. */
 async function scan(root) {
   const files = [];
-  const queue = [[root, 0]];
-  let head = 0;
+  const queue = [[root, 0]]; // folders in walk order
+  const read = []; // read[k]: queue[k]'s entries once its read is back
+  let head = 0; // next folder to read
+  let next = 0; // next folder to take entries from
   let active = 0;
 
   await new Promise((resolve) => {
-    const pump = () => {
-      while (active < WALK_CONCURRENCY && head < queue.length && files.length < MAX_FILES) {
-        const [dir, depth] = queue[head++];
-        active++;
-        fs.readdir(dir, { withFileTypes: true }).then((entries) => {
-          for (let i = 0; i < entries.length; i++) {
-            const e = entries[i];
-            const name = e.name;
-            if (name.charCodeAt(0) === 46) continue; // '.'
-            if (e.isDirectory()) {
-              if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
-            } else if (e.isFile() && isDocxName(name)) {
-              if (files.length < MAX_FILES) files.push(path.join(dir, name));
-            }
+    // Up to WALK_CONCURRENCY reads run at once, but their entries are taken strictly in queue order, so which
+    // files make the cap never depends on which read came back first (a rescan would rewrite the card index).
+    const take = () => {
+      while (next < head && read[next] && files.length < MAX_FILES) {
+        const [dir, depth] = queue[next];
+        const entries = read[next];
+        read[next++] = null;
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const name = e.name;
+          if (name.charCodeAt(0) === 46) continue; // '.'
+          if (e.isDirectory()) {
+            if (depth < MAX_DEPTH && !SKIP_DIRS.has(name)) queue.push([path.join(dir, name), depth + 1]);
+          } else if (e.isFile() && isDocxName(name)) {
+            if (files.length < MAX_FILES) files.push(path.join(dir, name));
           }
-        }, () => { /* no access: skip it */ }).finally(() => {
+        }
+      }
+    };
+    const pump = () => {
+      take();
+      while (active < WALK_CONCURRENCY && head < queue.length && files.length < MAX_FILES) {
+        const k = head++;
+        active++;
+        fs.readdir(queue[k][0], { withFileTypes: true }).then((entries) => entries.sort(byName), () => [] /* no access: skip it */).then((entries) => {
+          read[k] = entries;
           active--;
-          if (active === 0 && (head >= queue.length || files.length >= MAX_FILES)) resolve();
-          else pump();
+          pump();
         });
       }
       if (active === 0) resolve();

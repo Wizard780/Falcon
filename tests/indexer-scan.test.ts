@@ -1,0 +1,166 @@
+// File search folder walk (electron/indexer.cjs scan): over the 20,000-file cap the same tree must give the
+// same files every time, or each rescan swaps files in and out and the card index rewrites itself whole.
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+
+const req = createRequire(import.meta.url);
+const { scan } = req('../electron/indexer.cjs') as { scan: (root: string) => Promise<{ path: string; mtime: number; size?: number }[]> };
+const nodeFsp = req('node:fs/promises') as { readdir: typeof readdir };
+const realReaddir = nodeFsp.readdir;
+
+const MAX_FILES = 20000, MAX_DEPTH = 12;
+const SKIP = new Set(['node_modules', 'Library', 'AppData', '$RECYCLE.BIN', 'System Volume Information', '__pycache__', 'Photos Library.photoslibrary', 'Virtual Machines.localized', 'Trash', 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData', 'venv', 'Pods']);
+const isDocx = (n: string) => n.length > 5 && !n.startsWith('~$') && n.slice(-5).toLowerCase() === '.docx';
+
+/** The spec, one folder at a time: breadth first, each folder's entries by name, stop at the cap. */
+async function reference(root: string) {
+  const files: string[] = [];
+  const queue: [string, number][] = [[root, 0]];
+  for (let k = 0; k < queue.length && files.length < MAX_FILES; k++) {
+    const [dir, depth] = queue[k];
+    let entries;
+    try { entries = (await realReaddir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); } catch { continue; }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue;
+      if (e.isDirectory()) { if (depth < MAX_DEPTH && !SKIP.has(e.name)) queue.push([join(dir, e.name), depth + 1]); }
+      else if (e.isFile() && isDocx(e.name) && files.length < MAX_FILES) files.push(join(dir, e.name));
+    }
+  }
+  return files;
+}
+
+/** The walk before this fix (entries taken as reads came back), paths only: under the cap its set is the answer. */
+async function oldScan(root: string) {
+  const files: string[] = [];
+  const queue: [string, number][] = [[root, 0]];
+  let head = 0, active = 0;
+  await new Promise<void>((resolve) => {
+    const pump = () => {
+      while (active < 16 && head < queue.length && files.length < MAX_FILES) {
+        const [dir, depth] = queue[head++];
+        active++;
+        nodeFsp.readdir(dir, { withFileTypes: true }).then((entries) => {
+          for (const e of entries) {
+            if (e.name.startsWith('.')) continue;
+            if (e.isDirectory()) { if (depth < MAX_DEPTH && !SKIP.has(e.name)) queue.push([join(dir, e.name), depth + 1]); }
+            else if (e.isFile() && isDocx(e.name) && files.length < MAX_FILES) files.push(join(dir, e.name));
+          }
+        }, () => {}).finally(() => {
+          active--;
+          if (active === 0 && (head >= queue.length || files.length >= MAX_FILES)) resolve();
+          else pump();
+        });
+      }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
+  return files;
+}
+
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => ((s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) / 2 ** 32);
+}
+
+/** Reads come back in a random order, as on a busy disk; counts every read. */
+let reads = 0;
+function shuffleReads(seed: number) {
+  const r = rng(seed);
+  reads = 0;
+  nodeFsp.readdir = ((...a: Parameters<typeof readdir>) => {
+    reads++;
+    const p = realReaddir(...a);
+    const ms = Math.floor(r() * 4);
+    return p.then((v) => new Promise((res) => setTimeout(() => res(v), ms)), (e) => new Promise((_, rej) => setTimeout(() => rej(e), ms)));
+  }) as typeof readdir;
+}
+afterEach(() => { nodeFsp.readdir = realReaddir; });
+
+const paths = async (root: string) => (await scan(root)).map((f) => f.path);
+
+describe('folder walk', () => {
+  let dir = '';
+  beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), 'falcon-scan-')); });
+  afterAll(async () => {
+    await chmod(join(dir, 'locked-root', 'locked'), 0o755).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('under the cap finds the same files as before, in breadth-first name order, on random trees', async () => {
+    const names = ['A.docx', 'b.DOCX', '~$lock.docx', '.hidden.docx', 'notes.txt', 'x.docx.bak', 'Zed.docx', 'é.docx', '1.docx'];
+    const dirs = ['Aff', 'neg', 'node_modules', '.git', 'Library', 'Round 1', 'z', 'Ü'];
+    for (let seed = 1; seed <= 30; seed++) {
+      const r = rng(seed);
+      const root = join(dir, `t${seed}`);
+      const make = async (at: string, depth: number) => {
+        await mkdir(at, { recursive: true });
+        for (const n of names) if (r() < 0.5) await writeFile(join(at, n), '');
+        if (depth < 3) for (const d of dirs) if (r() < 0.35) await make(join(at, d), depth + 1);
+      };
+      await make(root, 0);
+      shuffleReads(seed);
+      const got = await paths(root);
+      expect(got).toEqual(await reference(root));
+      expect(new Set(got)).toEqual(new Set(await oldScan(root)));
+    }
+  });
+
+  it('keeps the depth limit, and skips a folder it cannot read', async () => {
+    let deep = join(dir, 'deep');
+    for (let d = 0; d <= 14; d++) { await mkdir(deep, { recursive: true }); await writeFile(join(deep, `d${d}.docx`), ''); deep = join(deep, 'n'); }
+    const got = (await paths(join(dir, 'deep'))).map((p) => p.split(/[\\/]/).pop());
+    expect(got).toEqual(Array.from({ length: MAX_DEPTH + 1 }, (_, d) => `d${d}.docx`));
+
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const root = join(dir, 'locked-root');
+    await mkdir(join(root, 'a'), { recursive: true });
+    await mkdir(join(root, 'locked'));
+    await writeFile(join(root, 'a', 'one.docx'), '');
+    await writeFile(join(root, 'locked', 'two.docx'), '');
+    await writeFile(join(root, 'zz.docx'), '');
+    await chmod(join(root, 'locked'), 0o000);
+    try {
+      expect(await paths(root)).toEqual([join(root, 'zz.docx'), join(root, 'a', 'one.docx')]);
+    } finally { await chmod(join(root, 'locked'), 0o755); }
+  });
+
+  describe('over the cap', () => {
+    // 30 folders of 700 files: the cap lands in the 29th. 'zz' holds 200 folders the walk must never reach.
+    let root = '';
+    beforeAll(async () => {
+      root = join(dir, 'big');
+      for (let d = 0; d < 30; d++) {
+        const at = join(root, `d${String(d).padStart(2, '0')}`);
+        await mkdir(at, { recursive: true });
+        await Promise.all(Array.from({ length: 700 }, (_, i) => writeFile(join(at, `f${i}.docx`), '')));
+      }
+      await Promise.all(Array.from({ length: 200 }, (_, i) => mkdir(join(root, 'zz', `s${i}`), { recursive: true })));
+      await writeFile(join(root, 'zz', 's0', 'never.docx'), '');
+    }, 60000);
+
+    it('gives the same 20,000 files however the reads come back, and stops reading at the cap', async () => {
+      const want = await reference(root);
+      expect(want.length).toBe(MAX_FILES);
+      for (let seed = 1; seed <= 4; seed++) {
+        shuffleReads(seed);
+        expect(await paths(root)).toEqual(want);
+        // root, its 31 folders at most: none of the 200 under zz
+        expect(reads).toBeLessThanOrEqual(32);
+      }
+    }, 60000);
+
+    it('a file added or deleted near the cap moves only that file in or out', async () => {
+      const before = new Set(await paths(root));
+      await writeFile(join(root, 'd00', 'a-new.docx'), '');
+      const added = await paths(root);
+      expect(added.filter((p) => !before.has(p))).toEqual([join(root, 'd00', 'a-new.docx')]);
+      expect([...before].filter((p) => !added.includes(p))).toHaveLength(1); // the last one falls off the end
+      await rm(join(root, 'd00', 'a-new.docx'));
+      expect(new Set(await paths(root))).toEqual(before);
+    }, 60000);
+  });
+});
