@@ -819,7 +819,11 @@ ipcMain.handle('falcon:sd-archive', sdSafe(async (_e, room, title) => {
   const pending = files.slice(0, 3).map(fetchOne);
   try {
     for (let i = 0; i < files.length; i++) {
-      const bytes = await pending[i];
+      let bytes = await pending[i];
+      if (!bytes) { // it failed beside others: once more on its own, as a server may turn down several at once
+        await Promise.all(pending.slice(i + 1));
+        bytes = await fetchOne(files[i]);
+      }
       pending[i] = null; // let it go once it's in the zip
       if (i + 3 < files.length) pending.push(fetchOne(files[i + 3]));
       if (!bytes) { skipped++; continue; }

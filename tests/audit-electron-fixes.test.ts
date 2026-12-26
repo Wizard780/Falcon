@@ -712,4 +712,23 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
       expect(inZip).toEqual(names.filter((x) => x !== 'Block.docx'));
     } finally { globalThis.fetch = realFetch; await done(); }
   });
+
+  it('Download all tries a file that failed beside others once more on its own, so a server that turns down parallel downloads loses none', async () => {
+    const { h, wc, mock, done } = await sdHarness();
+    const realFetch = globalThis.fetch;
+    let inFlight = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/media/')) return realFetch(url, init);
+      if (inFlight) return new Response('', { status: 429 }); // one at a time only
+      inFlight++;
+      try { await new Promise((ok) => setTimeout(ok, 10)); return await realFetch(url, init); } finally { inFlight--; }
+    }) as typeof fetch;
+    try {
+      const names = ['1AC.docx', '1NC.docx', '2AC.docx', '2NC.docx', '1AR.docx', '2NR.docx', '2AR.docx'];
+      mock.seed('pa1234', 'Semis', names.map((name) => ({ name, bytes: `doc ${name}` })));
+      const r = (await h.invoke('falcon:sd-archive', wc, 'pa1234', 'Semis')) as { ok: boolean; value: { count: number; skipped: number } };
+      expect(r.ok).toBe(true);
+      expect(r.value).toMatchObject({ count: 7, skipped: 0 });
+    } finally { globalThis.fetch = realFetch; await done(); }
+  });
 });
