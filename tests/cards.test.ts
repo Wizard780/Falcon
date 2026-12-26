@@ -537,6 +537,37 @@ describe('the changes index', () => {
     }
   });
 
+  it('a changes index that can\'t be deleted (held open, on Windows) doesn\'t stop a full write, and isn\'t used after it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
+    const store = path.join(dir, 'index.bin'), names = ['A', 'B', 'C'];
+    const write = async (n: string, tag: string, t: number) => {
+      const p = path.join(dir, `${n}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`]]).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    for (const n of names) await write(n, `First ${n}`, 1000);
+    let order = [...names];
+    const list = async () => order.map((n) => path.join(dir, `${n}.docx`)).map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs }));
+    const idx = createCardIndex(store, list);
+    await idx.scan();
+    await write('B', 'Second B', 2000);
+    await idx.scan();
+    expect(fs.existsSync(CS.changesFile(store))).toBe(true);
+    // the big index's files in another order, and a save: a full write; deleting the old changes index fails
+    order = ['C', 'B', 'A'];
+    await write('B', 'Third B', 3000);
+    const rmSync = fs.rmSync;
+    (fs as { rmSync: unknown }).rmSync = (p: string, ...rest: unknown[]) => { if (String(p).endsWith('.changes')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); return (rmSync as (...a: unknown[]) => void)(p, ...rest); };
+    try { await idx.scan(); } finally { (fs as { rmSync: unknown }).rmSync = rmSync; }
+    expect(fs.existsSync(CS.changesFile(store))).toBe(true); // still there, but made for the big index before
+    const tags = async (i: typeof idx) => (await i.search('cite 20')).hits.map((h: { tag: string }) => h.tag).sort();
+    expect(idx.status()).toMatchObject({ files: 3, cards: 3 });
+    expect(await tags(idx)).toEqual(['First A', 'First C', 'Third B']);
+    expect(await tags(createCardIndex(store, list))).toEqual(['First A', 'First C', 'Third B']);
+    expect(fs.existsSync(CS.changesFile(store))).toBe(false); // gone once it could be
+    fs.rmSync(dir, { recursive: true });
+  });
+
   it('a saved file writes a small index, not the whole card index again', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
     const store = path.join(dir, 'index.bin'), paths: string[] = [];

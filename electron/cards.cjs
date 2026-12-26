@@ -30,7 +30,7 @@ const STAT_CONCURRENCY = 32;
 const WAVE_SIZE = 2048;
 // changed files go into a small index beside the big one (see card-search.cjs) while that and the big one's cards it
 // replaces stay under this many cards, or a 256th of the big one's: each search looks through it too, so it stays a
-// small part of the work (a big backfile is written again every ~90 saved files)
+// small part of the work (a big backfile is written again every ~45 saved files)
 const CHANGES_MIN = 1024;
 
 // A worker that dies (out of memory on a huge file, or any crash) is replaced: its batch is tried again one file at a time,
@@ -183,7 +183,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     // whether or not the rename goes through (something may hold the file on Windows), open what's there now
     try {
       fs.renameSync(tmp, storeFile);
-      fs.rmSync(CS.changesFile(storeFile), { force: true });
+      CS.dropChanges(storeFile);
     } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = CS.openAll(storeFile); }
   }
 

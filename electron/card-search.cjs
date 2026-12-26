@@ -758,12 +758,15 @@ function openChanges(base) {
   }
 }
 
+/** Deletes `file`'s changes index, if it can (one left behind is no harm: it's for another big index, so unused). */
+function dropChanges(file) { try { fs.rmSync(changesFile(file), { force: true }); } catch { /* held open (Windows) */ } }
+
 /** Index `file` with its changes index when it has a good one (one that isn't is deleted), or null (see open). */
 function openAll(file) {
   const base = open(file);
   if (!base) return null;
   const both = openChanges(base);
-  if (!both) fs.rmSync(changesFile(file), { force: true });
+  if (!both) dropChanges(file);
   return both ?? base;
 }
 
@@ -1207,4 +1210,4 @@ function top(xs, limit, keys) {
   return out;
 }
 
-module.exports = { open, openAll, openChanges, changesFile, writeChanges, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, cardsIn, counts, ordinal, fileOf, filePath, fileList, hash, tune };
+module.exports = { open, openAll, openChanges, changesFile, dropChanges, writeChanges, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, cardsIn, counts, ordinal, fileOf, filePath, fileList, hash, tune };
