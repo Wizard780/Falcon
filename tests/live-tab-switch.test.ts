@@ -6,7 +6,7 @@ import { Plugin, TextSelection, type EditorState } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { LoroDoc, LoroMap, LoroText } from 'loro-crdt';
-import { loroSyncPluginKey } from 'loro-prosemirror';
+import { loroSyncPluginKey, loroUndoPluginKey } from 'loro-prosemirror';
 import { insertIntoSpeech } from '../src/editor/speech';
 import { createState, createView, swapState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
@@ -131,6 +131,25 @@ describe('a live doc shown again', () => {
     await flush(A, B);
     same(A, B);
     expect(B.view.state.doc.textContent).toContain('kept ');
+  });
+
+  it("a fix a plugin makes to an undo's result isn't written at once: redo still works, as on main", async () => {
+    // as fixTables squaring up a table an undo left ragged: a change appended to the undo's own, while it's undoing
+    const fixer = new Plugin({
+      appendTransaction: (trs, _old, state) => (loroUndoPluginKey.getState(state)?.isUndoing.current && trs.some((t) => t.docChanged) && !state.doc.lastChild!.textContent.endsWith('fixed')
+        ? state.tr.insertText(' fixed', state.doc.content.size - 1) : null),
+    });
+    const { A, B } = await pair(doc0(20), true, [fixer]);
+    B.view.dispatch(B.view.state.tr.insertText('back ', 30));
+    await flush(A, B);
+    await tick(600);
+    undo(B.view.state, B.view.dispatch, B.view);
+    await tick(); await tick();
+    expect(B.view.state.doc.textContent).not.toContain('back ');
+    expect(redo(B.view.state, B.view.dispatch, B.view)).toBe(true); // nothing new was written, so the redo is still there
+    await flush(A, B);
+    expect(A.view.state.doc.textContent).toContain('back ');
+    expect(B.view.state.doc.textContent).toContain('back ');
   });
 
   it('switched away in the same tick as a key typed right after an undo: back, the doc is as Loro has it', async () => {
