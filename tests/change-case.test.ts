@@ -4,11 +4,13 @@ import { AllSelection, EditorState, TextSelection, type Selection, type Transact
 import { redo, undo } from 'prosemirror-history';
 import { CellSelection } from 'prosemirror-tables';
 import { ReplaceStep, Step, type ReplaceStep as RS } from 'prosemirror-transform';
-import { createState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
 import { toggleCase } from '../src/editor/commands';
 import { MultiSelection } from '../src/editor/multi';
 import { ReplaceRangesStep } from '../src/editor/replace-ranges-step';
+import { createState, createView } from '../src/editor/editor';
+import { replaceOne, setQuery } from '../src/editor/find';
+import type { EditorView } from 'prosemirror-view';
 import { replayJournal } from '../src/editor/version-history';
 
 const M = schema.marks;
@@ -120,6 +122,14 @@ const same = (a: PMNode, b: PMNode) => { if (!a.eq(b)) expect(a.toJSON()).toEqua
 /** A state with the editor's every plugin and history, after `tr`: undo and redo work on it as in the app. */
 const after = (s: EditorState, tr: Transaction) => s.apply(tr);
 const step = (s: EditorState, cmd: typeof undo) => { let out = s; cmd(s, (t) => { out = s.apply(t); }); return out; };
+/** Where every position of the doc goes through `cmd`'s transaction, from either side. */
+const mapsOf = (s: EditorState, cmd: typeof undo) => {
+  let tr: Transaction | null = null;
+  cmd(s, (t) => { tr = t; });
+  const out: number[] = [];
+  for (let pos = 0; pos <= s.doc.content.size; pos++) out.push((tr! as Transaction).mapping.map(pos, -1), (tr! as Transaction).mapping.map(pos, 1));
+  return out;
+};
 
 describe('Shift-F3 in one step against the old one step per text node', () => {
   it('random docs, selections and cases: the same doc, selection, marks, undo, redo and journal', () => {
@@ -146,6 +156,11 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
       expect(sNew.storedMarks).toEqual(sOld.storedMarks);
       // undo, then redo, land in the same place
       const uNew = step(sNew, undo), uOld = step(sOld, undo);
+      // every position moves through undo and redo as it did: Find's matches, carets and peers' cursors ride on this
+      for (const [s, label] of t.docChanged ? [[sNew, 'undo'], [step(sNew, undo), 'redo']] as const : []) {
+        const o = mapsOf(label === 'undo' ? sOld : step(sOld, undo), label === 'undo' ? undo : redo), n = mapsOf(s, label === 'undo' ? undo : redo);
+        expect(n, `${label}, seed ${seed}`).toEqual(o);
+      }
       same(uNew.doc, uOld.doc);
       same(uNew.doc, s0.doc);
       expect(uNew.selection.toJSON()).toEqual(uOld.selection.toJSON());
@@ -165,6 +180,19 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
         expect(n.selection.toJSON(), `${name}, seed ${seed}`).toEqual(o.selection.toJSON());
       }
       same(step(typeAt(sNew), undo).doc, step(typeAt(sOld), undo).doc);
+      // typing just before or just after the selection, then Shift-F3, or the other way round: one undo lands as it did
+      const typeBefore = (s: EditorState) => s.apply(s.tr.insertText('q', s.selection.from));
+      for (const type of [typeBefore, typeAt]) {
+        const pairs: [EditorState, EditorState, string][] = [[type(sOld), type(sNew), 'press, type']];
+        if (!type(s0).selection.empty) pairs.push([pressOld(type(s0)), pressNew(type(s0)), 'type, press']);
+        for (const [o, n, name] of pairs) {
+          const where = `${name} ${type === typeAt ? 'after' : 'before'}, seed ${seed}`;
+          expect(mapsOf(n, undo), where).toEqual(mapsOf(o, undo));
+          const uo = step(o, undo), un = step(n, undo);
+          same(un.doc, uo.doc);
+          expect(un.selection.toJSON(), where).toEqual(uo.selection.toJSON());
+        }
+      }
       // the version history and crash journal replay it from JSON
       const json = JSON.parse(JSON.stringify(t.steps.map((x) => x.toJSON())));
       for (const j of json) expect(Step.fromJSON(schema, j).toJSON()).toEqual(j);
@@ -213,7 +241,41 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
   });
 });
 
+describe('Find after Shift-F3 and undo', () => {
+  it('Replace takes the same match as before: undo moves a match inside the changed text as one run, not node by node', () => {
+    const b = M.bold.create();
+    const doc = () => schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, Array.from({ length: 9 }, (_, i) => schema.text('abc ', i % 2 ? [b] : [])))]);
+    const replaced = (press: (v: EditorView) => void) => {
+      const view = createView(document.createElement('div'), () => {}, createState(doc()));
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      press(view);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5))); // the caret moved after it
+      setQuery(view, 'abc');
+      undo(view.state, view.dispatch);
+      replaceOne(view, 'X');
+      const text = view.state.doc.textContent;
+      view.destroy();
+      return text;
+    };
+    const old = replaced((v) => v.dispatch(oldToggleCase(v.state, [{ from: 1, to: v.state.doc.content.size - 1 }])!));
+    expect(replaced((v) => toggleCase(v.state, v.dispatch))).toBe(old);
+  });
+});
+
 describe('Shift-F3 on a big selection', () => {
+  it('one long paragraph of touching runs: still a few steps, and undo and redo move every position as before', () => {
+    const b = M.bold.create();
+    let s = createState(schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, Array.from({ length: 1000 }, (_, i) => schema.text('war ', i % 2 ? [b] : [])))]));
+    s = s.apply(s.tr.setSelection(new AllSelection(s.doc)));
+    let tr: Transaction | null = null;
+    toggleCase(s, (t) => { tr = t; });
+    const t = tr! as Transaction, old = oldToggleCase(s, [{ from: 0, to: s.doc.content.size }])!;
+    same(t.doc, old.doc);
+    expect(t.steps.length).toBe(3); // past 64 touching parts the run goes on in the joining step, and the last is its own
+    const sNew = s.apply(t), sOld = s.apply(old);
+    expect(mapsOf(sNew, undo)).toEqual(mapsOf(sOld, undo));
+    expect(mapsOf(step(sNew, undo), redo)).toEqual(mapsOf(step(sOld, undo), redo));
+  });
   it('makes a step or two, not one per text node, and undoes in one', () => {
     // three text nodes a paragraph, so 6,000 nodes change
     const paras = Array.from({ length: 2000 }, (_, i) => schema.nodes.paragraph.create(null, [schema.text(`line ${i} `), schema.text('of the', [M.underline.create()]), schema.text(' file')]));
@@ -224,7 +286,7 @@ describe('Shift-F3 on a big selection', () => {
     const t = tr! as Transaction;
     const parts = t.steps.reduce((n, x) => n + (x instanceof ReplaceRangesStep ? x.parts.length : 1), 0);
     expect(parts).toBe(6000);
-    expect(t.steps.length).toBe(3); // the first and the last on their own, and one for all between
+    expect(t.steps.length).toBe(5); // the first on its own, one for the middle, and the last paragraph's three touching parts
     const s1 = s.apply(t);
     expect(s1.doc.child(1999).textContent).toBe('LINE 1999 OF THE FILE');
     same(step(s1, undo).doc, s.doc);
