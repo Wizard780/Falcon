@@ -25,6 +25,7 @@ const ACROSS = 64; // the page's margin, both sides, when it first fits the widt
 type Page = {
   el: HTMLDivElement; page: PDFPageProxy; w: number; h: number; // w and h in points
   runs: TextItem[]; layer: TextLayer; canvas: HTMLCanvasElement | null; painted: number; task: RenderTask | null; taskScale: number;
+  textScale: number; // the zoom its text layer is sized for: pages far from the window keep an old one until they come near
 };
 type Found = { page: number; hit: Hit };
 
@@ -109,6 +110,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
           const s = scaleRef.current; // a zoom while it loads: later pages take it
           el.style.width = `${vp.width * s * CSS_PX}px`;
           el.style.height = `${vp.height * s * CSS_PX}px`;
+          el.style.setProperty('--total-scale-factor', String(s * CSS_PX));
           const text = document.createElement('div');
           text.className = 'textLayer';
           el.append(text);
@@ -118,8 +120,8 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
           await layer.render();
           if (dead) return;
           const runs = content.items.filter((i): i is TextItem => 'str' in i);
-          pages.current.push({ el, page, w: vp.width, h: vp.height, runs, layer, canvas: null, painted: 0, task: null, taskScale: 0 });
-          if (scaleRef.current !== s) fit(pages.current.at(-1)!, scaleRef.current); // zoomed while this page was reading
+          pages.current.push({ el, page, w: vp.width, h: vp.height, runs, layer, canvas: null, painted: 0, task: null, taskScale: 0, textScale: s });
+          if (scaleRef.current !== s) { fit(pages.current.at(-1)!, scaleRef.current); textFit(pages.current.at(-1)!); } // zoomed while this page was reading
           io.current?.observe(el);
         }
         setLoaded(true);
@@ -138,7 +140,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     io.current = new IntersectionObserver((es) => {
       for (const e of es) {
         const n = Number((e.target as HTMLElement).dataset.page) - 1;
-        if (e.isIntersecting) { visible.current.add(n); paint(n); } else { visible.current.delete(n); unpaint(n); }
+        if (e.isIntersecting) { visible.current.add(n); if (pages.current[n]) textFit(pages.current[n]); paint(n); } else { visible.current.delete(n); unpaint(n); }
       }
     }, { root: scroller.current, rootMargin: '100% 0px' });
     for (const p of pages.current) io.current.observe(p.el);
@@ -149,6 +151,25 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     p.el.style.width = `${p.w * s * CSS_PX}px`;
     p.el.style.height = `${p.h * s * CSS_PX}px`;
     p.layer.update({ viewport: p.page.getViewport({ scale: s * CSS_PX }) });
+  };
+  // A page's text is sized by its own --total-scale-factor, set only near the window. Set on the column, every zoom
+  // restyled every page's text (94,000 pieces at 551 pages: most of a second), nearly all of it off screen. It all
+  // stays in the page for Find, Select All and screen readers; a far page catches up when it scrolls near.
+  const textFit = (p: Page) => {
+    if (p.textScale === scaleRef.current) return;
+    p.textScale = scaleRef.current;
+    p.el.style.setProperty('--total-scale-factor', String(p.textScale * CSS_PX));
+  };
+  // the pages within a window's height of the window, as the drawing's IntersectionObserver counts near
+  const textFitNear = () => {
+    const sc = scroller.current, ps = pages.current;
+    if (!sc || !ps.length) return;
+    const view = sc.getBoundingClientRect(), top = view.top - sc.clientHeight, bottom = view.bottom + sc.clientHeight;
+    let lo = 0, hi = ps.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ps[mid].el.getBoundingClientRect().bottom < top) lo = mid + 1; else hi = mid; }
+    const near: Page[] = [];
+    for (let i = lo; i < ps.length && ps[i].el.getBoundingClientRect().top <= bottom; i++) near.push(ps[i]);
+    for (const p of near) textFit(p); // after every read, so the reads don't each lay out again
   };
   // ---- zoom: the page boxes and text resize now, the pixels redraw behind them, the same spot stays in view ----
   const zoomTo = useCallback((next: number) => {
@@ -161,6 +182,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     for (const p of pages.current) fit(p, next);
     sc.scrollTop = mid * sc.scrollHeight - sc.clientHeight / 2;
     sc.scrollLeft = midX * sc.scrollWidth - sc.clientWidth / 2;
+    textFitNear();
     for (const n of visible.current) paint(n);
   }, [paint]);
   const step = (dir: 1 | -1) => {
@@ -173,6 +195,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
   const onScroll = () => {
     const sc = scroller.current;
     if (!sc) return;
+    textFitNear(); // before the frame paints, so a page scrolled to never shows its selection or Find marks at an old zoom
     const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
     const ps = pages.current;
     let lo = 0, hi = ps.length - 1;
@@ -222,6 +245,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
   const show = (i: number) => {
     const f = hits[i], sc = scroller.current;
     if (!f || !sc) return;
+    textFit(pages.current[f.page]); // measured where it is now, not at the zoom it was last near at
     const box = range(f).getBoundingClientRect(), view = sc.getBoundingClientRect();
     if (box.top < view.top + 60 || box.bottom > view.bottom - 40) sc.scrollTop += box.top - view.top - sc.clientHeight / 3;
     if (box.left < view.left || box.right > view.right) sc.scrollLeft += box.left - view.left - sc.clientWidth / 3;
@@ -300,7 +324,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
         </div>
       )}
       <div ref={scroller} className="pv-scroll" tabIndex={-1} onScroll={onScroll}>
-        {err ? <p className="pv-err">{err}</p> : <div ref={host} className="pv-col" style={{ '--total-scale-factor': scale * CSS_PX } as React.CSSProperties} />}
+        {err ? <p className="pv-err">{err}</p> : <div ref={host} className="pv-col" />}
       </div>
     </section>
   );
