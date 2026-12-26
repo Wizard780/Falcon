@@ -337,7 +337,7 @@ describe('HistoryManager toggle, crash recovery, and transaction performance', (
       mgr.destroy();
       mgr = new HistoryManager();
       const hit = await mgr.onOpen(2, disk, info);
-      expect(hit?.appliedSteps).toBe(changed * 3 + 1); // each paragraph the format, undo and redo touched, and the typing
+      expect(hit?.appliedSteps).toBe(changed + 3); // each paragraph the format touched; the undo and the redo, each one run of them; the typing
       const back = await mgr.loadVersion(hit!.docKey, hit!.version.id);
       expect(back!.doc.toJSON()).toEqual(view.state.doc.toJSON());
     } finally { view.destroy(); }

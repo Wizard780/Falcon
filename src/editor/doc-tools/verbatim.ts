@@ -13,7 +13,7 @@ import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import type { Command } from 'prosemirror-state';
 import { ReplaceStep } from 'prosemirror-transform';
 import { isReading } from '../read';
-import { stepParts } from '../replace-ranges-step';
+import { replaceBlocks } from '../replace-ranges-step';
 import { schema, type ParaStyle } from '../schema';
 
 const M = schema.marks;
@@ -212,7 +212,7 @@ export const autoFormatVerbatim: Command = (state, dispatch) => {
   doc.forEach((old, pos, i) => { if (out[i] !== old) parts.push(new ReplaceStep(pos, pos + old.nodeSize, new Slice(Fragment.from(out[i]), 0, 0))); });
   if (!parts.length) return false;
   const tr = state.tr;
-  stepParts(tr, parts);
+  replaceBlocks(tr, parts);
   dispatch?.(tr.scrollIntoView());
   return true;
 };
