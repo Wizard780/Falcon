@@ -1906,6 +1906,8 @@ export function App() {
     const name = typeof p.name === 'string' && p.name ? p.name[0].toUpperCase() + p.name.slice(1) : 'An app';
     if (kind === 'ping') return { hasActiveDoc: !!viewRef.current };
     if (kind === 'docs') return { docs: docsRef.current.map((d) => ({ target: target(d), title: d.meta.name || 'Untitled', focusedWindow: d.id === activeRef.current, isSpeech: d.id === speechRef.current })) };
+    // everything after reads or edits a doc, or asks them something: a joiner's preview over the page goes first, as for a key
+    if (live.previewing()) live.dismiss();
     if (kind === 'consent') {
       if (askRef.current) return { answer: null }; // another question is up: it asks again next time
       return new Promise((resolve) => {
@@ -1932,7 +1934,6 @@ export function App() {
     }
     const fromWindow = kind === 'speech-send';
     if (kind !== 'insert' && !fromWindow) return { ok: false, error: 'bad-request' };
-    if (live.previewing()) live.dismiss(); // the doc it goes into is shown before it does
     const want = typeof p.target === 'string' ? p.target : null;
     // no target: the speech doc, else the doc on screen (CardMirror's fallback is the focused doc)
     const doc = want ? docsRef.current.find((d) => target(d) === want) : docsRef.current.find((d) => d.id === speechRef.current) ?? docsRef.current.find((d) => d.id === activeRef.current);

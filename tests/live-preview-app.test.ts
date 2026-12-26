@@ -196,6 +196,22 @@ describe('while a preview shows, nothing reaches the doc hidden under it', { tim
     expect(app.text()).toContain('LINKED CARD');
   });
 
+  it('a linked app asking to send cards: the preview goes first, so the question is seen', async () => {
+    let ask: ((kind: string, p: Record<string, unknown>) => Promise<unknown>) | undefined;
+    const { app, preview } = await previewShowing({ onBridge: (f: typeof ask) => { ask = f; return () => {}; } });
+    void ask!('consent', { name: 'plugin' });
+    await app.act(() => {}, 200);
+    expect(document.body.textContent).toContain('Let Plugin send cards to Falcon?');
+    expect(preview()).toBeNull();
+  });
+
+  it('a linked app showing a card in the doc open here: the preview goes first', async () => {
+    let ask: ((kind: string, p: Record<string, unknown>) => Promise<unknown>) | undefined;
+    const { app, preview } = await previewShowing({ onBridge: (f: typeof ask) => { ask = f; return () => {}; } });
+    await app.act(async () => { await ask!('shown', { path: '/nowhere.docx', card: { tag: 'PRIVATE TEXT', ordinal: 0, file: 'Untitled' } }); }, 200);
+    expect(preview()).toBeNull();
+  });
+
   it('a file dropped on the window: the preview goes before it lands', async () => {
     const { app, preview } = await previewShowing();
     await app.act(() => { window.dispatchEvent(new Event('dragenter', { bubbles: true })); }, 50);
