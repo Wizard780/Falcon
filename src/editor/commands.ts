@@ -1,11 +1,15 @@
-import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Mark, type MarkType, type Node as PMNode } from 'prosemirror-model';
+import { ReplaceStep } from 'prosemirror-transform';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
+import { lookupsFor, viaProseMirror, type Lookups } from './locate';
 import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
+import { replaceEach, ReplaceRangesStep } from './replace-ranges-step';
+import { MultiSelection, normalize } from './multi';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -59,7 +63,7 @@ function targetRanges(state: EditorState, fallback: 'word' | 'none'): Range[] {
 }
 
 /** Calls fn for each text node slice inside the ranges, with its paragraph, until `done` says to skip the rest. */
-function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode) => void, done = () => false) {
+function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode, pos: number) => void, done = () => false) {
   // ranges in order (nearly always): one walk, not one from the top of the doc for each
   if (ranges.length > 1 && ranges.every((r, i) => !i || r.from >= ranges[i - 1].to)) {
     let i = 0;
@@ -68,7 +72,7 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
       const end = pos + node.nodeSize;
       while (i < ranges.length && ranges[i].to <= pos) i++;
       if (i === ranges.length || ranges[i].from >= end) return false;
-      if (node.isText && parent) for (let k = i; k < ranges.length && ranges[k].from < end; k++) fn(node, Math.max(ranges[k].from, pos), Math.min(ranges[k].to, end), parent);
+      if (node.isText && parent) for (let k = i; k < ranges.length && ranges[k].from < end; k++) fn(node, Math.max(ranges[k].from, pos), Math.min(ranges[k].to, end), parent, pos);
       return true;
     });
     return;
@@ -76,7 +80,7 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
   for (const { from, to } of ranges) {
     if (!done()) doc.nodesBetween(from, to, (node, pos, parent) => {
       if (done()) return false;
-      if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent);
+      if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent, pos);
       return true;
     });
   }
@@ -84,10 +88,10 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
 
 /** Splits ranges so heading paragraphs are dropped (used by Cite when a selection mixes headings and body). */
 function withoutHeadings(doc: PMNode, ranges: Range[]): Range[] {
-  const out: Range[] = [];
+  const out: Range[] = [], L = lookupsFor(ranges.length);
   let hasBody = false;
   for (const { from, to } of ranges) {
-    doc.nodesBetween(from, to, (node, pos) => {
+    L.nodesBetween(doc, from, to, (node, pos) => {
       if (!node.isTextblock) return true;
       if (!isHeading(node)) {
         hasBody = true;
@@ -104,10 +108,11 @@ const isWS = (c: string) => /\s/.test(c);
 
 /** Drop whitespace at the edges of each range: F8/F9/F10 never mark the spaces around a selection. */
 function trimRanges(doc: PMNode, ranges: Range[]): Range[] {
+  const L = lookupsFor(ranges.length);
   return ranges
     .map(({ from, to }) => {
-      while (from < to && isWS(doc.textBetween(from, from + 1, '\n', '\n') || 'x')) from++;
-      while (to > from && isWS(doc.textBetween(to - 1, to, '\n', '\n') || 'x')) to--;
+      while (from < to && isWS(L.textBetween(doc, from, from + 1, '\n', '\n') || 'x')) from++;
+      while (to > from && isWS(L.textBetween(doc, to - 1, to, '\n', '\n') || 'x')) to--;
       return { from, to };
     })
     .filter((r) => r.from < r.to);
@@ -120,14 +125,14 @@ const toggleRanges = (doc: PMNode, picked: Range[]) => {
 };
 
 /** Underline cut into the middle of emphasis also takes the emphasized spaces next to it, so no box ends on a space. */
-function growOverEmphasizedSpace(doc: PMNode, r: Range): Range {
+function growOverEmphasizedSpace(doc: PMNode, r: Range, L: Lookups = viaProseMirror): Range {
   let { from, to } = r;
   const emphSpace = (pos: number) => {
     if (pos < 0 || pos >= doc.content.size) return false;
-    const $p = doc.resolve(pos + 1);
-    if ($p.parent !== doc.resolve(pos).parent) return false;
-    const ch = doc.textBetween(pos, pos + 1, '\n', '\n');
-    return isWS(ch || 'x') && !!M.emphasis.isInSet(doc.resolve(pos + 1).marks());
+    const $p = L.resolve(doc, pos + 1);
+    if ($p.parent !== L.resolve(doc, pos).parent) return false;
+    const ch = L.textBetween(doc, pos, pos + 1, '\n', '\n');
+    return isWS(ch || 'x') && !!M.emphasis.isInSet(L.resolve(doc, pos + 1).marks());
   };
   while (emphSpace(from - 1)) from--;
   while (emphSpace(to)) to++;
@@ -171,8 +176,9 @@ export function toggleCharMark(type: MarkType, opts: { fallback?: 'word' | 'none
       const off = type === M.underline && pref(P.styleOffClears) ? [type, ...OFF_CLEARS] : [type];
       return finish(state, bulkMarks(state.tr, picked.flatMap((r) => strip(r, off))), dispatch);
     }
+    const L = lookupsFor(ranges.length);
     const edits = ranges.flatMap((r): MarkEdit[] => {
-      if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r);
+      if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r, L);
       return [{ ...r, mark: type.create(), add: true }, ...(named ? strip(r, STYLE_CLEARS) : [])];
     });
     return finish(state, bulkMarks(state.tr, edits), dispatch);
@@ -250,9 +256,9 @@ export const clearFormatting: Command = (state, dispatch) => {
     if (!$f.depth) return false;
     ranges = [{ from: $f.start(), to: $f.end() }];
   }
-  const plain = new Map<number, PMNode>();
+  const plain = new Map<number, PMNode>(), L = lookupsFor(ranges.length);
   for (const r of ranges) {
-    state.doc.nodesBetween(r.from, r.to, (node, pos) => {
+    L.nodesBetween(state.doc, r.from, r.to, (node, pos) => {
       if (!node.isTextblock) return true;
       const whole = r.from <= pos + 1 && r.to >= pos + 1 + node.content.size;
       if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) plain.set(pos, node);
@@ -268,10 +274,10 @@ export const clearFormatting: Command = (state, dispatch) => {
 /** Paragraphs touched by the selection, as [node, pos] pairs. */
 export function selectedParas(state: EditorState): [PMNode, number][] {
   const out: [PMNode, number][] = [];
-  const seen = new Set<number>();
+  const seen = new Set<number>(), L = lookupsFor(state.selection.ranges.length);
   // every stretch of a multi-selection, not just the last one
   for (const r of state.selection.ranges) {
-    state.doc.nodesBetween(r.$from.pos, r.$to.pos, (node, pos) => {
+    L.nodesBetween(state.doc, r.$from.pos, r.$to.pos, (node, pos) => {
       if (node.isTextblock) { if (!seen.has(pos)) { seen.add(pos); out.push([node, pos]); } return false; }
       return true;
     });
@@ -454,21 +460,22 @@ export const toggleCase: Command = (state, dispatch) => {
     const out = isUpper ? (wordStart ? c.toUpperCase() : c.toLowerCase()) : isTitle ? c.toLowerCase() : c.toUpperCase();
     return out.length === 1 ? out : c;
   };
-  const tr = state.tr;
+  // conv keeps every length, so all the parts count positions in the doc as it is now
+  const parts: ReplaceStep[] = [];
   for (const r of ranges) {
     let prev = r.from > 0 ? state.doc.textBetween(r.from - 1, r.from, ' ', ' ') : ' ';
     let line: PMNode | null = null;
-    eachText(state.doc, [r], (node, from, to, para) => {
+    eachText(state.doc, [r], (node, from, to, para, pos) => {
       // a new paragraph starts a new word
       if (line && para !== line) prev = ' ';
       line = para;
-      const piece = state.doc.textBetween(from, to);
+      const piece = node.text!.slice(from - pos, to - pos);
       let out = '';
       for (const c of piece) { out += conv(c, prev === '' || /[\s\-–—"“([‘]/.test(prev)); prev = c; }
-      if (out !== piece) tr.replaceWith(from, to, schema.text(out, node.marks));
+      if (out !== piece) parts.push(new ReplaceStep(from, to, new Slice(Fragment.from(schema.text(out, node.marks)), 0, 0)));
     });
   }
-  return finish(state, tr, dispatch);
+  return finish(state, replaceEach(state.tr, parts), dispatch);
 };
 
 /**
@@ -496,9 +503,11 @@ export function condense(mode: CondenseMode): Command {
     if (!paras.length) return false;
     if (!dispatch) return true; // the menus only ask if it can run
 
-    const tr = state.tr;
-    // collapse whitespace inside each paragraph; paragraphs last to first, and edits within one last to first,
-    // so every offset still points at the original text (line breaks count as one placeholder char)
+    // Collapse whitespace inside each paragraph; paragraphs last to first, and edits within one last to first, so every
+    // offset still points at the original text (line breaks count as one placeholder char). Each edit is the step
+    // insertText or delete made (see putSpaces).
+    const tr = state.tr, spaces: ReplaceStep[] = [];
+    let stored = state.storedMarks, typed = false; // insertText took stored marks only for the very first edit, if that typed
     for (const [node, pos] of [...paras].reverse()) {
       const text = node.textBetween(0, node.content.size, undefined, '\uFFFC');
       const edits: [number, number, string][] = [];
@@ -510,11 +519,20 @@ export function condense(mode: CondenseMode): Command {
         if (e) e[2] = ''; else edits.push([trail.index!, text.length, '']);
       }
       edits.sort((x, y) => y[0] - x[0]);
+      // the paragraph as those edits leave it, each edit's marks read off it as insertText read them off the doc
+      let now = node;
       for (const [a, b, rep] of edits) {
-        const from = pos + 1 + a, to = pos + 1 + b;
-        rep ? tr.insertText(rep, from, to) : tr.delete(from, to);
+        const slice = rep ? new Slice(Fragment.from(schema.text(rep, stored ?? now.resolve(a).marksAcross(now.resolve(b)))), 0, 0) : Slice.empty;
+        if (rep) typed = true;
+        spaces.push(new ReplaceStep(pos + 1 + a, pos + 1 + b, slice));
+        stored = null;
+        now = now.replace(a, b, slice);
       }
     }
+    putSpaces(tr, spaces);
+    // insertText also collapsed a selection that ended where its text did
+    const sel = typed ? selectionAfter(state, spaces, tr.doc) : null;
+    if (sel && !sel.eq(tr.selection)) tr.setSelection(sel);
     if (mode !== 'integrity') {
       // join consecutive paragraphs, last to first; never across a heading that sits between them
       const mapped = paras.map(([, pos]) => tr.mapping.map(pos));
@@ -533,6 +551,65 @@ export function condense(mode: CondenseMode): Command {
     }
     return finish(state, tr, dispatch);
   };
+}
+
+/** A ReplaceRangesStep holds at most this many (its map's recovery token keeps the index in 16 bits). */
+const PER_STEP = 16_384;
+
+/**
+ * tr.step for each of `parts` (made last to first, none touching): the same doc, mapping and undo, but a long card's
+ * middle ones in one step, since each step of its own copies the doc's whole list of paragraphs. The first and the last
+ * stay plain steps, so typing beside them joins their undo as before. Not replaceEach: its steps tell the history to
+ * join their undo with the next one's, and plain steps that don't touch never joined (undo after an edit outside the
+ * history then put the caret elsewhere).
+ */
+function putSpaces(tr: Transaction, parts: readonly ReplaceStep[]) {
+  if (parts.length <= 8) { for (const p of parts) tr.step(p); return; }
+  tr.step(parts[0]);
+  // sorted, and the chunk furthest on first: the same order as one step each
+  const middle = parts.slice(1, -1).reverse();
+  for (let i = middle.length; i > 0; i -= PER_STEP) tr.step(new ReplaceRangesStep(middle.slice(Math.max(0, i - PER_STEP), i)));
+  tr.step(parts[parts.length - 1]);
+}
+
+/**
+ * The selection after `edits` (steps in the order made, each counted in the doc as it was then), as insertText left it:
+ * each one with text read the selection, which settles a MultiSelection's stretches, and left a caret where it ended at
+ * the end of the text put in. Null where it simply maps through the edits, as the transaction's own does.
+ */
+function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: PMNode): Selection | null {
+  const sel = state.selection;
+  let spans = sel instanceof MultiSelection ? sel.spans : null;
+  if (!spans && !(sel instanceof TextSelection)) return null; // whole doc, a picture or table cells never end at typed text
+  let { anchor, head } = sel, size = state.doc.content.size, caret = false, settledAt = -1;
+  for (const [k, e] of edits.entries()) {
+    const map = e.getMap();
+    if (spans) spans = spans.map((s) => ({ from: map.map(s.from, 1), to: map.map(s.to, -1) }));
+    else { anchor = map.map(anchor); head = map.map(head); }
+    size += e.slice.size - (e.to - e.from);
+    if (caret || !e.slice.size) continue;
+    if (spans) {
+      const clean = normalize(spans, size);
+      if (clean.length > 1) spans = clean;
+      else {
+        [anchor, head] = clean.length ? [clean[0].from, clean[0].to] : [Math.min(spans[spans.length - 1]?.from ?? 1, size), Math.min(spans[spans.length - 1]?.from ?? 1, size)];
+        spans = null;
+        settledAt = k;
+      }
+    }
+    if ((spans || anchor !== head) && (spans ? spans[0].to : Math.max(anchor, head)) === e.from + e.slice.size) {
+      anchor = head = spans ? spans[0].to : Math.max(anchor, head);
+      spans = null;
+      caret = true;
+    }
+  }
+  if (spans) return MultiSelection.create(doc, spans);
+  if (sel instanceof TextSelection && !caret) return null;
+  // stretches settled into a TextSelection by the very last step stay as made: nothing after it mapped them
+  if (!caret && settledAt === edits.length - 1) return TextSelection.create(doc, anchor, head);
+  // TextSelection.map
+  const $head = doc.resolve(head), $anchor = doc.resolve(anchor);
+  return $head.parent.inlineContent ? new TextSelection($anchor.parent.inlineContent ? $anchor : $head, $head) : Selection.near($head);
 }
 
 /** F3 and the Card menu's Condense: the condense Settings picks. */

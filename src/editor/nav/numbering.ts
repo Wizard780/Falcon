@@ -2,6 +2,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { Plugin, PluginKey, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { AttrStep, ReplaceStep } from 'prosemirror-transform';
 import { isMarkStep } from '../bulk-marks';
+import { ReplaceRangesStep } from '../replace-ranges-step';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { headAtCursor, levelOf } from './sections';
 import { drawnBlocks, startsOf, topIndex, topSet } from '../window';
@@ -125,15 +126,21 @@ const ghosts = new WeakMap<PMNode, NumMark>();
 function revive(tr: Transaction, out: Map<number, NumMark>): boolean {
   let found = false;
   tr.steps.forEach((step, i) => {
-    if (!(step instanceof ReplaceStep) || step.slice.openStart || !step.slice.content.childCount) return;
-    const after = tr.mapping.slice(i + 1);
-    step.slice.content.forEach((n, o) => {
-      const m = ghosts.get(n);
-      if (!m) return;
-      const p = after.map(step.from + o, 1);
-      const index = topIndex(tr.doc, p);
-      if (index >= 0 && tr.doc.child(index) === n && !out.has(p)) { out.set(p, m); ghosts.delete(n); found = true; } // spent: a number removed after this stays removed
-    });
+    // undoing or redoing Auto-Format puts many paragraphs back in one step
+    const parts = step instanceof ReplaceRangesStep ? step.parts : step instanceof ReplaceStep ? [step] : [];
+    let shift = 0; // where the parts before this one in the same step moved it
+    for (const part of parts) {
+      const from = part.from + shift;
+      shift += part.slice.size - (part.to - part.from);
+      if (part.slice.openStart || !part.slice.content.childCount) continue;
+      part.slice.content.forEach((n, o) => {
+        const m = ghosts.get(n);
+        if (!m) return;
+        const p = tr.mapping.slice(i + 1).map(from + o, 1);
+        const index = topIndex(tr.doc, p);
+        if (index >= 0 && tr.doc.child(index) === n && !out.has(p)) { out.set(p, m); ghosts.delete(n); found = true; } // spent: a number removed after this stays removed
+      });
+    }
   });
   return found;
 }
