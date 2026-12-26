@@ -541,8 +541,10 @@ export const windowPlugin = new Plugin<Win>({
       wheelAt = t;
       wheelPx += e.type !== 'wheel' ? Infinity : Math.abs(w.deltaY) * (w.deltaMode === 1 ? 40 : w.deltaMode === 2 ? innerHeight : 1);
     };
+    // held: a press on the scroller outside the page (its scrollbar). The browser may not tell the page of its release,
+    // so a move with no button down or a key lets go too, and it counts only while the page keeps scrolling
     const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
-    const onUp = () => { held = false; };
+    const onUp = (e: Event) => { if (e.type !== 'pointermove' || !(e as PointerEvent).buttons) held = false; };
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -579,7 +581,7 @@ export const windowPlugin = new Plugin<Win>({
       // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
       const t = performance.now(), was = t < fastUntil;
       const step = Math.abs(y - lastY), wheel = t - wheelAt < FAST_MS && step <= wheelPx + h;
-      const fast = h > 0 && step >= h && (t - lastT < FAST_MS || was) && (held || wheel);
+      const fast = h > 0 && step >= h && (t - lastT < FAST_MS || was) && ((held && t - lastT < FAST_HOLD) || wheel);
       wheelPx = 0;
       if (fast) fastUntil = Infinity;
       measure();
@@ -593,7 +595,7 @@ export const windowPlugin = new Plugin<Win>({
       }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-    const inputs = [['wheel', onInput], ['touchmove', onInput], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onUp]] as const;
+    const inputs = [['wheel', onInput], ['touchmove', onInput], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onUp], ['pointermove', onUp], ['keydown', onUp]] as const;
     for (const [type, f] of inputs) document.addEventListener(type, f, { capture: true, passive: true });
     // the page changed height (typing, zoom, a new window width, another doc swapped in)
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon);

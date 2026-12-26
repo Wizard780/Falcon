@@ -684,6 +684,20 @@ describe('far paragraphs are empty placeholders', () => {
       // stopped: back to the few around the screen
       await new Promise((r) => setTimeout(r, 400));
       expect(drawn()).toEqual([108, 109, 110, 111, 112, 113]);
+      // a press on the scrollbar whose release the page never hears, then the mouse moves with no button down: the
+      // page's own jumps after aren't a drag
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      scrollTo(111 * tall + 1000);
+      document.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { buttons: 0 }));
+      scrollTo(120 * tall + 1000);
+      scrollTo(130 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+      // nor right after a key (a zoom, Find)
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      document.dispatchEvent(new Event('keydown', { bubbles: true }));
+      scrollTo(140 * tall + 1000);
+      scrollTo(150 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
