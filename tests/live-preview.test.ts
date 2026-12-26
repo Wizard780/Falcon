@@ -141,6 +141,14 @@ describe('a preview, made and read', () => {
     d.check();
   });
 
+  it('a picture named some other way the schema still reads (a type that is a list, not a string) shows nothing from it either', async () => {
+    const j = { type: 'doc', content: [{ type: ['paragraph'], content: [{ type: ['image'], attrs: { src: 'https://tracker.example/pixel.png', width: 10, height: 10 } }] }] };
+    const d = await decodePreview(await gz(te.encode(JSON.stringify(j))));
+    const srcs: string[] = [];
+    d?.descendants((n) => { if (n.type.name === 'image') srcs.push(n.attrs.src); });
+    expect(srcs.filter((s) => s !== BLANK_PICTURE)).toEqual([]);
+  });
+
   it("the session's schema id is the released one's: the preview tags aren't in it, so sessions with the released Falcon still run", () => {
     expect(SCHEMA_ID).toBe('1ovwbjd');
   });

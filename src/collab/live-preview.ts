@@ -69,7 +69,11 @@ export async function decodePreview(bytes: Uint8Array): Promise<PMNode | null> {
     for (const p of parts) { all.set(p, at); at += p.length; }
     const j = JSON.parse(td.decode(all)) as Json;
     if (!j || typeof j !== 'object' || j.type !== 'doc') return null;
-    const doc = repairDoc(PMNode.fromJSON(schema, blankPictures(j)));
+    let doc = repairDoc(PMNode.fromJSON(schema, j));
+    // pictures blanked in the doc as read, not in what came in: the schema reads names that aren't strings (['image'])
+    let pictures = false;
+    doc.descendants((n) => { if (n.type === schema.nodes.image && n.attrs.src !== BLANK_PICTURE) pictures = true; return !pictures; });
+    if (pictures) doc = PMNode.fromJSON(schema, blankPictures(doc.toJSON() as Json));
     doc.check();
     return doc.type === schema.topNodeType ? doc : null;
   } catch {
