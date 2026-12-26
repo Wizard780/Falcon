@@ -1,14 +1,17 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-// PdfView on a fake 300-page PDF, with a simple layout stub (pages stacked down a 900 px window), so a test can count
-// how many pages' text a zoom rescales. Every page's text layer stays in the page; a zoom used to restyle all of it.
-const N = 300;
+// PdfView on a fake PDF (300 pages unless a test says), with a simple layout stub (pages stacked down a 900 px window),
+// so a test can count how many pages' text a zoom rescales. Every page's text layer stays in the page; a zoom used to
+// restyle all of it. Idle slices (requestIdleCallback) are queued and run when a test says, so it sees each step.
+const pdf = vi.hoisted(() => ({ n: 300 }));
+let N = 300;
+const idle: (((d: IdleDeadline) => void) | null)[] = [];
 vi.mock('../src/pdf/import', () => ({
   loadPdfJs: async () => ({
     getDocument: () => ({
       destroy: () => {},
       promise: Promise.resolve({
-        numPages: N,
+        get numPages() { return pdf.n; },
         getPage: async (n: number) => ({
           getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale, scale, rotation: 0 }),
           getTextContent: async () => ({ items: [{ str: `marker-${n}-end`, hasEOL: false }] }),
@@ -46,7 +49,21 @@ beforeAll(() => {
   };
   Range.prototype.getBoundingClientRect = function () { return (this.startContainer.parentElement as HTMLElement).getBoundingClientRect(); };
   (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  const g = globalThis as unknown as { requestIdleCallback: unknown; cancelIdleCallback: unknown };
+  g.requestIdleCallback = (cb: (d: IdleDeadline) => void) => idle.push(cb);
+  g.cancelIdleCallback = (id: number) => { idle[id - 1] = null; };
 });
+/** Run up to `slices` queued idle slices, each told it has `room` ms. */
+const runIdle = (slices = Infinity, room = 50) => {
+  for (let i = 0; i < slices; i++) {
+    const k = idle.findIndex(Boolean);
+    if (k < 0) return i;
+    const f = idle[k]!;
+    idle[k] = null;
+    f({ didTimeout: false, timeRemaining: () => room });
+  }
+  return slices;
+};
 
 /** The zoom a page's text layer is sized for: the nearest --total-scale-factor up from it, as CSS inherits it. */
 const textScale = (page: HTMLElement) => {
@@ -60,7 +77,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 describe('PdfView zoom', () => {
   let cleanup = async () => {};
-  afterEach(async () => { await cleanup(); });
+  afterEach(async () => { await cleanup(); idle.length = 0; pdf.n = N = 300; });
 
   async function mount() {
     const { createElement, createRef } = await import('react');
@@ -120,12 +137,13 @@ describe('PdfView zoom', () => {
       const input = document.querySelector<HTMLInputElement>('.pv-find input')!;
       const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
       for (let step = 0; step < 14; step++) {
-        const k = rnd(6);
+        const k = rnd(7);
         let found = 0;
         if (k === 0 || k === 1) await v.click('Zoom in');
         else if (k === 2) await v.click('Zoom out');
         else if (k === 3) await v.act(async () => { document.querySelector<HTMLElement>('.pv-pct')!.click(); await tick(); });
         else if (k === 4) await v.scrollTo(1 + rnd(N));
+        else if (k === 6) await v.act(async () => { runIdle(1 + rnd(3), rnd(3) * 2); }); // a few idle slices, some with no time to spare
         else { found = 1 + rnd(N); await v.act(async () => { setValue.call(input, `marker-${found}-end`); input.dispatchEvent(new Event('input', { bubbles: true })); await tick(5); }); }
         await v.act(async () => { await tick(5); }); // the next frame: the scroll event a jump queued has fired
         const z = v.pct(), what = `run ${run} step ${step} (action ${k}) at ${z}%`;
@@ -141,10 +159,102 @@ describe('PdfView zoom', () => {
           expect(r.bottom > TOP && r.top < TOP + H, what).toBe(true);
         }
       }
+      // once the idle slices have run, every page's text is at the zoom showing, as the old code had it after each zoom
+      await v.act(async () => { runIdle(); });
+      expect(new Set(v.scales()), `run ${run} at the end`).toEqual(new Set([v.pct()]));
       await cleanup();
       cleanup = async () => {};
     }
   }, 30000);
+
+  it('a short PDF stays on the old way: the column carries the zoom, no page has its own, nothing left for later', async () => {
+    const { LAZY_PAGES } = await import('../src/ui/PdfView');
+    pdf.n = N = LAZY_PAGES - 1;
+    const v = await mount();
+    const col = document.querySelector<HTMLElement>('.pv-col')!;
+    await v.click('Zoom in');
+    const z = v.pct();
+    expect(pagesEls().filter((p) => p.style.getPropertyValue('--total-scale-factor')).length).toBe(0);
+    expect(Math.round(Number(col.style.getPropertyValue('--total-scale-factor')) * 72 / 96 * 100)).toBe(z);
+    expect(new Set(v.scales())).toEqual(new Set([z]));
+    expect(idle.filter(Boolean)).toHaveLength(0);
+  });
+
+  it('the far pages catch up in idle slices, nearest first, a little at a time, and stop when done', async () => {
+    const v = await mount();
+    await v.scrollTo(150);
+    await v.click('Zoom in');
+    const z = v.pct();
+    const done = () => v.scales().filter((s) => s === z).length;
+    const first = done();
+    // a slice with no time to spare still does one page, so it always gets there
+    await v.act(async () => { runIdle(1, 0); });
+    expect(done()).toBe(first + 1);
+    await v.act(async () => { runIdle(10, 0); });
+    expect(done()).toBe(first + 11);
+    const caught = v.scales().map((s, i) => (s === z ? i + 1 : 0)).filter(Boolean);
+    expect(Math.max(...caught) - Math.min(...caught) + 1).toBe(caught.length); // one run of pages
+    expect(Math.min(...caught)).toBeGreaterThan(140); // around page 150, not from page 1
+    expect(Math.max(...caught)).toBeLessThan(160);
+    await v.act(async () => { runIdle(); });
+    expect(done()).toBe(N);
+    expect(idle.filter(Boolean)).toHaveLength(0);
+  });
+
+  it('zooming again before the catch-up is done: every page ends at the last zoom', async () => {
+    const v = await mount();
+    await v.click('Zoom in');
+    await v.act(async () => { runIdle(2, 0); });
+    await v.click('Zoom in');
+    await v.click('Zoom out');
+    await v.act(async () => { runIdle(1, 0); });
+    await v.click('Zoom in');
+    const z = v.pct();
+    await v.act(async () => { runIdle(); });
+    expect(new Set(v.scales())).toEqual(new Set([z]));
+  });
+
+  it('anything throwing while rescaling a page: every page back on the old way, at the zoom showing', async () => {
+    const v = await mount();
+    const bad = pagesEls()[150];
+    const set = bad.style.setProperty.bind(bad.style);
+    bad.style.setProperty = (k: string, val: string | null, pr?: string) => { if (k === '--total-scale-factor') throw new Error('boom'); set(k, val, pr); };
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await v.click('Zoom in');
+      await v.act(async () => { runIdle(); });
+      await v.act(async () => { await tick(5); });
+      const z = v.pct();
+      expect(pagesEls().filter((p) => p.style.getPropertyValue('--total-scale-factor')).length).toBe(0);
+      expect(new Set(v.scales())).toEqual(new Set([z]));
+      expect(err).toHaveBeenCalled();
+      // and later zooms keep working the old way
+      await v.click('Zoom in');
+      expect(new Set(v.scales())).toEqual(new Set([v.pct()]));
+    } finally { err.mockRestore(); }
+  });
+
+  it('jump to page: the page and its neighbours are at the zoom showing at once, before any scroll event', async () => {
+    const v = await mount();
+    await v.click('Zoom in');
+    const z = v.pct();
+    const pg = document.querySelector<HTMLInputElement>('.pv-pg')!;
+    await v.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(pg, '250');
+      pg.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await v.act(async () => { pg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(v.scales()[249]).toBe(z);
+    expect(v.scales()[250]).toBe(z);
+  });
+
+  it('printing: every page at the zoom showing first', async () => {
+    const v = await mount();
+    await v.click('Zoom in');
+    expect(new Set(v.scales()).size).toBe(2);
+    await v.act(async () => { window.dispatchEvent(new Event('beforeprint')); });
+    expect(new Set(v.scales())).toEqual(new Set([v.pct()]));
+  });
 
   it('Find measures a far hit at the zoom showing', async () => {
     const v = await mount();
