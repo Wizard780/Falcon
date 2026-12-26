@@ -161,6 +161,16 @@ describe('update download on bad networks', () => {
     expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
   });
 
+  it('a network that kills every range request gets a clean download after two tries', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    server.prependListener('request', (req, res) => { if (req.headers.range) { res.destroy(); res.writeHead = () => res; res.end = () => res; res.write = () => true; } });
+    expect(await check()).toBe('failed');
+    expect(fs.statSync(part()).size).toBe(SIZE / 2); // one miss may only be the wifi: the bytes stay
+    expect(await check()).toBe('failed');
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, `bytes=${SIZE / 2}-`, undefined]);
+  });
+
   it('a changed release under the same name is never glued onto the old bytes', async () => {
     serve.dropAt = SIZE / 2;
     expect(await check()).toBe('failed');

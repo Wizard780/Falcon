@@ -95,7 +95,7 @@ async function download(url, part, want, size, onBytes) {
   const ctl = new AbortController();
   let idle;
   const wait = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), IDLE); idle.unref?.(); };
-  let disk = false;
+  let disk = false, came = false;
   wait(); // covers the wait for the headers too
   try {
     const r = await net.fetch(url, { headers, cache: 'no-store', signal: ctl.signal });
@@ -120,6 +120,7 @@ async function download(url, part, want, size, onBytes) {
     let long = false;
     const tap = new Transform({ transform(chunk, _enc, done) {
       wait();
+      came = true;
       at += chunk.length;
       if (size && at > size) { long = true; done(new Error(`download is longer than ${size} bytes`)); return; }
       onBytes(at);
@@ -128,7 +129,10 @@ async function download(url, part, want, size, onBytes) {
     await pipeline(src, tap, out).catch((e) => { if (long) e.drop = true; throw e; });
     return from > 0;
   } catch (e) {
-    if (e.drop || disk) await discard(part); // a dropped or silent connection keeps its bytes for the next try
+    // a dropped or silent connection keeps its bytes for the next try, but a second resume that got nothing at all
+    // starts over: some networks kill every Range request, and would never let the update finish
+    if (e.drop || disk || (from && !came && saved.missed)) await discard(part);
+    else if (from && !came) await fsp.writeFile(part + '.json', JSON.stringify({ ...saved, missed: true })).catch(() => {});
     throw e;
   } finally { clearTimeout(idle); }
 }
