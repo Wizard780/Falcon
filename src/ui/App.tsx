@@ -1862,8 +1862,24 @@ export function App() {
     confirm: confirmAsk,
     openPanel: () => setShareTab('live'),
     busy: () => !!locked(),
+    // the main editor's scroller, for a joiner's preview to show in while the live doc comes in; null when something else
+    // shows there (Home, SpeechDrop, files joined side by side), or something else has their keys and clicks: a dialog (the
+    // Sharing one they joined from too) or a field (the preview holds every key and click while it shows)
+    previewBox: () => {
+      const sc = mainScroll.current, at = document.activeElement;
+      const field = at instanceof HTMLElement && !sc?.contains(at) && (at.isContentEditable || at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement);
+      return sc?.isConnected && !homeRef.current && !sdOnRef.current && !panes.current.size && scrollRef.current === sc && sc.getBoundingClientRect().width > 0 && !locked() && !field ? sc : null;
+    },
   });
   liveClosed.current = live.closed;
+  // everything that puts a doc in the editor goes through show(), which bumps docVersion (so does an edit to the doc shown)
+  useEffect(() => {
+    // the preview was over the editor, which now shows another doc: it has the keys, as when no preview had been there
+    if (live.mainChanged() && !homeRef.current && !sdOnRef.current && (!document.activeElement || document.activeElement === document.body)) viewRef.current?.focus();
+  }, [docVersion, homeOpen, sdLit, splitOn, group, live.mainChanged]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a dialog up over a joiner's preview that no key or click brought (closing the window asks first): the preview goes, so the
+  // dialog has their keys and clicks (the preview holds them all while it shows)
+  useEffect(() => { if (live.previewing() && locked()) live.dismiss(); });
   /** A card that came in, into the open document below the caret's paragraph; why not, or null. */
   const insertReceived = useCallback((c: collab.Received): string | null => {
     const v = viewRef.current, content = collab.cardFragment(c.content);
@@ -1895,6 +1911,8 @@ export function App() {
     const name = typeof p.name === 'string' && p.name ? p.name[0].toUpperCase() + p.name.slice(1) : 'An app';
     if (kind === 'ping') return { hasActiveDoc: !!viewRef.current };
     if (kind === 'docs') return { docs: docsRef.current.map((d) => ({ target: target(d), title: d.meta.name || 'Untitled', focusedWindow: d.id === activeRef.current, isSpeech: d.id === speechRef.current })) };
+    // everything after reads or edits a doc, or asks them something: a joiner's preview over the page goes first, as for a key
+    if (live.previewing()) live.dismiss();
     if (kind === 'consent') {
       if (askRef.current) return { answer: null }; // another question is up: it asks again next time
       return new Promise((resolve) => {
@@ -1973,6 +1991,7 @@ export function App() {
   // nothing swaps the document out behind Settings or during a read-mode speech
   const locked = () => historyRef.current || tourDoc.current !== null || compareRef.current !== null || qcRef.current || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
   menuRef.current = (c) => {
+    if (live.previewing()) { live.dismiss(); return; } // a joiner's preview hides the doc: the command only takes it away, as a key does
     if (swRef.current) { endSw(false); return; } // a menu key or click while Ctrl-Tab is held: the switcher closes on the current doc
     if (askRef.current || saveAsRef.current || speechAskRef.current || newAskRef.current || historyRef.current) return; // Version history, or a warning, Save As, New speech doc or New Document is up: it gets answered first
     if (paletteRef.current || ccRef.current) return; // file search or the command center is up: it gets closed first

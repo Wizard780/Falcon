@@ -6,7 +6,8 @@ import * as collab from '../collab/service';
 import { shortCode } from '../collab/code';
 import { liveActions, liveInfo, setLiveInfo, subscribeLive, TYPING_MS, type LiveInfo } from '../collab/live-store';
 import type { LiveSession, Member } from '../collab/live';
-import { createState } from '../editor/editor';
+import { createReadView, createState } from '../editor/editor';
+import { blockRect, drawNear } from '../editor/window';
 import { bridge } from '../editor/host';
 import { useCollab } from './Collab';
 import type { Ask } from './Confirm';
@@ -67,10 +68,79 @@ export type LiveHost = {
   openPanel: () => void;
   /** a dialog, a question or read mode is up: a toast's Join waits for it (the invite still waits on the rail) */
   busy: () => boolean;
+  /** where a joiner's preview shows: the main editor's scroller, or null when it isn't what's on screen */
+  previewBox?: () => HTMLElement | null;
 };
 
 type Mods = [typeof import('../collab/live'), typeof import('../collab/live-doc')];
-type Held = { s: LiveSession; docId: number | null; plugins: readonly Plugin[] | null; away?: () => void };
+type Held = { s: LiveSession; docId: number | null; plugins: readonly Plugin[] | null; away?: () => void; preview?: Preview; dismissed?: boolean };
+/** A joiner's preview: a read-only view in a page of its own in the main editor's scroller, the page there hidden meanwhile. */
+type Preview = { box: HTMLElement; page: HTMLElement; view: EditorView; hidden: [HTMLElement, string][]; scroll: number; had: HTMLElement | null; off: () => void };
+
+/**
+ * While a joiner's preview shows, the page under it is hidden, so nothing may reach it. No key, press, clipboard event or
+ * drop gets to any of the app's listeners until the preview is gone, and the first of them only takes it away (the page as it
+ * was comes back, for the next one to act on). This listens on the window in the capture phase from when this module loads,
+ * so it runs ahead of every listener the app adds: a shortcut or button added later is held back too. The native menu and
+ * linked apps don't come through the page: App asks `previewing` first (menuRef, onBridge).
+ */
+let shield: { box: HTMLElement; dismiss: () => void } | null = null;
+let eatPress = false; // the rest of the press that took the preview away (its mouseup and click; a right or middle press ends with auxclick)
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn']);
+const PRESS_REST = new Set(['mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']);
+const hold = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation(); };
+function guard(e: Event) {
+  const t = e.type, s = shield;
+  if (t === 'pointerdown' || t === 'keydown') eatPress = false; // a new press, or a key (whose click on a button is its own)
+  if (!s) {
+    if (eatPress && PRESS_REST.has(t)) { hold(e); if (t === 'click' || t === 'auxclick') eatPress = false; }
+    return;
+  }
+  switch (t) {
+    case 'keydown': hold(e); if (!MODIFIERS.has((e as KeyboardEvent).key)) s.dismiss(); return;
+    case 'keyup': case 'keypress': case 'beforeinput': case 'input': hold(e); return;
+    case 'copy': case 'cut': case 'paste': case 'drop': case 'contextmenu': hold(e); s.dismiss(); return;
+    case 'dragenter': case 'dragover': s.dismiss(); return; // what's dragged lands on the page that comes back
+    default: // a press
+      if (e.target instanceof Node && s.box.contains(e.target)) {
+        // selecting or scrolling the preview (or its scroller's bar): the browser's own, nothing of the app's, no link followed
+        if (t === 'click' || t === 'auxclick' || t === 'dblclick') hold(e); else e.stopImmediatePropagation();
+        return;
+      }
+      hold(e);
+      s.dismiss();
+      eatPress = t !== 'click';
+  }
+}
+if (typeof window !== 'undefined') {
+  for (const t of ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'copy', 'cut', 'paste', 'drop', 'dragenter', 'dragover', 'contextmenu',
+    'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick']) window.addEventListener(t, guard, true);
+}
+
+/** The top-level block at the top of `box`, and how far its top is from there. */
+function topBlock(view: EditorView, box: HTMLElement): { i: number; offset: number } | null {
+  const top = box.getBoundingClientRect().top, left = view.dom.getBoundingClientRect().left;
+  const hit = view.posAtCoords({ left: left + 8, top: top + 2 });
+  if (!hit) return null;
+  const doc = view.state.doc, i = doc.resolve(Math.min(hit.pos, doc.content.size)).index(0);
+  let pos = 0;
+  for (let k = 0; k < i; k++) pos += doc.child(k).nodeSize;
+  const el = view.nodeDOM(pos);
+  return { i, offset: el instanceof Element ? blockRect(el).top - top : 0 };
+}
+/** Scroll `box` so block `at.i` of `view`'s doc is where it was in the preview: re-aimed as blocks off screen, which have
+ *  estimated heights (several to one placeholder, far off: blockRect), are drawn, as the app's own scroll to a heading does. */
+function scrollToBlock(view: EditorView, box: HTMLElement, at: { i: number; offset: number }) {
+  let pos = 0;
+  const n = Math.min(at.i, view.state.doc.childCount - 1);
+  for (let k = 0; k < n; k++) pos += view.state.doc.child(k).nodeSize;
+  for (let k = 0; k < 4; k++) {
+    const el = view.nodeDOM(pos);
+    if (!(el instanceof Element)) return;
+    box.scrollTop += blockRect(el).top - box.getBoundingClientRect().top - at.offset;
+    drawNear(view);
+  }
+}
 
 /** App's half: start, leave, invite and join, kept in step with the editor holding the doc. */
 export function useLiveSessions(h: LiveHost) {
@@ -87,6 +157,9 @@ export function useLiveSessions(h: LiveHost) {
     if (now && !wasLive.current && r!.s.invite().relay === collab.relayUrl()) collab.usageChanged();
     wasLive.current = now;
     setLiveInfo(r ? { docId: r.docId, room: r.s.room, doc: r.s.invite().doc, status: r.s.status, me: r.s.me, members: r.s.members, hosting: r.s.hosting } : null);
+    // nobody left who could send the doc (the host left, the connection dropped) or the session's over: as before, no preview.
+    // Live: the join swaps it for the live doc itself, keeping its place (ready resolves just before this)
+    if (r?.preview && (!r.s.members.length || !['connecting', 'syncing', 'waiting', 'live'].includes(r.s.status.kind))) dropPreview(r);
     // the session is over from the other side (a Falcon whose documents differ, ended for everyone, or taken out of it):
     // the doc goes back to a plain one
     const k = r?.s.status.kind;
@@ -98,7 +171,64 @@ export function useLiveSessions(h: LiveHost) {
     }
   }, []);
   const stopRef = useRef<(say?: boolean) => void>(() => {});
+  /** When a key was last pressed anywhere: a preview doesn't go up over someone typing (it would take the editor's focus) */
+  const lastKey = useRef(0);
+  useEffect(() => {
+    const key = () => { lastKey.current = Date.now(); };
+    addEventListener('keydown', key, true);
+    return () => removeEventListener('keydown', key, true);
+  }, []);
   const myName = () => collab.current().name.trim() || 'Someone';
+
+  /**
+   * A preview that came in while joining, shown read-only where the editor is until the live doc opens (or replacing the one
+   * shown: the whole doc after its top). Not a tab and not the editor's doc, so nothing saves, exports, backs up or journals
+   * it. While it shows, nothing reaches the page under it (`guard`); the first key, press, clipboard event or drop takes it
+   * away, and the page as it was comes back.
+   */
+  const showPreview = (r: Held, doc: PMNode) => {
+    // taken away by them (a key, a click, a drop): none again for this join
+    if (held.current !== r || r.docId !== null || r.dismissed || !r.s.members.length) return;
+    if (r.preview) { if (doc.childCount > r.preview.view.state.doc.childCount) r.preview.view.updateState(createState(doc)); return; }
+    if (Date.now() - lastKey.current < TYPING_MS) return; // typing in their own doc: not over it, nor taking its focus
+    const box = host.current.previewBox?.();
+    if (!box) return;
+    const hidden: [HTMLElement, string][] = [...box.children].filter((c): c is HTMLElement => c instanceof HTMLElement).map((c) => [c, c.style.display]);
+    const had = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    had?.blur(); // keys go nowhere meanwhile, not to the doc hidden
+    const scroll = box.scrollTop;
+    for (const [c] of hidden) c.style.display = 'none';
+    const page = document.createElement('div');
+    page.className = 'page f-live-preview';
+    page.setAttribute('aria-label', `“${r.s.invite().doc}”, coming in: read only until it's live`);
+    const mount = document.createElement('div');
+    page.append(mount);
+    box.append(page);
+    box.scrollTop = 0;
+    let view: EditorView;
+    try { view = createReadView(mount, doc); } catch { page.remove(); for (const [c, d] of hidden) c.style.display = d; box.scrollTop = scroll; return; }
+    const me = { box, dismiss: () => dismissPreview(r) };
+    shield = me;
+    r.preview = { box, page, view, hidden, scroll, had, off: () => { if (shield === me) shield = null; } };
+  };
+  /** Taken away by them: the page as it was back, and no preview again for this join. */
+  const dismissPreview = (r: Held) => { r.dismissed = true; dropPreview(r); };
+  /** The preview gone, the page under it back as it was, scrolled where it was (`back`: not when something else shows there now). */
+  const dropPreview = (r: Held, back = true) => {
+    const p = r.preview;
+    if (!p) return;
+    r.preview = undefined;
+    p.off();
+    p.view.destroy();
+    p.page.remove();
+    for (const [c, d] of p.hidden) c.style.display = d;
+    if (back) {
+      p.box.scrollTop = p.scroll;
+      // what had the keys has them again (the editor, as it was), unless something else took them meanwhile
+      if (p.had?.isConnected && (!document.activeElement || document.activeElement === document.body)) p.had.focus({ preventScroll: true });
+    }
+    p.box.dispatchEvent(new Event('scroll')); // the page draws the paragraphs near the screen: here, again
+  };
 
   /**
    * While the session's doc is out of the editor (another tab showing), its tab's stored state is kept up to date with
@@ -123,6 +253,7 @@ export function useLiveSessions(h: LiveHost) {
     const r = held.current;
     if (!r) return;
     held.current = null;
+    dropPreview(r);
     r.s.binding.shown = undefined;
     r.away?.();
     r.s.stop();
@@ -159,7 +290,7 @@ export function useLiveSessions(h: LiveHost) {
     const [live, ld] = await load();
     const view = host.current.viewOf(cur.id);
     if (!view || held.current) return;
-    const s = live.host({ relay, doc: cur.name, name: myName(), onChange: publish }, view.state.doc);
+    const s = live.host({ relay, doc: cur.name, name: myName(), onChange: publish, preview: true }, view.state.doc);
     const r: Held = { s, docId: cur.id, plugins: view.state.plugins };
     held.current = r;
     follow(r, ld);
@@ -176,13 +307,17 @@ export function useLiveSessions(h: LiveHost) {
     if (!(await leaveFirst(`Joining “${inv.invite.doc}” leaves it.`))) return;
     const [live, ld] = await load();
     if (held.current) return;
-    const s = live.join({ relay, name: myName(), onChange: publish }, inv.invite);
+    const s: LiveSession = live.join({ relay, name: myName(), onChange: publish, preview: true,
+      onPreview: (doc) => showPreview(r, doc) }, inv.invite);
     const r: Held = { s, docId: null, plugins: null };
     held.current = r;
     publish();
     host.current.flash(`Joining “${inv.invite.doc}”…`, undefined, LIVE);
     await s.ready;
     if (held.current !== r) return; // left before it came in
+    // the preview's place kept, then the page as it was back before the live doc opens over it (its tab is stashed with its scroll)
+    const at = r.preview && topBlock(r.preview.view, r.preview.box), box = r.preview?.box;
+    dropPreview(r);
     const id = host.current.openDoc(ld.docOf(s.binding)!, inv.invite.doc); // Loro's doc now: more may have come in since ready
     const view = id === null ? null : host.current.viewOf(id);
     if (!view) { stop(false); return; }
@@ -191,6 +326,10 @@ export function useLiveSessions(h: LiveHost) {
     void collab.joinedInvite(inv.id).catch(() => {}); // in it: no longer waiting on the rail
     follow(r, ld);
     view.updateState(ld.liveState(view.state, s.binding, s.me));
+    if (at && box && box.contains(view.dom)) {
+      scrollToBlock(view, box, at);
+      requestAnimationFrame(() => { if (!view.isDestroyed && box.contains(view.dom)) scrollToBlock(view, box, at); }); // once its blocks there are drawn
+    }
     publish();
     host.current.flash(`You're in “${inv.invite.doc}” with ${whoLine(liveInfo()!)}`, undefined, { id: 'live' });
   }, [publish, stop]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -231,11 +370,25 @@ export function useLiveSessions(h: LiveHost) {
     });
   }), [join]);
   // a closed window leaves: the socket closes with the page, which the room tells the others
-  useEffect(() => () => { const r = held.current; if (r) { r.s.binding.shown = undefined; r.away?.(); r.s.stop(); } held.current = null; setLiveInfo(null); }, []);
+  useEffect(() => () => { const r = held.current; if (r) { dropPreview(r); r.s.binding.shown = undefined; r.away?.(); r.s.stop(); } held.current = null; setLiveInfo(null); }, []);
 
   /** The doc `id` closed: its session ends with it. */
   const closed = useCallback((id: number) => { if (held.current?.docId === id) stop(); }, [stop]);
-  return { start, stop, closed };
+  /** What the main area shows changed (another doc in the editor, Home, SpeechDrop, a PDF, files side by side) while joining:
+   *  a preview over it goes, and none comes back for this join, as when they take it away */
+  const mainChanged = useCallback(() => {
+    const r = held.current;
+    if (!r || r.docId !== null) return false;
+    const was = !!r.preview;
+    r.dismissed = true;
+    dropPreview(r, false); // what shows there now set its own scroll
+    return was;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** A preview is up: the page under it is hidden (App's menu commands and linked apps ask first). */
+  const previewing = useCallback(() => !!held.current?.preview, []);
+  /** Take a preview away, as a key would: the page as it was back. */
+  const dismiss = useCallback(() => { const r = held.current; if (r?.preview) dismissPreview(r); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { start, stop, closed, mainChanged, previewing, dismiss };
 }
 
 /** Joining or inviting: one toast that becomes the outcome. */
