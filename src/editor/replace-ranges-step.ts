@@ -228,7 +228,7 @@ export class ReplaceRangesStep extends Step {
     return new ReplaceRangesStep(parts);
   }
 }
-Step.jsonID('falconReplaceRanges', ReplaceRangesStep);
+try { Step.jsonID('falconReplaceRanges', ReplaceRangesStep); } catch { /* this file ran twice (a test that resets its modules): the first one stays */ }
 
 /** How many edits a step stands for. */
 export const editsIn = (step: Step) => (step instanceof ReplaceRangesStep ? step.parts.length : step instanceof BulkMarkStep ? step.ops.length : step instanceof BulkAttrsStep ? step.edits.length : 1);
