@@ -669,11 +669,12 @@ function createFetchTimeout(externalSignal, timeoutMs = FETCH_TIMEOUT_MS) {
     return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => {} };
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => {
+  const fire = () => {
     const err = new Error('The operation was aborted due to timeout');
     err.name = 'TimeoutError';
     controller.abort(err);
-  }, timeoutMs);
+  };
+  let timer = setTimeout(fire, timeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
 
   const onExternalAbort = () => controller.abort(externalSignal.reason);
@@ -688,6 +689,13 @@ function createFetchTimeout(externalSignal, timeoutMs = FETCH_TIMEOUT_MS) {
 
   return {
     signal: controller.signal,
+    // Starts the time limit over: called as bytes arrive, so it limits time with no bytes rather than the whole body
+    touch: () => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(fire, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    },
     cleanup: () => {
       clearTimeout(timer);
       if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
@@ -709,7 +717,7 @@ async function caselistFetch(
     fetchImpl = fetch,
     signal,
     timeoutMs,
-    readBody, // read the body inside the time limit (and Stop), and return what it returns
+    readBody, // (res, touch) => read the body inside the time limit (and Stop), and return what it returns
   } = {}
 ) {
   if (!token) throw new Error('not_logged_in');
@@ -726,7 +734,7 @@ async function caselistFetch(
   const effectiveTimeout = timeoutMs !== undefined
     ? timeoutMs
     : (String(method).toUpperCase() === 'GET' ? FETCH_TIMEOUT_MS : 0);
-  const { signal: effectiveSignal, cleanup } = createFetchTimeout(signal, effectiveTimeout);
+  const { signal: effectiveSignal, cleanup, touch } = createFetchTimeout(signal, effectiveTimeout);
 
   try {
     const res = await fetchImpl(url, {
@@ -749,21 +757,32 @@ async function caselistFetch(
       throw err;
     }
 
-    return readBody ? await readBody(res) : res;
+    return readBody ? await readBody(res, touch) : res;
   } finally {
     cleanup();
   }
 }
 
 async function caselistJson(token, endpoint, opts = {}) {
-  // A reply can stall after its headers: the time limit and Stop stay on until the body has been read
+  // A reply can stall after its headers: the time limit and Stop stay on until the body has been read. With a
+  // caller's signal (search), the limit is on time with no bytes, so a slow reply that keeps arriving still finishes.
   return caselistFetch(token, endpoint, {
     ...opts,
-    readBody: (res) => {
+    readBody: async (res, touch) => {
       if (!res.ok) {
         throw new Error(`caselist_http_${res.status}`);
       }
-      return res.json();
+      const reader = touch && typeof res.body?.getReader === 'function' ? res.body.getReader() : null;
+      if (!reader) return res.json();
+      const decoder = new TextDecoder();
+      let text = '';
+      for (;;) {
+        touch();
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      return JSON.parse(text + decoder.decode());
     },
   });
 }
