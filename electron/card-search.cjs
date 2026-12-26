@@ -1102,24 +1102,21 @@ function query(ix, q, limit = 60, hidden = null) {
   const ac = A.cards, as = A.scores, na = ac.length, dc = D.cards, ds = D.scores, nd = dc.length;
   if (na > b.N >> 9) b.c.group.all();
   if (nd > (d?.N ?? 0) >> 9) d.c.group.all();
-  // the two lists of cards merged in search order: a changed file goes before the big index's file `before` says
+  // the two lists of cards merged in search order: a changed file goes before the big index's file `before` says,
+  // so the big index's cards up to that file's first card come first
   const ff = b.fileFirst, NB = b.N, FB = b.F;
   for (let i = 0, j = 0, f = 0, e = 0; i < na || j < nd;) {
-    if (j < nd) {
-      const c = dc[j];
-      while (d.fileFirst[e + 1] <= c) e++;
-      if (i < na) while (ff[f + 1] <= ac[i]) f++;
-      if (i >= na || ix.before[e] <= f) {
-        const g = d.c.group.get(c), m = ix.gmap[g];
-        add(NB + c, ds[j], m >= 0 ? m : b.G + g, FB + e, d.mtime[e]);
-        j++;
-        continue;
-      }
+    if (j < nd) while (d.fileFirst[e + 1] <= dc[j]) e++;
+    for (const stop = j < nd ? ff[ix.before[e]] : NB; i < na && ac[i] < stop; i++) {
+      const c = ac[i];
+      while (ff[f + 1] <= c) f++;
+      add(c, as[i], b.c.group.get(c), f, b.mtime[f]);
     }
-    const c = ac[i];
-    while (ff[f + 1] <= c) f++;
-    add(c, as[i], b.c.group.get(c), f, b.mtime[f]);
-    i++;
+    if (j < nd) {
+      const c = dc[j], g = d.c.group.get(c), m = ix.gmap[g];
+      add(NB + c, ds[j], m >= 0 ? m : b.G + g, FB + e, d.mtime[e]);
+      j++;
+    }
   }
   // only the groups whose score can make the top `limit` become objects
   const byScore = [];

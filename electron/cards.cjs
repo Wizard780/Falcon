@@ -29,8 +29,9 @@ const FAIL_RETRY_MS = 60_000; // a scan that failed outright is tried again afte
 const STAT_CONCURRENCY = 32;
 const WAVE_SIZE = 2048;
 // changed files go into a small index beside the big one (see card-search.cjs) while that and the big one's cards it
-// replaces stay under this many cards, or a 64th of the big one's
-const CHANGES_MIN = 4096;
+// replaces stay under this many cards, or a 256th of the big one's: each search looks through it too, so it stays a
+// small part of the work (a big backfile is written again every ~90 saved files)
+const CHANGES_MIN = 1024;
 
 // A worker that dies (out of memory on a huge file, or any crash) is replaced: its batch is tried again one file at a time,
 // and a file that kills a worker on its own is marked bad, so one file can't stop the scan. Only when no worker can be
@@ -233,7 +234,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     // Until something has changed, and while what changed can go into the changes index, files are only noted: that
     // takes the big index's files staying in the order they're in it (a full write puts them in the list's order)
     let changed = false, inOrder = true, lastBig = -1, read = 0, keeps = 0;
-    const room = base ? Math.max(changesMin, base.N >> 6) : 0;
+    const room = base ? Math.max(changesMin, base.N >> 8) : 0;
     const full = async () => { b = CS.builder(storeFile, base); await replay(kept); kept = null; };
     const emit = async (e) => {
       if (b) return put(e);
