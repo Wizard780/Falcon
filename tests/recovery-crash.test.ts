@@ -1,7 +1,8 @@
 // Real crashes for the desktop recovery files: a child process writes two windows' copies through the shipped code
 // (electron/recovery-store.cjs) and is killed with SIGKILL at random moments. Each relaunch must read back, for every
 // window, exactly a copy that was written, and no older than the newest the store said was on disk. Some runs make
-// the folder read-only partway, damage the side copy after the kill, or put back a stale one beside a newer plain copy.
+// the folder read-only partway, damage the side copy after the kill, or put back a stale one beside a newer plain copy;
+// every sixth is killed the moment a temp file shows.
 // RECOVERY_KILLS sets the number of kills (default 24); RECOVERY_FULL_DISK=1 adds runs on a nearly full disk image
 // (macOS, hdiutil).
 import { execFileSync, spawn } from 'node:child_process';
@@ -21,7 +22,7 @@ const { copyOf, whichCopy, SLOTS } = req('./recovery-crash-child.cjs') as {
 };
 const CHILD = req.resolve('./recovery-crash-child.cjs');
 const KILLS = Number(process.env.RECOVERY_KILLS) || 24;
-type Mode = 'plain' | 'readonly' | 'damage' | 'stale';
+type Mode = 'plain' | 'readonly' | 'damage' | 'stale' | 'midwrite';
 const MODES: Mode[] = ['plain', 'plain', 'readonly', 'damage', 'stale'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function rng(seed: number) {
@@ -47,14 +48,17 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
   const carried = new Map<string, string>(SLOTS.map((s) => [s, ''])); // what each window's files held before this run
   const acks = path.join(base, 'acks'), failures = new Set<string>();
   for (let run = 1; run <= kills; run++) {
-    const mode = modes[Math.floor(r() * modes.length)];
+    const mode: Mode = run % 6 === 1 ? 'midwrite' : modes[Math.floor(r() * modes.length)]; // every sixth: killed as a temp file shows
     const child = spawn(process.execPath, [CHILD, dir, String(seed), String(run), String(big)], { stdio: 'ignore' });
     const exited = new Promise((res) => child.once('exit', res));
     const life = 60 + Math.floor(r() * 500);
     let snapshot: Buffer | null = null;
     if (mode === 'readonly') { await sleep(Math.floor(life * r())); fs.chmodSync(dir, 0o555); }
     if (mode === 'stale') { await sleep(Math.floor(life * 0.6)); try { snapshot = fs.readFileSync(`${fileOf(dir, '')}.gz`); } catch { /* none yet */ } }
-    await sleep(life * 0.5);
+    if (mode === 'midwrite') {
+      const until = Date.now() + 2_000;
+      while (Date.now() < until && !fs.readdirSync(dir).some((f) => f.endsWith('.tmp'))) await new Promise((res) => setImmediate(res));
+    } else await sleep(life * 0.5);
     child.kill('SIGKILL');
     await exited;
     fs.chmodSync(dir, 0o755);
@@ -121,7 +125,7 @@ describe('recovery files killed mid-write', () => {
     try {
       const tally = await crashRuns(base, dir, KILLS, Number(process.env.RECOVERY_SEED) || 1, MODES);
       if (process.env.RECOVERY_TALLY) fs.writeFileSync(process.env.RECOVERY_TALLY, JSON.stringify(tally));
-      expect(tally['mid plain copy'] ?? 0).toBeGreaterThan(0); // the kills landed mid-write, not only between writes
+      expect((tally['mid plain copy'] ?? 0) + (tally['mid side copy'] ?? 0)).toBeGreaterThan(0); // some kills landed mid-write
     } finally {
       fs.chmodSync(dir, 0o755);
       fs.rmSync(base, { recursive: true, force: true });
