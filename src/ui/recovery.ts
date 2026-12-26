@@ -58,7 +58,7 @@ export function unpackList(text: string): Backup[] {
  * The desktop file: the same JSON as packList, encoded once per unchanged paragraph. Picture indices are local to a
  * single backup, so a table or a paragraph with pictures is always packed again.
  */
-export function* diskPieces(list: Backup[], all: Backup[]): Pieces {
+export function* diskPieces(list: Backup[], all: Backup[], at?: { media: [number, number] }): Pieces {
   const media: string[] = [], index = new Map<string, number>();
   // all of the docs first: every one's pictures go on the first entry
   const bodies: Uint8Array[][] = [];
@@ -67,19 +67,28 @@ export function* diskPieces(list: Backup[], all: Backup[]): Pieces {
     for (const block of doc.content.content) { body.push(blockJson(block, (b) => packDoc(b, media, index))); yield null; }
     bodies.push(body);
   }
-  yield utf8.encode('[');
+  let size = 0; // bytes so far, to say where the pictures sit (the desktop app keeps them once, recovery-store.cjs)
+  const out = (bytes: Uint8Array) => { size += bytes.length; return bytes; };
+  yield out(utf8.encode('['));
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
     const head = JSON.stringify(header(b, all)).slice(0, -1);
-    yield utf8.encode((i ? ',' : '') + head + ',"doc":{"type":"doc","attrs":' + JSON.stringify(b.doc.attrs) + ',"content":[');
+    yield out(utf8.encode((i ? ',' : '') + head + ',"doc":{"type":"doc","attrs":' + JSON.stringify(b.doc.attrs) + ',"content":['));
     for (let j = 0; j < bodies[i].length; j++) {
-      if (j) yield COMMA;
-      yield bodies[i][j];
+      if (j) yield out(COMMA);
+      yield out(bodies[i][j]);
     }
-    yield utf8.encode(']}' + (!i && media.length ? ',"media":' + JSON.stringify(media) : '') + '}');
+    yield out(utf8.encode(']}'));
+    const from = size;
+    if (!i && media.length) yield out(utf8.encode(',"media":' + JSON.stringify(media)));
+    if (!i && at) at.media = [from, size];
+    yield out(utf8.encode('}'));
   }
-  yield utf8.encode(']');
+  yield out(utf8.encode(']'));
 }
+/** What a copy's header says about the docs it holds: which, and whether unsaved. When it changes, the desktop app
+ *  writes the copy plain, as every version reads it (recovery-store.cjs). */
+export const diskShape = (list: Backup[]) => JSON.stringify(list.map((b) => [b.meta.name, b.meta.path ?? null, !!b.dirty]));
 
 /** diskPieces in one go. */
 export function packDisk(list: Backup[], all: Backup[]): Uint8Array {

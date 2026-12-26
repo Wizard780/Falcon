@@ -147,6 +147,10 @@ function loadMainHarness(userData: string, opts: { ready?: boolean; headless?: b
     emitIpc: (channel: string, sender: unknown, ...args: unknown[]) => {
       for (const fn of ipcListeners.get(channel) ?? []) fn({ sender }, ...args);
     },
+    /** A synchronous message: the event goes in, its returnValue comes back on it. */
+    emitIpcEvent: (channel: string, e: { sender: unknown; returnValue: unknown }) => {
+      for (const fn of ipcListeners.get(channel) ?? []) fn(e);
+    },
     invoke: (channel: string, sender: unknown, ...args: unknown[]) =>
       ipcHandles.get(channel)!({ sender }, ...args) as Promise<unknown>,
     appEvents,
@@ -291,6 +295,51 @@ describe('EC-3: drain recovery + history queues on will-quit & recover orphan jo
     let preventedAgain = 0;
     h.appEvents.emit('will-quit', { preventDefault: () => { preventedAgain++; } });
     expect(preventedAgain).toBe(0);
+  });
+});
+
+describe('crash recovery through main.cjs: a gzipped copy beside the plain one', () => {
+  it('takes the page\'s copies with what they say about themselves, and reads and picks them up through the store', async () => {
+    const userData = makeTmpDir('falcon-recmain-');
+    const h = loadMainHarness(userData);
+    await h.markReady();
+    const page = h.createdWins[0].webContents;
+    let id = 100;
+    const pics = ',"media":["data:image/png;base64,' + 'P'.repeat(50_000) + '"]';
+    const send = (text: string, extra: Record<string, unknown>) => {
+      const n = ++id, at = text.indexOf(',"media"');
+      h.emitIpc('falcon:part', page, n, u8(text.slice(0, 7)));
+      h.emitIpc('falcon:part', page, n, u8(text.slice(7)));
+      h.emitIpc('falcon:recovery-write', page, { parts: n, media: at < 0 ? undefined : [Buffer.byteLength(text.slice(0, at)), Buffer.byteLength(text.slice(0, at + pics.length))], ...extra });
+    };
+    const copy = (k: number) => `[{"k":${k},"doc":"${'typed '.repeat(700_000)}${k}"${pics}}]`; // big: side copies are for those
+    const settle = () => new Promise((r) => setTimeout(r, 200));
+    const read = () => { const e = { sender: page, returnValue: '' as unknown }; h.emitIpcEvent('falcon:recovery-read', e); return e.returnValue; };
+    const file = path.join(userData, 'recovery.json');
+    send(copy(1), { shape: 'A' });
+    await settle();
+    send(copy(2), { shape: 'A' });
+    await settle();
+    expect(fs.readFileSync(file, 'utf8')).toBe(copy(1)); // plain, what an older version reads
+    expect(fs.statSync(`${file}.gz`).size).toBeLessThan(copy(2).length / 100); // beside it: small, the pictures left out
+    expect(read()).toBe(copy(2));
+    send(copy(3), { shape: 'A', final: true }); // the page going away: plain
+    await settle();
+    expect(fs.existsSync(`${file}.gz`)).toBe(false);
+    expect(read()).toBe(copy(3));
+    h.emitIpc('falcon:recovery-write', page, u8(copy(4))); // bare bytes, as without parts: plain
+    await settle();
+    expect(fs.readFileSync(file, 'utf8')).toBe(copy(4));
+    // another window's copies, picked up by this one
+    fs.writeFileSync(path.join(userData, 'recovery-gone.json'), copy(5));
+    fs.writeFileSync(path.join(userData, 'recovery-left.json.gz'), 'its plain copy taken by an older version');
+    const e = { sender: page, returnValue: [] as unknown };
+    h.emitIpcEvent('falcon:recovery-orphans', e);
+    expect(e.returnValue).toEqual([copy(5)]);
+    expect(fs.readdirSync(userData).filter((f) => f.startsWith('recovery-'))).toEqual([]);
+    h.emitIpc('falcon:recovery-write', page, new Uint8Array()); // nothing left to keep
+    await settle();
+    expect(fs.existsSync(file) || fs.existsSync(`${file}.gz`)).toBe(false);
   });
 });
 

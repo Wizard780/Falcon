@@ -10,6 +10,7 @@ const { createIndex } = require('./indexer.cjs');
 const { registerDebateIpc } = require('./debate/ipc.cjs');
 const updater = require('./updater.cjs');
 const { registerHistoryIpc } = require('./history.cjs');
+const { recoveryStore } = require('./recovery-store.cjs');
 const speechdrop = require('./speechdrop.cjs');
 let telemetryMod = null;
 const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
@@ -574,49 +575,26 @@ ipcMain.handle('falcon:save-file', (e, opts) => {
 });
 
 // Crash recovery for docs too big for the page's localStorage (about 5M characters, so any block file): the
-// page sends their backup here and it's kept in userData. Only the newest copy waits while one is written, and
-// each write goes through a temp file so a crash mid-write keeps the last good copy. Empty removes the file.
-// The preload sends it as UTF-8 bytes: a string would arrive as a second two-byte copy (60 MB for a 30 MB
-// backfile) and be encoded again for the write.
+// page sends their backup here and it's kept in userData (recovery-store.cjs). The preload sends it as UTF-8 bytes:
+// a string would arrive as a second two-byte copy (60 MB for a 30 MB backfile) and be encoded again for the write.
 // Each window has its own file, named by its slot.
-const recoveryFile = (slot = '') => path.join(app.getPath('userData'), slot ? `recovery-${slot}.json` : 'recovery.json');
-const recoveryQueues = new Map(); // slot -> { next, busy }
-function writeRecovery(slot, text) {
-  const q = recoveryQueues.get(slot) ?? { next: null, busy: null };
-  recoveryQueues.set(slot, q);
-  q.next = text;
-  q.busy ??= (async () => {
-    while (q.next !== null) {
-      const t = q.next;
-      q.next = null;
-      const p = recoveryFile(slot), tmp = `${p}.tmp`;
-      try {
-        if (!t.length) await fs.rm(p, { force: true });
-        else { await fs.writeFile(tmp, t); await fs.rename(tmp, p); }
-      } catch { /* a full disk: the next backup tries again */ }
-    }
-    q.busy = null;
-  })();
-}
-ipcMain.on('falcon:recovery-write', (e, text) => {
-  if (typeof text?.parts === 'number') text = takeParts(e, text.parts); // written one after the other
-  if (Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', text);
+let recoveryFiles = null;
+const recovery = () => (recoveryFiles ??= recoveryStore(app.getPath('userData')));
+ipcMain.on('falcon:recovery-write', (e, msg) => {
+  let text = msg;
+  if (typeof msg?.parts === 'number') text = takeParts(e, msg.parts); // written one after the other
+  if (!(Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array)) return;
+  const opts = typeof msg?.parts === 'number' ? { shape: typeof msg.shape === 'string' ? msg.shape : undefined, final: msg.final === true, media: msg.media } : {};
+  recovery().write(windows.get(e.sender)?.slot ?? '', text, opts);
 });
 // read once, as the page starts: synchronous, so these docs come back with the rest before the first render
 ipcMain.on('falcon:recovery-read', (e) => {
-  try { e.returnValue = fsSync.readFileSync(recoveryFile(windows.get(e.sender)?.slot), 'utf8'); } catch { e.returnValue = ''; }
+  e.returnValue = recovery().read(windows.get(e.sender)?.slot ?? '');
 });
 // The only window left picks up what closed or crashed windows left in their files. The files go as they're read:
 // the page's next backup holds whatever it keeps.
 ipcMain.on('falcon:recovery-orphans', (e) => {
-  const dir = app.getPath('userData'), out = [], own = path.basename(recoveryFile(windows.get(e.sender)?.slot));
-  try {
-    for (const f of fsSync.readdirSync(dir)) {
-      if (!/^recovery-.+\.json$/.test(f) || f === own) continue;
-      try { out.push(fsSync.readFileSync(path.join(dir, f), 'utf8')); fsSync.rmSync(path.join(dir, f), { force: true }); } catch { /* unreadable: skip it */ }
-    }
-  } catch { /* no folder yet */ }
-  e.returnValue = out;
+  e.returnValue = recovery().orphans(windows.get(e.sender)?.slot ?? '');
 });
 
 // What a page needs before its first render: its slot, whether it's the only window (so it takes over what the
@@ -937,13 +915,7 @@ debateStore = registerDebateIpc(ipcMain, {
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
 const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData'), takeParts, collectSoon });
 
-async function drainRecovery() {
-  while (true) {
-    const busy = [...recoveryQueues.values()].map((q) => q.busy).filter(Boolean);
-    if (!busy.length) break;
-    await Promise.allSettled(busy);
-  }
-}
+const drainRecovery = () => recoveryFiles?.drain();
 let quitDraining = false;
 let quitDrained = false;
 const QUIT_DRAIN_MS = 3000;
@@ -957,7 +929,7 @@ function drainBeforeQuit(timeoutMs = QUIT_DRAIN_MS) {
 }
 app.on('will-quit', (e) => {
   if (quitDrained) return;
-  const hasRecovery = [...recoveryQueues.values()].some((q) => q.busy || q.next !== null);
+  const hasRecovery = !!recoveryFiles?.pending();
   if (!hasRecovery && !historyStore.hasPending()) { quitDrained = true; return; }
   e.preventDefault();
   if (quitDraining) return;

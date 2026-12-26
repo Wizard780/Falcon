@@ -152,7 +152,11 @@ export type FalconBridge = {
    *  system: the theme is System, so native stays on the OS setting (forcing it would freeze prefers-color-scheme). */
   setTheme?: (bg: string, dark: boolean, system: boolean) => void;
   /** Crash recovery for docs too big for localStorage: the desktop app keeps them in a file. `write(new Uint8Array())` clears it. */
-  recovery?: { read: () => string; write: (bytes: Uint8Array | Parts) => void; orphans?: () => string[] };
+  recovery?: {
+    read: () => string; orphans?: () => string[];
+    /** With parts: the docs it holds (`shape`), where its pictures sit, and whether the page is going away (electron/recovery-store.cjs). */
+    write: (bytes: Uint8Array | (Parts & { shape?: string; media?: [number, number]; final?: boolean })) => void;
+  };
   /** This window's place among the app's windows, and what it opens with (read once, before the first render). */
   windowStart?: () => WindowStart;
   /** Show `path` in the window that has it, or with `alone` open a new window. False: this page opens it itself. */

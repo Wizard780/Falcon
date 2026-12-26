@@ -13,7 +13,7 @@ import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
 import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
-import { copies, finishSending } from '../editor/json-bytes';
+import { copies, finishSending, type Pieces } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
 import { ago, releaseNotes } from './update';
@@ -29,7 +29,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionRead, selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { diskPieces, mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
+import { diskPieces, diskShape, mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -194,9 +194,21 @@ function autosave(list: Backup[]): boolean {
   if (disk.length) writeDisk(disk, list); else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
 }
-const diskCopy = copies((parts) => bridge.recovery!.write(parts)); // on its way to the desktop app; the file keeps the last whole copy until then
+// On its way to the desktop app; the file keeps the last whole copy until then. With it go what lets the app keep
+// most copies small beside a plain one (electron/recovery-store.cjs): the docs it holds, where its pictures sit, and
+// whether the page is going away, when the copy is written plain.
+let copyNote: { shape: string; media?: [number, number]; final: boolean } | null = null;
+let finalNext = false;
+const diskCopy = copies((parts) => bridge.recovery!.write({ ...parts, ...copyNote }));
+function* notedPieces(disk: Backup[], list: Backup[]): Pieces {
+  const final = finalNext, at: { media?: [number, number] } = {};
+  finalNext = false;
+  copyNote = null;
+  yield* diskPieces(disk, list, at as { media: [number, number] });
+  copyNote = { shape: diskShape(disk), media: at.media, final };
+}
 function writeDisk(disk: Backup[], list: Backup[]) {
-  if (bridge.sendPart) diskCopy.send(diskPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
+  if (bridge.sendPart) diskCopy.send(notedPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
   diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
@@ -688,7 +700,7 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
+    const flush = () => { window.clearTimeout(saveTimer); finalNext = true; backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {
