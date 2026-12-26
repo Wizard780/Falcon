@@ -165,7 +165,7 @@ describe('recovery files killed mid-write', () => {
       const tally = await crashRuns(base, dir, KILLS, Number(process.env.RECOVERY_SEED) || 2, ['plain'], { 1: 'midwrite' }, 2);
       if (process.env.RECOVERY_TALLY) fs.writeFileSync(`${process.env.RECOVERY_TALLY}.full`, JSON.stringify({ ...tally, freeAfter: free() }));
       expect(tally['failed writes']).toBeGreaterThan(0); // the disk did fill up
-      expect(tally['side copies after a plain copy didn\'t fit']).toBeGreaterThan(0); // and copies went beside the plain one
+      expect(tally['side copies after a plain copy didn\'t fit']).toBe(0); // after a failed plain copy, the next is plain, as main
     } finally {
       execFileSync('hdiutil', ['detach', dir, '-force'], { stdio: 'ignore' });
       fs.rmSync(base, { recursive: true, force: true });
