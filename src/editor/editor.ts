@@ -8,7 +8,7 @@ import { gapCursor } from 'prosemirror-gapcursor';
 import { fixTables } from 'prosemirror-tables';
 import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
-import { DOMParser as PMDOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
+import { DOMParser as PMDOMParser, Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { pastedText, repairedText, toggleColorMark } from './commands';
@@ -249,6 +249,18 @@ export function swapState(view: EditorView, state: EditorState) {
   view.setProps({ state }); // updateState would leave the outgoing doc in the view's props, held after its tab closes
 }
 
+/** A linked reference's positions are the doc node's `references` attribute, so an edit above a link changes the top
+ *  node's attributes, and ProseMirror then draws every paragraph again (over a second per key in a 16k-paragraph file).
+ *  Nothing drawn uses them: give the drawn doc the new attributes first, and ProseMirror compares the paragraphs as for
+ *  any other edit. Any other difference, or a view not shaped as expected (its docView is private), draws again as before. */
+export function keepDrawnDoc(view: EditorView, doc: PMNode) {
+  const drawn = (view as unknown as { docView?: { node?: PMNode } }).docView, old = drawn?.node;
+  if (!old || old.attrs === doc.attrs || old.attrs.references === doc.attrs.references) return;
+  if (old.type !== doc.type || !Mark.sameSet(old.marks, doc.marks)) return;
+  for (const k in doc.attrs) if (k !== 'references' && doc.attrs[k] !== old.attrs[k]) return;
+  drawn.node = doc.type.create(doc.attrs, old.content, old.marks);
+}
+
 /** Whether an edit reaches across many top-level paragraphs, from the first that differs to the last. */
 function changesMany(a: PMNode, b: PMNode): boolean {
   if (a === b) return false;
@@ -289,6 +301,10 @@ export function createView(mount: HTMLElement, onChange: (view: EditorView) => v
       return false;
     },
   });
+  // every state change goes through one of these: dispatch, a live session's state, a tab switch (setProps)
+  const { updateState, update } = view;
+  view.updateState = (state) => { keepDrawnDoc(view, state.doc); updateState.call(view, state); };
+  view.update = (props) => { keepDrawnDoc(view, props.state.doc); update.call(view, props); };
   const w = window as unknown as Record<string, unknown>;
   w.__falconView = view;
   w.__falconMarkMap = () => markMap((w.__falconView as EditorView).state.doc); // the focused editor, once files are joined
