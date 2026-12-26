@@ -353,6 +353,21 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     expect(shown.length).toBeGreaterThan(2); // the new round's previews were shown
   });
 
+  it('the whole relay drops after the preview and the joiner is back before the host: the join still finishes with the host’s doc', async () => {
+    const d = bigDoc(300);
+    const A = start(d);
+    await until(() => A.s.status.kind === 'live');
+    const o = A.s as unknown as { answerNow: (...a: unknown[]) => void; connect: () => void }, now = o.answerNow.bind(A.s), connect = o.connect.bind(A.s);
+    let first = true;
+    o.answerNow = (...a) => { if (first) { first = false; return; } now(...a); }; // the first answer is lost with the connection
+    o.connect = () => { setTimeout(connect, 800); }; // the host comes back last
+    const shown: number[] = [];
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop, onPreview: (x) => { shown.push(x.childCount); if (shown.length === 2) relay.dropAll(); } }, A.s.invite());
+    open.push({ s });
+    await until(() => shown.length >= 2, 8000, 'the first preview');
+    await until(() => docOf(s.binding)?.textContent === d.textContent, 15_000, 'the host’s doc, once both are back');
+  });
+
   it('a host with nothing to preview from (its tab not there) answers as before', async () => {
     const A = start(bigDoc(60), { preview: false });
     await until(() => A.s.status.kind === 'live');
