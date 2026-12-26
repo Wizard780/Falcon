@@ -8,7 +8,9 @@ import { Decoration, DecorationSet } from 'prosemirror-view';
 import { ReplaceStep, Step, type Mapping } from 'prosemirror-transform';
 import { cardIndex, cardLinksKey } from '../src/editor/card-links';
 import { autoFormatVerbatim, inferVerbatim } from '../src/editor/doc-tools/verbatim';
-import { createState } from '../src/editor/editor';
+import { docOf, liveState, newBinding, seed } from '../src/collab/live-doc';
+import { createState, createView } from '../src/editor/editor';
+import { undo as liveUndo } from '../src/editor/live-hooks';
 import { footnotePlugin } from '../src/editor/footnotes';
 import { numberMarks, outlineNumbers, toggleRole } from '../src/editor/nav/numbering';
 import { forDecorations, ReplaceRangesStep } from '../src/editor/replace-ranges-step';
@@ -209,4 +211,42 @@ describe('Auto-Format to Verbatim in one step', () => {
     const step = new ReplaceRangesStep([new ReplaceStep(0, 3, new Slice(Fragment.from(paragraph.create(null, t('x'))), 0, 0)), new ReplaceStep(4, 5, new Slice(Fragment.from(t('Z')), 0, 0))]);
     expect(step.apply(doc).doc!.eq(schema.node('doc', null, [paragraph.create(null, t('x')), paragraph.create(null, t('Zc'))]))).toBe(true);
   });
+
+  it('ends the same on both peers of a live doc, with an edit by the other peer on the way, as before', async () => {
+    Object.assign(document, { elementFromPoint: () => null });
+    const zero = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) };
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () => zero as DOMRect;
+    Element.prototype.scrollIntoView = () => {};
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+    const tick = (ms = 0) => new Promise<void>((res) => setTimeout(res, ms));
+    const doc = createState(makeDoc(rng(11))).doc;
+    const ends: PMNode[][] = [];
+    for (const cmd of [oldAutoFormat, autoFormatVerbatim]) {
+      const hb = newBinding(); hb.doc.setPeerId(1n);
+      seed(hb, doc);
+      const mount = (b: typeof hb, d: PMNode) => { const el = document.createElement('div'); document.body.append(el); return createView(el, () => {}, liveState(createState(d), b, { name: 'x', color: '#2563eb' })); };
+      const host = mount(hb, doc), jb = newBinding(); jb.doc.setPeerId(2n);
+      jb.doc.import(hb.doc.export({ mode: 'snapshot' }));
+      const joiner = mount(jb, docOf(jb)!);
+      const trade = async () => { for (let i = 0; i < 2; i++) { jb.doc.import(hb.doc.export({ mode: 'update', from: jb.doc.oplogVersion() })); hb.doc.import(jb.doc.export({ mode: 'update', from: hb.doc.oplogVersion() })); await tick(); } };
+      await trade();
+      // the other peer types while the host formats, before either hears of the other's edit
+      joiner.dispatch(joiner.state.tr.insertText('typed ', 3));
+      expect(cmd(host.state, host.dispatch)).toBe(true);
+      await trade();
+      expect(host.state.doc.eq(joiner.state.doc)).toBe(true);
+      const formatted = host.state.doc;
+      await tick(600); // past the undo merge time, so the format is an undo step of its own
+      expect(liveUndo(host.state, host.dispatch)).toBe(true);
+      await trade();
+      expect(host.state.doc.eq(joiner.state.doc)).toBe(true);
+      ends.push([formatted, host.state.doc]);
+      host.destroy(); joiner.destroy();
+      document.body.innerHTML = '';
+    }
+    expect(ends[0][0].eq(ends[0][1])).toBe(false); // the format did something, and undo took it back
+    expect(ends[1][0].eq(ends[0][0])).toBe(true);
+    expect(ends[1][1].eq(ends[0][1])).toBe(true);
+  }, 60_000);
 });
