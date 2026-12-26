@@ -1854,6 +1854,12 @@ export function App() {
     confirm: confirmAsk,
     openPanel: () => setShareTab('live'),
     busy: () => !!locked(),
+    // the main editor's scroller, for a joiner's preview to show in while the live doc comes in; null when something else
+    // shows there (Home, SpeechDrop, files joined side by side)
+    previewBox: () => {
+      const sc = mainScroll.current;
+      return sc?.isConnected && !homeRef.current && !sdOnRef.current && !panes.current.size && scrollRef.current === sc && sc.getBoundingClientRect().width > 0 ? sc : null;
+    },
   });
   liveClosed.current = live.closed;
   /** A card that came in, into the open document below the caret's paragraph; why not, or null. */

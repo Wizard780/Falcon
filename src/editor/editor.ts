@@ -258,6 +258,14 @@ function changesMany(a: PMNode, b: PMNode): boolean {
   return Math.max(endA, endB) - from > 50;
 }
 
+/**
+ * `doc` laid out as the editor lays it out (its plugins, tables, page window), never editable, and wired to nothing in the
+ * app: not the focused editor, no change listener. A live session's joiner sees the doc in one until it's live (ui/Live.tsx).
+ */
+export function createReadView(mount: HTMLElement, doc: PMNode) {
+  return new EditorView(mount, { state: createState(doc), nodeViews: { table: tableView }, editable: () => false, attributes: { class: 'f-page-text', spellcheck: 'false' } });
+}
+
 export function createView(mount: HTMLElement, onChange: (view: EditorView) => void, doc?: PMNode | EditorState, onTransaction?: (tr: Transaction, view: EditorView) => void) {
   const view: EditorView = new EditorView(mount, {
     state: doc instanceof EditorState ? doc : createState(doc),
