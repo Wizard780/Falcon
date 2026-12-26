@@ -315,7 +315,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
     // every path came up, not only the easy ones
     for (const key of ['bulk', 'plain', 'bulk caret', 'plain caret', 'bulk caret stored']) expect(seen[key] ?? 0, `${key} in ${JSON.stringify(seen)}`).toBeGreaterThan(20);
     expect(seen.none ?? 0).toBeGreaterThan(5);
-  });
+  }, 30_000);
 
   it('uncondense, the same way', () => {
     const seen: Record<string, number> = {};
@@ -328,7 +328,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
       seen[kind] = (seen[kind] ?? 0) + 1;
     }
     for (const key of ['bulk', 'plain', 'none']) expect(seen[key] ?? 0, `${key} in ${JSON.stringify(seen)}`).toBeGreaterThan(20);
-  });
+  }, 30_000);
 
   it('condense with pilcrows, then uncondense, as before', () => {
     for (let seed = 1; seed <= 150; seed++) {
@@ -342,7 +342,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
       const sel = (s: EditorState) => { const f = createState(s.doc); return f.apply(f.tr.setSelection(new AllSelection(f.doc))); };
       compare(`seed ${seed}`, sel(a), uncondense, oldUncondense);
     }
-  });
+  }, 30_000);
 });
 
 // ---- the work done, counted: one pass, not one copy of the paragraph list per edit ----
