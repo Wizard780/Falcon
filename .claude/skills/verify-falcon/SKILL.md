@@ -15,6 +15,9 @@ Paths below are relative to the repo root. `V=.claude/skills/verify-falcon/bin/f
 
 ## Launch
 
+In a new worktree, fill `node_modules` first with `node scripts/worktree-deps.mjs`, not `npm ci`: it clones a matching
+install from another worktree (seconds, almost no disk) and runs `npm ci` itself when there is none. Never symlink it.
+
 ```sh
 V=.claude/skills/verify-falcon/bin/falcon-verify
 $V launch            # npm run build, then vite preview on a free 127.0.0.1 port
