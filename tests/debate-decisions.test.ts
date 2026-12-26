@@ -404,7 +404,7 @@ describe('DebateDrawer and ParadigmStrip decision badges', () => {
     expect(naBadge?.getAttribute('aria-label')).toBe('No Decision');
   });
 
-  it('says Tabroom didn't answer instead of N/A when the lookup timed out, keeping decisions it found', async () => {
+  it("says Tabroom didn't answer instead of N/A when the lookup timed out, keeping decisions it found", async () => {
     const mockDebate = makeDebateBridgeMock({
       scout: vi.fn(async () => ({
         ok: true as const,
