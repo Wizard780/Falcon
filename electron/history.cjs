@@ -239,6 +239,7 @@ function createHistoryStore(rootDir) {
 
   // A blob's pictures, by its hash. The hash is of the whole payload, mediaRefs included, so an entry can't go stale;
   // a lost or old file only means reading blobs again. Kept beside media/ and trimmed to the live blobs when rewritten.
+  // Its first line is the sha256 of the rest: a damaged file would name the wrong pictures, so one that doesn't match is ignored.
   const refsFile = path.join(rootDir, 'media-refs.json');
   let knownRefs = null;
 
@@ -246,7 +247,11 @@ function createHistoryStore(rootDir) {
     if (knownRefs) return knownRefs;
     const map = new Map();
     try {
-      const raw = JSON.parse(await fs.readFile(refsFile, 'utf8'));
+      const text = await fs.readFile(refsFile, 'utf8');
+      const nl = text.indexOf('\n');
+      const body = text.slice(nl + 1);
+      if (nl < 0 || text.slice(0, nl) !== sha256([body])) throw new Error('damaged');
+      const raw = JSON.parse(body);
       for (const [h, refs] of Object.entries(raw?.refs ?? {})) {
         if (validHash(h) && Array.isArray(refs) && refs.every(validHash)) map.set(h, refs);
       }
@@ -315,7 +320,8 @@ function createHistoryStore(rootDir) {
     }
     if (learned) {
       knownRefs = live;
-      await atomicWrite(refsFile, JSON.stringify({ refs: Object.fromEntries(live) })).catch(() => {});
+      const body = JSON.stringify({ refs: Object.fromEntries(live) });
+      await atomicWrite(refsFile, `${sha256([body])}\n${body}`).catch(() => {});
     }
     if (mediaEpoch !== epoch) return;
     const rm = Promise.all(

@@ -146,6 +146,38 @@ describe('version history picture cleanup', () => {
     }
   });
 
+  it('a damaged picture list on disk is ignored: no picture still in use is deleted, and the list is rebuilt', async () => {
+    const [p, q] = PICS;
+    const file = path.join(dir, 'media-refs.json');
+    const damages: [string, (text: string, hashOfA: string) => string][] = [
+      ['one character of a picture hash changed to another valid one', (t) => t.replace(p, `${p.slice(0, -1)}f`)],
+      ['an entry dropped', (t, h) => t.replace(new RegExp(`"${h}":\\[[^\\]]*\\],?`), '')],
+      ['truncated', (t) => t.slice(0, Math.floor(t.length / 2))],
+      ['written without a checksum, and wrong', (_t, h) => JSON.stringify({ refs: { [h]: [] } })],
+    ];
+    for (const [what, damage] of damages) {
+      await fsp.rm(dir, { recursive: true, force: true });
+      let store: Store = createHistoryStore(dir);
+      await snap(store, 'f_a', [p], 1, 'a', false);
+      await snap(store, 'f_b', [q], 2, 'b', true);
+      await snap(store, 'f_b', [], 3, 'b2', true);
+      await store.deleteDoc('u_probe'); // the list is on disk now
+      const hashOfA = (await store.list('f_a')).versions[0].hash;
+      const text = await fsp.readFile(file, 'utf8');
+      expect(text, what).toContain(p);
+      await fsp.writeFile(file, damage(text, hashOfA));
+      store = createHistoryStore(dir); // a relaunch reads the damaged list
+      const { versions } = await store.list('f_b');
+      await store.deleteVersion('f_b', versions[1].id); // q's last user goes; p is still f_a's
+      expect(await mediaOnDisk(dir), what).toEqual(new Set([p]));
+      const readFile = vi.spyOn(fsp, 'readFile');
+      store = createHistoryStore(dir);
+      await store.deleteDoc('u_probe');
+      expect(readFile.mock.calls.filter(([f]) => String(f).endsWith('.json.gz')).length, `${what}: rebuilt`).toBe(0);
+      readFile.mockRestore();
+    }
+  });
+
   it('a snapshot that needs a picture the cleanup is removing writes it again', async () => {
     const store = createHistoryStore(dir);
     const [p] = PICS;
