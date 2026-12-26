@@ -166,7 +166,7 @@ function createSpeechDrop({
       try {
         wait();
         const res = await fetchImpl(`${media}${room}/${index}/${encodeURIComponent(name)}`, { signal: ac.signal });
-        if (!res.ok) throw new Error();
+        if (res.status !== 200) throw new Error(); // a 206 is a piece of the file, and none was asked for
         const parts = [];
         let size = 0;
         for await (const part of res.body ?? []) {

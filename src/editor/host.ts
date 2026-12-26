@@ -219,6 +219,8 @@ export type SpeechDropBridge = {
   /** Download to ~/Downloads/SpeechDrop/<room>; a .docx comes back for Falcon to open, anything else opens in its app. */
   open: (room: string, index: number, name: string) => Promise<SdResult<{ path: string; docx: boolean }>>;
   download: (room: string, index: number, name: string) => Promise<SdResult<string>>;
+  /** The file `open` saved there wouldn't open: opening it again downloads it again. */
+  bad?: (path: string) => void;
   archive: (room: string, title: string) => Promise<SdResult<{ path: string; count: number; skipped: number }>>;
   /** The room's list, pushed on every change. Returns an unsubscribe (which stops watching). */
   watch: (room: string, files: SdFile[] | null, f: (u: { room: string; files: SdFile[]; live: boolean }) => void) => () => void;

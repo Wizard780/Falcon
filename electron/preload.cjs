@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('falcon', {
     pick: () => ipcRenderer.invoke('falcon:sd-pick'),
     open: (room, index, name) => ipcRenderer.invoke('falcon:sd-open', room, index, name),
     download: (room, index, name) => ipcRenderer.invoke('falcon:sd-download', room, index, name),
+    bad: (path) => ipcRenderer.send('falcon:sd-bad', path),
     archive: (room, title) => ipcRenderer.invoke('falcon:sd-archive', room, title),
     // the live list of `room`, one watch per room; returns an unsubscribe
     watch: (room, files, f) => {
