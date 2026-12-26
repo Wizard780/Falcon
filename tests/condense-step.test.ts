@@ -5,8 +5,10 @@ import { redo, undo } from 'prosemirror-history';
 import { CellSelection } from 'prosemirror-tables';
 import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep, Step } from 'prosemirror-transform';
 import { createState, createView, markMap } from '../src/editor/editor';
-import { replaceOne, setQuery } from '../src/editor/find';
-import type { EditorView } from 'prosemirror-view';
+import { findInfo, replaceOne, setQuery } from '../src/editor/find';
+import { cardLinksKey } from '../src/editor/card-links';
+import { validReferences } from '../src/editor/card-tools/reference';
+import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { redo as liveRedo, undo as liveUndo } from '../src/editor/live-hooks';
 import { docOf, liveState, newBinding, seed, type Binding } from '../src/collab/live-doc';
 import { schema } from '../src/editor/schema';
@@ -411,6 +413,33 @@ describe('Condense on a big card', () => {
     same(step(s1, undo).doc, s.doc);
   });
 
+  it('what holds a place inside the card goes where it did with the old command: Find, Back, a linked excerpt', () => {
+    const line = (i: number) => schema.nodes.paragraph.create(null, [schema.text(`  line ${i}  of the`), schema.text(' pdf  text ', [M.underline.create()])]);
+    const body = Array.from({ length: 60 }, (_, i) => line(i));
+    const head = schema.nodes.paragraph.create({ style: 'tag' }, schema.text('Tag'));
+    const source = head.nodeSize + body.slice(0, 30).reduce((n, b) => n + b.nodeSize, 0); // line 30
+    const copyAt = head.nodeSize + body.reduce((n, b) => n + b.nodeSize, 0) + 6; // after the Next tag
+    const link = { from: source + 1, to: source + 1 + body[30].content.size, start: copyAt, end: copyAt + body[30].nodeSize, by: 0, hl: 'keep', heading: false };
+    const doc = schema.nodes.doc.create({ references: [link] }, [head, ...body, schema.nodes.paragraph.create({ style: 'tag' }, schema.text('Next')), line(30)]);
+    expect(validReferences(doc, [link])).toHaveLength(1);
+    const scene = (press: Command) => {
+      const view = createView(document.body.appendChild(document.createElement('div')), () => {}, createState(doc));
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, source + 6)));
+      setQuery(view, 'pdf'); // Find's place: the caret in line 30
+      view.dispatch(view.state.tr.setMeta(cardLinksKey, { push: { pos: source + 9, top: 0 } })); // Back to inside line 30
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, source + 300)));
+      press(view.state, view.dispatch);
+      const out = { anchor: findInfo(view.state)!.anchor, back: cardLinksKey.getState(view.state)!.back, refs: view.state.doc.attrs.references, doc: view.state.doc.toJSON() };
+      view.destroy();
+      return out;
+    };
+    for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
+      const old = scene(oldCondense(mode)), now = scene(condense(mode));
+      expect(old.refs, mode).toHaveLength(1);
+      expect(now, mode).toEqual(old);
+    }
+  });
+
   it('every paragraph it doesn\'t change stays the same object', () => {
     let s = createState(bigCard(50));
     s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + 3, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + s.doc.child(2).nodeSize + 3)));
@@ -486,6 +515,42 @@ describe('live: Condense beside what the other person typed meanwhile', () => {
       seen.push(markMap(A.view.state.doc), markMap(B.view.state.doc), JSON.stringify(B.view.state.selection.toJSON()));
     }
     return seen;
+  }
+
+  /**
+   * Where my screen draws the other person's caret, sitting inside the card: before, right after I condense it, a moment
+   * later, and once they've heard of it; then where their own caret is, and the doc's size.
+   */
+  async function theirCaret(cmd: Command) {
+    const { A, B } = await pair(doc());
+    B.view.hasFocus = () => true; // jsdom gives it none: a caret is sent only with it
+    B.view.dispatch(B.view.state.tr.setSelection(TextSelection.create(B.view.state.doc, at(B.view, 'line 30') + 4)));
+    await tick();
+    const v = A.view;
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, at(v, 'line 40') + 2)));
+    v.dispatch(v.state.tr.insertText('!', at(v, 'untouched') + 9)); // the caret is mapped only when the last change was mine
+    A.b.presence.apply(B.b.presence.encodeAll());
+    await tick();
+    const plugin = v.state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!;
+    const drawn = () => (plugin.getState(A.view.state) as DecorationSet).find().map((d) => d.from);
+    const seen = [drawn()];
+    cmd(v.state, v.dispatch, v);
+    seen.push(drawn());
+    await tick(10);
+    seen.push(drawn());
+    await flush(A, B);
+    A.b.presence.apply(B.b.presence.encodeAll());
+    await tick(10);
+    seen.push(drawn(), [B.view.state.selection.head], [A.view.state.doc.content.size]);
+    return seen;
+  }
+  for (const how of ['merge', 'pilcrows', 'integrity'] as const) {
+    it(`${how}: the other person's caret inside the card is drawn where it was with the old command, right away and later`, async () => {
+      const now = await theirCaret(condense(how)), before = await theirCaret(oldCondense(how));
+      expect(before[0]).toHaveLength(1);
+      expect(now).toEqual(before);
+      expect(now[3]).toEqual(now[4]); // once their editor hears of it, where their own caret is
+    });
   }
 
   for (const mode of ['caret', 'select'] as const) {

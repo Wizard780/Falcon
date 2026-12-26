@@ -3,6 +3,7 @@ import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } 
 import { closeHistory } from 'prosemirror-history';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { isReading } from './read';
+import { mappingOf } from './exact-mapping';
 import { replaceRanges } from './replace-ranges-step';
 import { drawnBlocks, startsOf, topSet } from './window';
 
@@ -133,7 +134,7 @@ export const findPlugin = new Plugin<FindState>({
       const meta = tr.getMeta(findKey) as Meta | undefined;
       const query = meta?.query ?? prev.query;
       if (!meta && !(tr.docChanged && query)) return prev;
-      const anchor = meta?.anchor ?? (tr.docChanged ? tr.mapping.map(prev.anchor) : prev.anchor);
+      const anchor = meta?.anchor ?? (tr.docChanged ? mappingOf(tr).map(prev.anchor) : prev.anchor);
       const grouped = meta?.grouped ?? prev.grouped;
       const matches = meta?.matches ?? (tr.docChanged || query !== prev.query ? search(tr.doc, query) : prev.matches);
       const order = meta?.order ? meta.order

@@ -6,6 +6,7 @@ import { Decoration, DecorationSet, type EditorView, type NodeView, type NodeVie
 import { GapCursor } from 'prosemirror-gapcursor';
 import { TableView } from 'prosemirror-tables';
 import { isReading, readKey, visibleRank } from './read';
+import { mappingOf } from './exact-mapping';
 
 /**
  * The paragraphs and tables near the screen, drawn; the rest skipped. The browser's own
@@ -372,7 +373,7 @@ function remark(tr: Transaction, v: Win) {
   // trusts the range, so that paragraph stayed blank on screen (drawn only while the caret was on or next to it)
   const edge = (i: number, assoc: -1 | 1) => {
     if (i >= oldN) return i - oldN + n; // past the end (a range not yet clamped) stays past the end
-    const $p = doc.resolve(tr.mapping.map(startsOf(old)[i], assoc));
+    const $p = doc.resolve(mappingOf(tr).map(startsOf(old)[i], assoc));
     // landed inside a paragraph (a join across the edge): it holds the range's text, so it's in
     return $p.depth && assoc > 0 ? $p.index(0) + 1 : $p.index(0);
   };

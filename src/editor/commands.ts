@@ -10,6 +10,7 @@ import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
 import { replaceEach } from './replace-ranges-step';
 import { MultiSelection, normalize } from './multi';
+import { EXACT_MAPPING } from './exact-mapping';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -615,12 +616,15 @@ export const asOne = { after: 32 };
  * from..to. Each step copies the doc's whole list of paragraphs, so past a few dozen the ones between the first and the
  * last run on a copy of just those blocks, and go back in as one plain replace of the stretch they touched. The first and last stay
  * steps of their own, so undo groups quick typing around it as before. `bulk`: the mapping today's steps made, for the
- * selection (positions inside the one replace only reach its edges). Anything unexpected: today's steps.
+ * selection, and (EXACT_MAPPING) what else holds a position someone can see. Anything unexpected: today's steps.
  */
 function inSteps(state: EditorState, steps: readonly ReplaceStep[], from: number, to: number): { tr: Transaction; bulk: Mapping | null } {
   if (steps.length > asOne.after) {
     const tr = state.tr;
-    try { if (betweenAsOne(tr, steps, from, to)) return { tr, bulk: new Mapping(steps.map((s) => s.getMap())) }; } catch { /* today's steps */ }
+    try {
+      const exact = new Mapping(steps.map((s) => s.getMap()));
+      if (betweenAsOne(tr, steps, from, to)) return { tr: tr.setMeta(EXACT_MAPPING, exact), bulk: exact };
+    } catch { /* today's steps */ }
   }
   const tr = state.tr;
   for (const s of steps) tr.step(s);
