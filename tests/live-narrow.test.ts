@@ -386,3 +386,34 @@ describe('an editor that turns remote changes away (an AI cite holding its text)
     await end();
   }, 60_000);
 });
+
+describe('a one-child edit the narrowed write must leave to the whole walk', () => {
+  it("typing in front of a linked card moves the doc's references, and they reach Loro and the other peer", async () => {
+    const tag = P('tag', 'Transit'), cite = P('normal', 'Smith'), body = P('normal', 'Trips rose');
+    const from = tag.nodeSize + cite.nodeSize + 1, to = from + body.content.size;
+    const start = to + 1, end = start + body.nodeSize;
+    const references = [{ from, to, start, end, by: 0, hl: 'keep', heading: false }];
+    const { A, B } = await pair(schema.node('doc', { references }, [tag, cite, body, P('normal', 'Trips rose')]));
+    A.view.dispatch(A.view.state.tr.insertText('New ', 1)); // one child changed, and the doc's attrs with it
+    const moved = A.view.state.doc.attrs.references;
+    expect(moved).toEqual([{ ...references[0], from: from + 4, to: to + 4, start: start + 4, end: end + 4 }]);
+    await flush(A, B);
+    // a Loro left holding the old link would have it dropped as no longer matching, on every peer
+    for (const s of [A, B]) expect(s.view.state.doc.attrs.references).toEqual(moved);
+    expect(B.b.doc.toJSON()).toEqual(A.b.doc.toJSON());
+    for (const s of [A, B]) expect(s.view.state.doc.eq(docOf(s.b)!)).toBe(true);
+  });
+
+  it('a paragraph replaced by a table in one step (same child count, another node type) goes through', async () => {
+    const { A, B } = await pair(docN(6));
+    const cell = (t: string) => schema.nodes.table_cell.create(null, P('normal', t));
+    const table = schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('a'), cell('b')])]);
+    const p = at(A.view.state, 2) - 1;
+    expect(() => A.view.dispatch(A.view.state.tr.replaceWith(p, p + A.view.state.doc.child(2).nodeSize, table))).not.toThrow();
+    expect(A.view.state.doc.child(2).type).toBe(schema.nodes.table);
+    await flush(A, B);
+    expect(B.view.state.doc.child(2).type).toBe(schema.nodes.table);
+    expect(B.b.doc.toJSON()).toEqual(A.b.doc.toJSON());
+    for (const s of [A, B]) expect(s.view.state.doc.eq(docOf(s.b)!)).toBe(true);
+  });
+});
