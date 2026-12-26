@@ -19,7 +19,7 @@ import {
   redo, undo, updateLoroToPmState, type LoroDocType, type LoroNodeMapping,
 } from 'loro-prosemirror';
 import { Fragment, Mark, Node as PMNode, Slice } from 'prosemirror-model';
-import { DecorationSet, type EditorView } from 'prosemirror-view';
+import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-state';
 import { schema } from '../editor/schema';
 import { repairNode } from '../editor/repair';
@@ -255,7 +255,7 @@ export function liveState(state: EditorState, b: Binding, me: Peer): EditorState
       sync,
       LoroUndoPlugin({ doc: b.doc, undoManager: b.undo }),
       newStep(b),
-      contained(LoroEphemeralCursorPlugin(b.presence, { user: me, createCursor: (peer) => caret(b, peer), createSelection: () => ({ class: 'f-peer-sel' }) })),
+      contained(LoroEphemeralCursorPlugin(b.presence, { user: me, createCursor: (peer) => caret(b, peer), createSelection: () => ({ class: 'f-peer-sel' }) }), b),
       settle,
       attach,
     ],
@@ -272,16 +272,81 @@ export function localState(state: EditorState, plugins: readonly Plugin[]): Edit
  * instead of throwing: its state is worked out in every transaction, so a throw there would stop remote edits showing.
  * Same key, so the plugin's own lookups still find its state.
  */
-function contained(p: Plugin<DecorationSet>): Plugin<DecorationSet> {
+function contained(p: Plugin<DecorationSet>, b: Binding): Plugin<DecorationSet> {
   const st = p.spec.state!;
   return new Plugin<DecorationSet>({
     ...p.spec,
     state: {
       init: (config, state) => { try { return st.init.call(p, config, state); } catch { return DecorationSet.empty; } },
-      // the plugin maps the carets through `tr`
-      apply: (tr, value, old, state) => { try { return st.apply.call(p, tr.steps.some((s) => s instanceof ReplaceRangesStep) ? Object.create(tr, { mapping: { value: forDecorations(tr.mapping) } }) : tr, value, old, state); } catch { return DecorationSet.empty; } },
+      // the plugin maps the carets through `tr`, or places them all again after a change that came in or a caret moving
+      apply: (tr, value, old, state) => {
+        try {
+          const redraw = loroSyncPluginKey.getState(state)?.changedBy !== 'local' || (tr.getMeta(CARETS) as { presenceUpdated?: boolean } | undefined)?.presenceUpdated;
+          const placed = redraw ? carets(state, b, (ATTACHED.getState(old) ?? ATTACHED.getState(state)) as Synced | undefined) : null;
+          return placed ?? st.apply.call(p, tr.steps.some((s) => s instanceof ReplaceRangesStep) ? Object.create(tr, { mapping: { value: forDecorations(tr.mapping) } }) : tr, value, old, state);
+        } catch { return DecorationSet.empty; }
+      },
     },
   });
+}
+
+/**
+ * Everyone else's carets placed in `state`, as the binding's carets plugin places them (createDecorations), but without
+ * reading every top-level child out of Loro for each caret on every change that comes in (cursorToAbsolutePosition: 10
+ * of the 15 ms a remote key cost on a 16,000-paragraph doc). The top-level child a caret is in is found from its path,
+ * and the children before it counted from `synced`'s doc, whose children are what the node map has for Loro's, in order:
+ * the sizes the binding would add up. Null, for the binding's own way, when Loro isn't provably that doc.
+ */
+function carets(state: EditorState, b: Binding, synced: Synced | undefined): DecorationSet | null {
+  const s = loroSyncPluginKey.getState(state);
+  const top = s && s.doc === b.doc ? synced?.top(s.mapping) : null;
+  if (!s || !top) return null;
+  const store = b.presence, doc = b.doc, d: Decoration[] = [];
+  for (const [peer, cursor] of Object.entries(store.getAll())) {
+    if (peer === doc.peerIdStr || !cursor.anchor || !cursor.focus) continue;
+    const [focus, focusUpdate] = caretAt(cursor.focus, doc, s.mapping, top);
+    d.push(Decoration.widget(focus, caret(b, peer)));
+    const local = () => store.getLocal()?.user;
+    if (!cursorEq(cursor.anchor, cursor.focus)) {
+      const [anchor, anchorUpdate] = caretAt(cursor.anchor, doc, s.mapping, top);
+      d.push(Decoration.inline(Math.min(anchor, focus), Math.max(anchor, focus), { class: 'f-peer-sel' }));
+      // as the binding does (Cursors.setLocal keeps it from landing in this peer's own caret)
+      if (focusUpdate || anchorUpdate) store.setLocal({ ...(local() && { user: local() }), anchor: anchorUpdate || cursor.anchor, focus: focusUpdate || cursor.focus });
+    } else if (focusUpdate) store.setLocal({ ...(local() && { user: local() }), focus: focusUpdate, anchor: focusUpdate });
+  }
+  return DecorationSet.create(state.doc, d);
+}
+function cursorEq(a?: Cursor, b?: Cursor) {
+  if (!a || !b) return !a && !b;
+  const x = a.pos(), y = b.pos();
+  return x?.peer === y?.peer && x?.counter === y?.counter && a.containerId() === b.containerId();
+}
+/** The binding's cursorToAbsolutePosition, with the top level counted in `top` (see carets). */
+function caretAt(cursor: Cursor, doc: LoroDoc, mapping: LoroNodeMapping, top: PMNode): [number, Cursor | undefined] {
+  const id = cursor.containerId();
+  let index = -1, target: ContainerID, node: Container | undefined, update: Cursor | undefined;
+  if (id.endsWith('List')) {
+    const parent = doc.getContainerById(id)?.parent();
+    if (!parent) return [1, undefined];
+    target = parent.id; node = parent.parent()?.parent(); index = 0;
+  } else {
+    const pos = doc.getCursorPos(cursor);
+    if (!pos) return [1, undefined];
+    update = pos.update; index += pos.offset; target = id; node = doc.getText(id).parent()?.parent();
+  }
+  for (; node; target = node.id, node = node.parent()?.parent(), index += 1) {
+    const kids = (node as LoroMap).get('children');
+    if (!(kids instanceof LoroList)) throw new Error('Unreachable code');
+    const path = node.parent() ? null : doc.getPathToContainer(target), j = path?.length === 3 && path[0] === 'doc' && path[1] === 'children' ? path[2] : null;
+    if (typeof j === 'number' && j < top.childCount) { for (let i = 0; i < j; i++) index += top.child(i).nodeSize; continue; }
+    for (const c of kids.toArray() as { id?: ContainerID }[]) {
+      if (c.id === target) break;
+      const m = c.id && mapping.get(c.id);
+      if (Array.isArray(m)) for (const x of m) index += x.nodeSize;
+      else if (m) index += m.nodeSize;
+    }
+  }
+  return [index, update];
 }
 
 /**
@@ -372,6 +437,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   const holds: Synced = {
     holds: (doc, mapping, at) => !b.whole && !!synced && synced.doc === doc && synced.mapping === mapping && synced.at === at,
     set: (doc, mapping) => { synced = { doc, mapping, at: version() }; },
+    top: (mapping) => (!b.whole && synced && synced.mapping === mapping && synced.at === version() ? synced.doc : null),
   };
   /**
    * A local edit that changed one top-level child (a key typed, a word formatted) written into Loro alone. The binding
@@ -492,6 +558,8 @@ type Synced = {
   holds(doc: PMNode, mapping: unknown, at: string): boolean;
   /** Loro is `doc` now, its top-level containers mapped to doc's children */
   set(doc: PMNode, mapping: unknown): void;
+  /** The doc whose children are what `mapping` has for Loro's top-level children now, in order, if that's provable */
+  top(mapping: unknown): PMNode | null;
 };
 /** A Loro version as a string to compare: the same frontiers in any order give the same one. */
 const versionKey = (f: readonly { peer: string; counter: number }[]) => f.map((x) => `${x.peer}:${x.counter}`).sort().join();
