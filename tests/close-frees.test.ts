@@ -34,3 +34,12 @@ it('closed files let go of their documents without another file being opened', a
   expect(await collected(held[1])).toBe(true);
   expect(await collected(held[0])).toBe(true);
 });
+
+it('the editor lets go of the document it was made with once that file is gone', async () => {
+  const bytes = await docxBytes('One tag');
+  const app = await mountApp({ openFile: async () => ({ name: 'One.docx', path: '/One.docx', data: bytes }) });
+  const blank = new WeakRef(app.view().state); // the state the editor was made with
+  await app.menu('open', 200);
+  expect([app.tabs(), app.text()]).toEqual([['One'], 'One tag']);
+  expect(await collected(blank)).toBe(true);
+});
