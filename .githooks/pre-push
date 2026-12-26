@@ -1,6 +1,21 @@
 #!/bin/sh
-# Typecheck and unit tests before every push (about 6s), so a red check is caught here instead of in CI.
+# Typecheck and unit tests before every push (about 25s), so a red check is caught here instead of in CI.
 # Skip once with: git push --no-verify
 set -e
+# These exact files already passed here (a retried push, or the same commit under another branch name): nothing to run again.
+# Only with no uncommitted or untracked files, which the tests would see and the commit doesn't have.
+passed="$(git rev-parse --git-path falcon-tests-passed)"
+tree() { [ -n "$(git status --porcelain)" ] || git rev-parse 'HEAD^{tree}'; }
+before="$(tree)"
+skip=no
+if [ -n "$before" ] && [ "$(cat "$passed" 2>/dev/null)" = "$before" ]; then
+  skip=yes
+  # git lists what is being pushed: every commit must hold those files, not only the one checked out
+  while read -r _ sha _ _; do
+    case "$sha" in *[!0]*) [ "$(git rev-parse "$sha^{tree}")" = "$before" ] || skip=no ;; esac # all zeros: a deleted branch
+  done
+fi
+if [ "$skip" = yes ]; then echo "tests already passed on these files"; exit 0; fi
 npx tsc
 npx vitest run --reporter=dot
+if [ -n "$before" ] && [ "$(tree)" = "$before" ]; then echo "$before" > "$passed"; fi
