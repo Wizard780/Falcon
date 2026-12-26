@@ -1019,7 +1019,16 @@ function walk(ix, p) {
     if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
     ws[k] = sc;
   };
-  const run = (x, i, e) => { for (; i < e; i++) touch(x[i], s); };
+  // (touch() written out again here, where every posting goes: called from here, V8 stopped inlining it whenever a
+  // changes index had cards to merge, which made typing a quarter slower)
+  const run = (x, i, e) => {
+    for (; i < e; i++) {
+      const k = x[i];
+      if (ws[k] >= s) continue;
+      if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
+      ws[k] = s;
+    }
+  };
   runs(c.tcRows, p.tc.pa, p.tc.pb, (k) => { s = p.tc.flags[k] & START ? 6 : 3; c.tcRows.each(p.tc.pa[k], p.tc.pb[k], run); });
   // headings in order, so their cards are read in order
   const hs = U32.from(p.heads).sort(), ha = hs.map((h) => c.hcOff.get(h)), hb = hs.map((h) => c.hcOff.get(h + 1));
