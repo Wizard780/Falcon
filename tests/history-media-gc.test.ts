@@ -210,34 +210,55 @@ describe('version history picture cleanup', () => {
     expect(await fsp.readdir(path.join(dir, 'media-aside'))).toEqual([]); // q, unused, is gone for good
   });
 
-  it('a snapshot that needs a picture the cleanup is removing writes it again', async () => {
-    const store = createHistoryStore(dir);
+  it('a picture aside since the last launch, sent again and unused again while the doc shows it, survives the purge', async () => {
     const [p] = PICS;
+    let store: Store = createHistoryStore(dir);
     await snap(store, 'f_a', [p], 1, 'a1', false);
-    await snap(store, 'f_a', [], 2, 'a2', false);
-    const realRm = fsp.rm.bind(fsp);
-    const realRename = fsp.rename.bind(fsp);
-    let removing!: () => void;
-    const started = new Promise<void>((res) => { removing = res; });
-    let release!: () => void;
-    const held = new Promise<void>((res) => { release = res; });
-    const isP = (f: unknown) => String(f) === path.join(dir, 'media', `${p}.bin`);
-    vi.spyOn(fsp, 'rm').mockImplementation(async (f, o) => {
-      if (isP(f)) { removing(); await held; }
-      return realRm(f, o);
-    });
-    vi.spyOn(fsp, 'rename').mockImplementation(async (f, t) => { // the cleanup may move it aside instead
-      if (isP(f)) { removing(); await held; }
-      return realRename(f, t);
-    });
-    const { versions } = await store.list('f_a');
-    const del = store.deleteVersion('f_a', versions[1].id); // the only version using p: the cleanup removes it
-    await started;
-    const saved = snap(store, 'f_b', [p], 3, 'b1', false); // another doc's snapshot uses p, data and all
-    await new Promise((res) => setTimeout(res, 20));
-    release();
-    await Promise.all([del, saved]);
+    await store.deleteVersion('f_a', (await store.list('f_a')).versions[0].id); // p goes aside
+    store = createHistoryStore(dir); // a new launch: the page sends p's data again
+    await snap(store, 'f_a', [p], 2, 'a2', false);
+    await store.deleteVersion('f_a', (await store.list('f_a')).versions[0].id); // unused again; the doc still shows it
+    await store._purgeAside();
+    const doc = { type: 'doc', content: [{ type: 'text', text: 'a3' }] };
+    await store.snapshot({ docKey: 'f_a', kind: 'auto', ts: 3, words: 1, paras: 1, doc, mediaRefs: [p] }); // no data: sent this launch
     expect(await mediaOnDisk(dir)).toEqual(new Set([p]));
+  });
+
+  it('a snapshot that needs a picture the cleanup is removing writes it again', async () => {
+    for (const withData of [true, false]) {
+      await fsp.rm(dir, { recursive: true, force: true });
+      vi.restoreAllMocks();
+      const store = createHistoryStore(dir);
+      const [p] = PICS;
+      await snap(store, 'f_a', [p], 1, 'a1', false);
+      await snap(store, 'f_a', [], 2, 'a2', false);
+      const realRm = fsp.rm.bind(fsp);
+      const realRename = fsp.rename.bind(fsp);
+      let removing!: () => void;
+      const started = new Promise<void>((res) => { removing = res; });
+      let release!: () => void;
+      const held = new Promise<void>((res) => { release = res; });
+      const isP = (f: unknown) => String(f) === path.join(dir, 'media', `${p}.bin`);
+      vi.spyOn(fsp, 'rm').mockImplementation(async (f, o) => {
+        if (isP(f)) { removing(); await held; }
+        return realRm(f, o);
+      });
+      vi.spyOn(fsp, 'rename').mockImplementation(async (f, t) => { // the cleanup may move it aside instead
+        if (isP(f)) { removing(); await held; }
+        return realRename(f, t);
+      });
+      const { versions } = await store.list('f_a');
+      const del = store.deleteVersion('f_a', versions[1].id); // the only version using p: the cleanup removes it
+      await started;
+      const doc = { type: 'doc', content: [{ type: 'text', text: 'b1' }] };
+      const saved = withData // another doc's snapshot uses p, with its data or, sent already this launch, without
+        ? snap(store, 'f_b', [p], 3, 'b1', false)
+        : store.snapshot({ docKey: 'f_b', kind: 'auto', ts: 3, words: 1, paras: 1, doc, mediaRefs: [p] });
+      await new Promise((res) => setTimeout(res, 20));
+      release();
+      await Promise.all([del, saved]);
+      expect(await mediaOnDisk(dir), `with data: ${withData}`).toEqual(new Set([p]));
+    }
   });
 
   it('reads the pictures from the end of a blob the same as parsing it whole', () => {
