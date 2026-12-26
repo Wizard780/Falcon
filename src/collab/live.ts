@@ -20,6 +20,7 @@ import { b64url, BadEnvelope, newRoom, openFrame, roomKey, sealFrame, unb64url, 
 import { docOf, holdsDoc, newBinding, SCHEMA_ID, seed, type Binding, type Peer } from './live-doc';
 import { checkRooms, nextUtcMidnight } from './relay';
 import { TYPING_MS } from './live-store';
+import { canPreview, decodePreview, encodePreview } from './live-preview';
 import type { Node as PMNode } from 'prosemirror-model';
 
 /**
@@ -40,6 +41,10 @@ const FRAME_UPDATE = 1, FRAME_ASK = 2, FRAME_TO = 3;
  * doesn't know a tag skips it, so SCHEMA_ID counts these in: a session only runs between Falcons that know them.
  * T_CATCHUP marks a frame of edits made while away, not typed now. */
 const T_UPDATE = 1, T_PRESENCE = 2, T_VERSION = 3, T_ME = 4, T_END = 5, T_REMOVE = 6, T_CATCHUP = 7;
+/** T_PREVIEW_OK, in an ask: a joiner with no doc yet that can show a preview (live-preview.ts). T_PREVIEW, in a message of
+ * its own to that joiner alone: one, sent before the answer. Unlike the tags above, SCHEMA_ID leaves these out: a Falcon
+ * from before them skips the first in an ask and so is never sent the second, and an older peer never asks for one. */
+const T_PREVIEW_OK = 8, T_PREVIEW = 9;
 /** Caret colors, one per peer (chosen from its Loro peer id, so it's the same on every screen). */
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#d97706', '#7c3aed', '#0891b2'];
 
@@ -89,7 +94,11 @@ export type SessionOpts = { relay: string; room: string; key: Uint8Array; doc: s
   /** this peer started the session */
   host?: boolean;
   /** how long an ask waits for its answer before trying the next peer (tests shorten it) */
-  askWait?: number };
+  askWait?: number;
+  /** the doc as this peer's editor has it now, for a joiner's preview (null: none to give) */
+  preview?: () => PMNode | null;
+  /** a joiner shows this until ready (the top of the doc, then all of it); never called once Loro holds a doc */
+  onPreview?: (doc: PMNode) => void };
 
 export class LiveSession {
   readonly binding: Binding;
@@ -133,6 +142,7 @@ export class LiveSession {
   /** `ready` has resolved: the doc a sync builds before then is the one the joiner opens (docOf's keep) */
   private hasDoc = false;
   private offs: (() => void)[] = [];
+  private previews = Promise.resolve(); // decoded one after another, so the whole one comes after the top
 
   /** `doc`: what the host just seeded Loro with, so ready doesn't build it again */
   constructor(private o: SessionOpts, binding: Binding, doc?: PMNode) {
@@ -346,7 +356,9 @@ export class LiveSession {
 
   private sendAsk() {
     window.clearTimeout(this.ask.timer);
-    void this.send(FRAME_ASK, [[T_VERSION, this.binding.doc.oplogVersion().encode()], this.mePart()], [this.ask.attempt]);
+    const list: [number, Uint8Array][] = [[T_VERSION, this.binding.doc.oplogVersion().encode()], this.mePart()];
+    if (this.o.onPreview && !holdsDoc(this.binding) && canPreview()) list.push([T_PREVIEW_OK, new Uint8Array()]);
+    void this.send(FRAME_ASK, list, [this.ask.attempt]);
     this.ask.timer = window.setTimeout(() => {
       if (!this.joined || this.status.kind !== 'syncing') return;
       // no answer: ask the next one (the first may be asleep with its socket not yet known dead)
@@ -380,6 +392,9 @@ export class LiveSession {
   private mePart(): [number, Uint8Array] { return [T_ME, te.encode(JSON.stringify({ peer: this.binding.doc.peerIdStr, name: this.me.name, color: this.me.color, schema: SCHEMA_ID, host: this.hosting }))]; }
 
   private onParts(kind: number, from: number, list: [number, Uint8Array][]) {
+    // a preview is a message of its own: it touches nothing else here (an older Falcon skips the tag, and is never sent one)
+    const preview = list.find(([t]) => t === T_PREVIEW);
+    if (preview) { if (kind === FRAME_TO) this.showPreview(preview[1]); return; }
     const updates: Uint8Array[] = [];
     let version: Uint8Array | null = null;
     for (const [tag, bytes] of list) {
@@ -419,7 +434,7 @@ export class LiveSession {
       const m = this.names.get(from);
       if (m && kind === FRAME_UPDATE && !list.some(([t]) => t === T_CATCHUP)) { const was = m.at ?? 0; m.at = Date.now(); if (m.at - was > TYPING_MS) this.setMembers(); } // the screens re-read `at` as they tick
     }
-    if (kind === FRAME_ASK && version) this.answer(from, version);
+    if (kind === FRAME_ASK && version) this.answer(from, version, list.some(([t]) => t === T_PREVIEW_OK));
     else if (kind === FRAME_TO && this.status.kind === 'syncing' && !updates.length && !docOf(this.binding) && this.ask.attempt + 1 < this.ask.peers) {
       // they had no doc either (joined a moment ago themselves): ask the next one
       this.ask.attempt++;
@@ -439,9 +454,43 @@ export class LiveSession {
     for (const u of updates) { try { this.binding.doc.import(u); } catch { /* one Loro can't read: the next sync covers it */ } }
   }
 
-  /** Someone asked for what they're missing: send it to them alone. Someone with nothing gets the whole doc as a snapshot. */
-  private answer(to: number, version: Uint8Array) {
-    const theirs = VersionVector.decode(version), doc = this.binding.doc;
+  /** A preview for this joiner, shown if it's still wanted once unzipped and checked (live-preview.ts decodePreview). */
+  private showPreview(bytes: Uint8Array) {
+    const show = this.o.onPreview;
+    if (!show || this.hasDoc || holdsDoc(this.binding)) return;
+    const copy = bytes.slice();
+    this.previews = this.previews.then(async () => {
+      const doc = await decodePreview(copy);
+      // the live doc may have come in meanwhile: it wins
+      if (doc && !this.stopped && !this.hasDoc && !holdsDoc(this.binding)) show(doc);
+    }).catch(() => {});
+  }
+
+  /**
+   * Someone asked for what they're missing: send it to them alone. Someone with nothing gets the whole doc as a snapshot,
+   * and first, if they asked for one, a preview: the top of the doc, then all of it (live-preview.ts). The snapshot goes
+   * out as it always did, after them; anything at all going wrong with a preview just leaves it out.
+   */
+  private answer(to: number, version: Uint8Array, wantsPreview = false) {
+    const theirs = VersionVector.decode(version);
+    const view = wantsPreview && !theirs.length() && holdsDoc(this.binding) && canPreview() ? this.o.preview?.() : null;
+    if (!view) { this.answerNow(to, theirs); return; }
+    // only to whoever asked: should they leave and someone else get their slot meanwhile, it goes to nobody
+    const who = this.names.get(to)?.peer, still = () => !!who && this.names.get(to)?.peer === who && !this.stopped;
+    const target = new Uint8Array(4);
+    new DataView(target.buffer).setUint32(0, to);
+    void (async () => {
+      try {
+        const { head, whole } = await encodePreview(view);
+        if (head && still()) await this.send(FRAME_TO, [[T_PREVIEW, head]], [...target]);
+        if (still()) await this.send(FRAME_TO, [[T_PREVIEW, whole]], [...target]);
+      } catch { /* no preview */ }
+      if (!this.stopped && (!who || this.names.get(to)?.peer === who)) this.answerNow(to, theirs);
+    })();
+  }
+
+  private answerNow(to: number, theirs: VersionVector) {
+    const doc = this.binding.doc;
     const list: [number, Uint8Array][] = [];
     if (holdsDoc(this.binding)) list.push([T_UPDATE, theirs.length() ? doc.export({ mode: 'update', from: theirs }) : doc.export({ mode: 'snapshot' })]);
     list.push([T_VERSION, doc.oplogVersion().encode()], this.mePart(), [T_PRESENCE, this.binding.presence.encodeAll()]);
