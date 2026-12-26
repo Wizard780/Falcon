@@ -634,7 +634,7 @@ describe('far paragraphs are empty placeholders', () => {
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
-  it('while scrolling fast (a screen or more an event) draws the 48 tall paragraphs main does, and a few again once it stops', async () => {
+  it('while scrolling fast (a screen or more an event) draws the 48 tall paragraphs main does, and a few again after a jump', async () => {
     const sc = document.createElement('div');
     sc.className = 'f-scroll';
     document.body.append(sc);
@@ -681,13 +681,16 @@ describe('far paragraphs are empty placeholders', () => {
       sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 2000 }));
       scrollTo(110 * tall + 1000);
       expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
-      // stopped: back to the few around the screen
+      // stopped: still main's range (a zoom or typing now behaves as on main), until the page's own jump lands outside it
       await new Promise((r) => setTimeout(r, 400));
-      expect(drawn()).toEqual([108, 109, 110, 111, 112, 113]);
+      expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
+      scrollTo(200 * tall + 1000);
+      expect(drawn()).toEqual([198, 199, 200, 201, 202, 203]);
+      scrollTo(110 * tall + 1000);
       // a press on the scrollbar whose release the page never hears, then the mouse moves with no button down: the
       // page's own jumps after aren't a drag
       sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-      scrollTo(111 * tall + 1000);
+      scrollTo(110 * tall + 1500);
       document.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { buttons: 0 }));
       scrollTo(120 * tall + 1000);
       scrollTo(130 * tall + 1000);
@@ -743,12 +746,15 @@ describe('far paragraphs are empty placeholders', () => {
       for (let k = 1; k <= 8; k++) { scrollTo(170 * tall + 1000 + k * 100); tick(50); }
       expect(drawn()[0] % 48).toBe(0);
       expect(drawn().length).toBeGreaterThanOrEqual(48);
-      tick(310); // still for 300 ms: narrow then, with no scroll needed, before anything else moves the page
+      tick(310); // still: main's range stays, until the page's own jump lands outside it
+      expect(drawn().length).toBeGreaterThanOrEqual(48);
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      scrollTo(300 * tall + 1000);
       expect(drawn().length).toBeLessThan(12);
     } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
 
-  it('narrows only once the page has been still for 300 ms, never under a glide that keeps scrolling it', () => {
+  it('after a fast scroll keeps main\'s range through a glide and stillness, and narrows when a jump lands outside it', () => {
     const sc = document.createElement('div');
     sc.className = 'f-scroll';
     document.body.append(sc);
@@ -779,7 +785,9 @@ describe('far paragraphs are empty placeholders', () => {
       document.dispatchEvent(new Event('pointerup', { bubbles: true }));
       // the page's own small scrolls (a zoom's glide), 200 ms apart for a second: wide all along
       for (let k = 1; k <= 5; k++) { tick(200); scrollTo(110 * tall + 1000 + k * 50); expect(drawn().length).toBeGreaterThanOrEqual(45); }
-      tick(305); // still for 300 ms: narrow now, with no scroll needed
+      tick(1000); // still: never narrowed on a timer, so nothing moves under a zoom's glide or typing
+      expect(drawn().length).toBeGreaterThanOrEqual(45);
+      scrollTo(300 * tall + 1000); // the page's own jump (an outline click, Find) outside it: narrow
       expect(drawn().length).toBeLessThan(12);
     } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });

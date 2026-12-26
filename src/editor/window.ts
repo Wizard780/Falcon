@@ -31,7 +31,7 @@ const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
 const TALL = 0.5, TALL_PX = 450, TALL_MARGIN = 3; // ...or three, when the blocks there average TALL screens and TALL_PX or more
-const FAST_MS = 100, FAST_HOLD = 300; // scroll events a screen or more apart within FAST_MS: STEP-snapped until FAST_HOLD after
+const FAST_MS = 100; // the user's scroll events a screen or more apart within this: STEP-snapped (main's range) until a jump
 
 const offsetCache = new WeakMap<PMNode, Int32Array>();
 
@@ -448,6 +448,18 @@ function nearRange(view: EditorView, sc: HTMLElement, fast = false) {
   };
 }
 
+/** True when the screen `box` shows a top-level child outside the drawn range (outside Read mode): a jump. */
+function landsOutside(view: EditorView, box: DOMRect) {
+  const n = view.state.doc.childCount, kids = topKids(view), cur = windowKey.getState(view.state)!;
+  if (kids.length < n || !n) return false;
+  const at = (y: number) => {
+    let lo = 0, hi = n;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (blockRect(kids[mid]).bottom <= y) lo = mid + 1; else hi = mid; }
+    return Math.min(lo, n - 1);
+  };
+  return at(box.top) < cur.from || at(box.bottom) >= cur.to;
+}
+
 /** Start of the top-level child at height `y` (client px): the first one whose bottom is below it, as the browser's own
  *  hit test picks in the gap between two (where text would land, the outline wants only the paragraph). The end of the
  *  doc below the last one. Search visible blocks only. A native caret hit test in Read mode can
@@ -526,14 +538,15 @@ export const windowPlugin = new Plugin<Win>({
     let raf = 0;
     let sc: HTMLElement | null = null;
     // fast scrolling (a scrollbar drag, a fling: steps of a screen or more, past the margin each measure leaves): the
-    // compositor scrolls the page before the scroll event comes, so each step must already be drawn. Draw the wide
-    // range of 48 children while it lasts. Only for the user's own scrolling (wheel, touch, a pointer held on the
-    // scroller: its scrollbar): the page's own scrolls (zoom, Find, the outline) are drawn in their frame anyway, and
-    // a zoom's steps, a few screens each, would swap the range back and forth under the text
+    // compositor scrolls the page before the scroll event comes, so each step must already be drawn. From then on draw
+    // main's wide range (48 children, snapped), until the page's own scroll lands outside it (a jump: an outline click,
+    // Find). Never narrowed on a timer: a zoom's glide or typing after a fling then behaves exactly as on main. Only for
+    // the user's own scrolling (wheel, touch, a pointer held on the scroller: its scrollbar): the page's own scrolls are
+    // drawn in their frame anyway
     // A scroll is the wheel's when one came within FAST_MS and it moved no further than the wheels since the last scroll
     // said (plus a screen): a wheel can arrive after its own scroll, and the page's next jump mustn't count as it. Not
     // a Ctrl/Cmd wheel or pinch: that zooms, and the zoom's own scrolls keep its place. A touch moves with the finger
-    let lastY = 0, lastT = -Infinity, wide = false, shrink = 0, wheelAt = -Infinity, wheelPx = 0, held = false;
+    let lastY = 0, lastT = -Infinity, wide = false, wheelAt = -Infinity, wheelPx = 0, held = false;
     const onInput = (e: Event) => {
       const w = e as WheelEvent, t = performance.now();
       if (w.ctrlKey || w.metaKey) return;
@@ -542,7 +555,7 @@ export const windowPlugin = new Plugin<Win>({
       wheelPx += e.type !== 'wheel' ? Infinity : Math.abs(w.deltaY) * (w.deltaMode === 1 ? 40 : w.deltaMode === 2 ? innerHeight : 1);
     };
     // held: a press on the scroller outside the page (its scrollbar). The browser may not tell the page of its release,
-    // so a move with no button down or a key lets go too, and it counts only while the page keeps scrolling
+    // so a move with no button down or a key lets go too
     const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
     const onUp = (e: Event) => { if (e.type !== 'pointermove' || !(e as PointerEvent).buttons) held = false; };
     const measure = () => {
@@ -577,19 +590,13 @@ export const windowPlugin = new Plugin<Win>({
       const el = e.target instanceof Element ? e.target : document.scrollingElement;
       const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
-      // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still wide keeps it so
+      // than FAST_MS, and the scroll that came meanwhile would read as a pause
       const t = performance.now(), step = Math.abs(y - lastY), wheel = t - wheelAt < FAST_MS && step <= wheelPx + h;
-      if (h > 0 && step >= h && (t - lastT < FAST_MS || wide) && ((held && t - lastT < FAST_HOLD) || wheel)) wide = true;
+      if (h > 0 && step >= h && (t - lastT < FAST_MS || wide) && (held || wheel)) wide = true;
+      else if (wide && el && landsOutside(view, el.getBoundingClientRect())) wide = false; // a jump: drawn narrow
       wheelPx = 0;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
-      // wide until the page has been still for FAST_HOLD, whoever scrolls it, then narrow: never in the middle of a
-      // zoom's glide, whose own scrolls keep its place, which the narrowing (moving the page to keep the text still)
-      // would fight
-      if (wide) {
-        clearTimeout(shrink);
-        shrink = window.setTimeout(() => { wide = false; measure(); }, FAST_HOLD);
-      }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     const inputs = [['wheel', onInput], ['touchmove', onInput], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onUp], ['pointermove', onUp], ['keydown', onUp]] as const;
@@ -605,7 +612,7 @@ export const windowPlugin = new Plugin<Win>({
         groupPlaceholders(v, prev);
         if (readKey.getState(v.state) !== readKey.getState(prev) || (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount))) soon();
       },
-      destroy() { cancelAnimationFrame(raf); clearTimeout(shrink); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true });
+      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true });
         for (const [type, f] of inputs) document.removeEventListener(type, f, { capture: true });
       },
     };
