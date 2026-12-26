@@ -28,6 +28,10 @@ const WORKER_LIMITS = { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 4 
 const FAIL_RETRY_MS = 60_000; // a scan that failed outright is tried again after this long, not on every search
 const STAT_CONCURRENCY = 32;
 const WAVE_SIZE = 2048;
+// changed files go into a small index beside the big one (see card-search.cjs) while that and the big one's cards it
+// replaces stay under this many cards, or a 256th of the big one's: each search looks through it too, so it stays a
+// small part of the work (a big backfile is written again every ~45 saved files)
+const CHANGES_MIN = 1024;
 
 // A worker that dies (out of memory on a huge file, or any crash) is replaced: its batch is tried again one file at a time,
 // and a file that kills a worker on its own is marked bad, so one file can't stop the scan. Only when no worker can be
@@ -142,10 +146,15 @@ const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
  *  The index is searched where it lies on disk (see card-search.cjs), so only an open file is kept here. `onQuiet`
  *  runs a moment after the last search, once what searching kept is let go, and `onRelease` once the index is: a quiet
  *  process may not collect the garbage for a long while on its own. */
-function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet, firstCommit = 5000 } = {}) {
-  let ix = null; // the index file, open
+function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, onQuiet, firstCommit = 5000, changesMin = CHANGES_MIN } = {}) {
+  let ix = null; // the index file, open (with its changes index, when it has one)
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
   let opened = null, scanning = null, scannedAt = 0, retryAt = 0;
+  // a changes index was there but couldn't be used (damaged, or for another big index): searches wait for a scan,
+  // which reads its files again, instead of answering from the big index alone
+  // (a count: one set while a scan runs is for the files that scan may have read already, so it waits for the next)
+  let reread = 0;
+  const take = (x) => { if (x?.dropped) reread++; return x; };
   let progress = { done: 0, total: 0 };
   let idle = null, quiet = null, cool = null;
   let shown = { ix: null, cards: new Map() }; // hits lately shown, by card (see search)
@@ -170,22 +179,44 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     cool.unref?.();
   }
 
-  /** Puts a finished build in place of the index (closing the old one first: Windows won't rename over an open file). */
+  /** Puts a finished build in place of the index (closing the old one first: Windows won't rename over an open file).
+   *  The changes index made for the old one goes with it. */
   async function commit(b) {
     const tmp = await b.finish();
     CS.close(ix);
     ix = null; hiddenFiles = null;
     // whether or not the rename goes through (something may hold the file on Windows), open what's there now
-    try { fs.renameSync(tmp, storeFile); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = CS.open(storeFile); }
+    try {
+      fs.renameSync(tmp, storeFile);
+      CS.dropChanges(storeFile);
+    } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = take(CS.openAll(storeFile)); }
+  }
+
+  /** Puts the files changed since the big index was written into a changes index beside it (files in search order:
+   *  { base: f } for the big index's file f unchanged, { ...file, cards } or { ...file, keep: f } for the old changes
+   *  index's file f). */
+  async function commitChanges(files) {
+    const big = ix.base ?? ix, tmp = await CS.writeChanges(big, ix.delta ?? null, files);
+    // read back whole and checked before it takes the old one's place; one that doesn't check out: a full write instead
+    const check = CS.openChanges(big, tmp);
+    if (!check) { fs.rmSync(tmp, { force: true }); return false; }
+    CS.close(check.delta);
+    CS.close(ix.delta);
+    hiddenFiles = null;
+    try { fs.renameSync(tmp, CS.changesFile(storeFile)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally {
+      ix = CS.openChanges(big) ?? big;
+      if (!ix.base) reread++;
+    }
+    return true;
   }
 
   const legacy = storeFile.replace(/\.bin$/, '.json');
   const open = () => (opened ??= (async () => {
     await CS.clearTemps(storeFile);
-    ix = CS.open(storeFile);
+    ix = take(CS.openAll(storeFile));
     if (ix) return;
     // an older Falcon's index: made into this kind once
-    if (await CS.convert4(storeFile)) { ix = CS.open(storeFile); return; }
+    if (await CS.convert4(storeFile)) { ix = take(CS.openAll(storeFile)); return; }
     if (legacy === storeFile) return;
     const saved = JSON.parse(await fsp.readFile(legacy, 'utf8'));
     if (saved.version !== VERSION) return;
@@ -204,19 +235,30 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     const at = new Map(known.map((f, i) => [f.path, i]));
     const first = !known.length;
     // a stale index (many words no card has any more) starts over: every card read out of it again
-    const from = ix, base = ix && !ix.stale ? ix : null;
+    const from = ix, big = ix?.base ?? ix, base = big && !big.stale ? big : null, FB = big ? big.F : 0;
     let b = null, kept = [], since = 0, pool = null;
     const put = (e) => {
       if (e.keep == null) b.add(e.f, e.cards);
-      else if (base) b.keep(e.f, e.keep);
+      else if (base && e.keep < FB) b.keep(e.f, e.keep);
       else b.add(e.f, CS.cardsOf(from, e.keep, true));
     };
     // files already looked at, into a builder started late: searches still get in every so often
     const replay = async (items) => { for (let k = 0; k < items.length; k++) { put(items[k]); if ((k & 255) === 255) await new Promise((r) => setImmediate(r)); } };
+    // Until something has changed, and while what changed can go into the changes index, files are only noted: that
+    // takes the big index's files staying in the order they're in it (a full write puts them in the list's order)
+    let changed = false, inOrder = true, lastBig = -1, read = 0, keeps = 0;
+    const room = base ? Math.max(changesMin, base.N >> 8) : 0;
+    const full = async () => { b = CS.builder(storeFile, base); await replay(kept); kept = null; };
+    const emit = async (e) => {
+      if (b) return put(e);
+      kept.push(e);
+      if (e.keep == null) { changed = true; read += e.cards.length; } else { keeps++; if (e.keep < FB) { if (e.keep <= lastBig) inOrder = false; lastBig = e.keep; } }
+      if (changed && !(!first && base && inOrder && read <= room)) await full();
+    };
     const maybeCommit = async () => {
       // the first time through, search what's read so far instead of nothing: first 100 files (or `firstCommit`
       // cards), then 3x growth between partial commits to keep write amplification low
-      if (first && b && since && since >= (ix ? ix.N * 2 : 0) && (since >= firstCommit || progress.done % 100 === 0)) {
+      if (first && b && since && since >= (ix ? CS.counts(ix).cards * 2 : 0) && (since >= firstCommit || progress.done % 100 === 0)) {
         await commit(b);
         b = CS.builder(storeFile, ix);
         // everything read so far, now out of the index just written
@@ -256,7 +298,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
           if (!st) { actions[j] = { kind: 'gone' }; continue; }
           const i = at.get(p), old = known[i];
           if (old && old.mtime === st.mtimeMs && old.size === st.size) {
-            actions[j] = { kind: 'keep', f: old, keep: i };
+            actions[j] = { kind: 'keep', f: old, keep: old.id };
           } else {
             actions[j] = { kind: 'parse', f: { path: p, mtime: st.mtimeMs, size: st.size, bad: false } };
             toParse.push([j, p, st.size]);
@@ -268,13 +310,11 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
           for (let j = 0; j < actions.length; j++) {
             const a = actions[j];
             if (a.kind === 'keep') {
-              const e = { f: a.f, keep: a.keep };
-              if (b) put(e); else kept.push(e);
+              await emit({ f: a.f, keep: a.keep });
             } else if (a.kind === 'parse') {
               let cards = [], bad = false;
               try { cards = await parseDocxFile(a.f.path, a.f.size); } catch { bad = true; }
-              if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
-              put({ f: { ...a.f, bad }, cards });
+              await emit({ f: { ...a.f, bad }, cards });
               since += cards.length;
               await new Promise((r) => setImmediate(r));
             }
@@ -302,8 +342,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
               progress.done++;
               await maybeCommit();
             } else if (a.kind === 'keep') {
-              const e = { f: a.f, keep: a.keep };
-              if (b) put(e); else kept.push(e);
+              await emit({ f: a.f, keep: a.keep });
               nextFlush++;
               progress.done++;
               await maybeCommit();
@@ -312,8 +351,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
               if (!parsed) break;
               ready.delete(nextFlush);
               const [cards, bad] = parsed;
-              if (!b) { b = CS.builder(storeFile, base); await replay(kept); kept = null; }
-              put({ f: { ...a.f, bad }, cards });
+              await emit({ f: { ...a.f, bad }, cards });
               since += cards.length;
               nextFlush++;
               progress.done++;
@@ -354,7 +392,14 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         start = winEnd;
       }
       // files that are gone are a change too
-      if (!b && kept.length !== known.length) { b = CS.builder(storeFile, base); await replay(kept); }
+      if (!b && (changed || keeps !== known.length)) {
+        // the cards the changes index would have, and the big index's it would hide
+        let cost = read + (base ? base.N : 0);
+        if (base) for (const e of kept) if (e.keep != null) cost += e.keep < FB ? -CS.cardsIn(from, e.keep) : CS.cardsIn(from, e.keep);
+        const into = !first && base && inOrder && cost <= room
+          && await commitChanges(kept.map((e) => (e.keep == null ? { ...e.f, cards: e.cards } : e.keep < FB ? { base: e.keep } : { ...e.f, keep: e.keep - FB })));
+        if (!into) await full();
+      }
       if (b) { await commit(b); b = null; }
     } finally {
       b?.abort();
@@ -372,7 +417,8 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   }
 
   function status() {
-    return { files: ix ? ix.F : 0, cards: ix ? ix.N : 0, scanning: !!scanning, done: progress.done, total: progress.total };
+    const n = ix ? CS.counts(ix) : { files: 0, cards: 0 };
+    return { files: n.files, cards: n.cards, scanning: !!scanning, done: progress.done, total: progress.total };
   }
 
   return {
@@ -383,10 +429,16 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       await open();
       const dirs = hide.map(flat);
       if (dirs.join('\n') !== hidden.join('\n')) { hidden = dirs; hiddenFiles = null; }
+      // (every search waits for the same scan, until one gets through; one that fails waits out the retry time, when
+      // the folders can't be listed or the disk is full, and answers from the big index meanwhile)
+      if (reread && Date.now() >= retryAt) { const r = reread; await scan().then(() => { if (reread === r) reread = 0; }, () => {}); }
       if (!scanning && Date.now() - scannedAt > STALE_MS && Date.now() >= retryAt) scan().catch(() => {});
       let hits = [];
       if (ix) {
-        if (!hiddenFiles && hidden.length) hiddenFiles = Uint8Array.from(CS.fileList(ix), (f) => { const p = flat(f.path); return hidden.some((d) => p === d || p.startsWith(`${d}/`)) ? 1 : 0; });
+        if (!hiddenFiles && hidden.length) {
+          hiddenFiles = new Uint8Array(ix.F);
+          for (const f of CS.fileList(ix)) { const p = flat(f.path); if (hidden.some((d) => p === d || p.startsWith(`${d}/`))) hiddenFiles[f.id] = 1; }
+        }
         // a card's text and file, read from the index once while typing keeps finding it (most hits stay hits from one
         // letter to the next); kept for this index only, and only a few hundred
         if (shown.ix !== ix) shown = { ix, cards: new Map() };
@@ -394,7 +446,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
           let h = shown.cards.get(c);
           if (!h) {
             const f = CS.fileOf(ix, c), [tag, cite, heads] = CS.card(ix, c), p = CS.filePath(ix, f);
-            h = { path: p, ordinal: c - ix.fileFirst[f], file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [] };
+            h = { path: p, ordinal: CS.ordinal(ix, c), file: path.basename(p).replace(/\.docx$/i, ''), tag, cite, headings: heads ? heads.split(SEP) : [] };
             if (shown.cards.size >= 512) shown.cards.delete(shown.cards.keys().next().value);
           } else shown.cards.delete(c);
           shown.cards.set(c, h);

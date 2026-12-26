@@ -15,6 +15,7 @@ import { insertFootnote } from './footnotes';
 import { editing } from './card-tools/scope';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
+import { lookupsFor } from './locate';
 
 const M = schema.marks;
 
@@ -134,9 +135,9 @@ export const selectSimilar: Command = (state, dispatch) => {
   const sample = sel.empty ? before ?? after : after ?? before;
   if (!sample || $p.depth < 1) return false;
   const style = $p.parent.attrs.style;
-  const spans: Span[] = [];
-  for (const r of sel.empty ? [{ from: 0, to: state.doc.content.size }] : spansOf(sel)) {
-    state.doc.nodesBetween(r.from, r.to, (node, pos, parent) => {
+  const spans: Span[] = [], scope = sel.empty ? [{ from: 0, to: state.doc.content.size }] : spansOf(sel), L = lookupsFor(scope.length);
+  for (const r of scope) {
+    L.nodesBetween(state.doc, r.from, r.to, (node, pos, parent) => {
       if (node.isText && parent?.attrs.style === style && sample.sameMarkup(node)) {
         spans.push({ from: Math.max(r.from, pos), to: Math.min(r.to, pos + node.nodeSize) });
       }

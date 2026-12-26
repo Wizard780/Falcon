@@ -5,8 +5,11 @@ import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Node as PMNode } from 'prosemirror-model';
 import { redo, undo } from 'prosemirror-history';
+import { TextSelection } from 'prosemirror-state';
 import { createState, createView } from '../src/editor/editor';
 import { replaceAll, setQuery } from '../src/editor/find';
+import { autoFormatVerbatim } from '../src/editor/doc-tools/verbatim';
+import { condense } from '../src/editor/commands';
 import { diffDocs, diffInlineText } from '../src/editor/doc-diff';
 import { P, pref, resetPrefs, setPref } from '../src/editor/prefs';
 import { schema } from '../src/editor/schema';
@@ -308,6 +311,62 @@ describe('HistoryManager toggle, crash recovery, and transaction performance', (
       mgr = new HistoryManager();
       const hit = await mgr.onOpen(2, disk, info);
       expect(hit?.appliedSteps).toBe(1801);
+      const back = await mgr.loadVersion(hit!.docKey, hit!.version.id);
+      expect(back!.doc.toJSON()).toEqual(view.state.doc.toJSON());
+    } finally { view.destroy(); }
+  });
+
+  it('brings back Auto-Format to Verbatim, undone and redone, after a crash', async () => {
+    const info = { name: 'GDocs', path: '/x/GDocs.docx' };
+    const bold = schema.marks.bold.create(), big = schema.marks.size.create({ pt: 13 }), small = schema.marks.size.create({ pt: 8 });
+    const para = (text: string, marks: typeof bold[]) => schema.node('paragraph', null, [schema.text(text, marks)]);
+    const disk = schema.node('doc', null, Array.from({ length: 100 }, (_, i) => [para(`Claim ${i} here.`, [bold, big]), para(`Smith ${i}.`, [bold, big]), para('the card text', [small])]).flat());
+    await mgr.onOpen(1, disk, info);
+    const view = createView(document.body.appendChild(document.createElement('div')), () => {}, disk, (tr, v) => mgr.recordTransaction(1, tr, () => v.state.doc, () => info));
+    try {
+      expect(autoFormatVerbatim(view.state, view.dispatch)).toBe(true);
+      const formatted = view.state.doc;
+      let changed = 0;
+      formatted.forEach((n, _, i) => { if (!n.eq(disk.child(i))) changed++; });
+      expect(changed).toBeGreaterThan(200);
+      undo(view.state, view.dispatch);
+      expect(view.state.doc.eq(disk)).toBe(true);
+      redo(view.state, view.dispatch);
+      expect(view.state.doc.eq(formatted)).toBe(true);
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      mgr.flushAllJournals();
+      await tick(80);
+      mgr.destroy();
+      mgr = new HistoryManager();
+      const hit = await mgr.onOpen(2, disk, info);
+      expect(hit?.appliedSteps).toBe(changed + 3); // each paragraph the format touched; the undo and the redo, each one run of them; the typing
+      const back = await mgr.loadVersion(hit!.docKey, hit!.version.id);
+      expect(back!.doc.toJSON()).toEqual(view.state.doc.toJSON());
+    } finally { view.destroy(); }
+  });
+
+  it('brings back Condense merging a long card, undone and redone, after a crash', async () => {
+    const info = { name: 'Pasted', path: '/x/Pasted.docx' };
+    const para = (text: string, style = 'normal') => schema.node('paragraph', { style }, text ? [schema.text(text)] : []);
+    const disk = schema.node('doc', null, [para('Tag', 'tag'), para('Smith 24'), ...Array.from({ length: 300 }, (_, i) => para(i % 7 === 3 ? '' : `  line ${i}  of the   article `)), para('typed')]);
+    await mgr.onOpen(1, disk, info);
+    const view = createView(document.body.appendChild(document.createElement('div')), () => {}, disk, (tr, v) => mgr.recordTransaction(1, tr, () => v.state.doc, () => info));
+    try {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 6)));
+      expect(condense('pilcrows')(view.state, view.dispatch)).toBe(true);
+      const condensed = view.state.doc;
+      expect(condensed.childCount).toBe(3);
+      undo(view.state, view.dispatch);
+      expect(view.state.doc.eq(disk)).toBe(true);
+      redo(view.state, view.dispatch);
+      expect(view.state.doc.eq(condensed)).toBe(true);
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      mgr.flushAllJournals();
+      await tick(80);
+      mgr.destroy();
+      mgr = new HistoryManager();
+      const hit = await mgr.onOpen(2, disk, info);
+      expect(hit?.appliedSteps).toBeGreaterThan(0);
       const back = await mgr.loadVersion(hit!.docKey, hit!.version.id);
       expect(back!.doc.toJSON()).toEqual(view.state.doc.toJSON());
     } finally { view.destroy(); }

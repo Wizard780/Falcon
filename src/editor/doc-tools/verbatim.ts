@@ -9,9 +9,11 @@
  * - card text: the size most of the read text is in becomes the normal size, bold underlined words become emphasis,
  *   and a card marked only in bold (no underlining anywhere) gets its bold as underlining
  */
-import { Mark, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import type { Command } from 'prosemirror-state';
+import { ReplaceStep } from 'prosemirror-transform';
 import { isReading } from '../read';
+import { replaceBlocks } from '../replace-ranges-step';
 import { schema, type ParaStyle } from '../schema';
 
 const M = schema.marks;
@@ -204,15 +206,13 @@ export const autoFormatVerbatim: Command = (state, dispatch) => {
   let only: ((i: number) => boolean) | undefined;
   if (!sel.empty) { const a = doc.resolve(sel.from).index(0), b = doc.resolve(sel.to).index(0); only = (i) => i >= a && i <= b; }
   const out = inferVerbatim(doc, only);
+  // each changed paragraph replaced whole, as tr.replaceWith on each would, but in one step: one step each copies the
+  // doc's list of paragraphs every time, which took seconds on a long Google Docs download
+  const parts: ReplaceStep[] = [];
+  doc.forEach((old, pos, i) => { if (out[i] !== old) parts.push(new ReplaceStep(pos, pos + old.nodeSize, new Slice(Fragment.from(out[i]), 0, 0))); });
+  if (!parts.length) return false;
   const tr = state.tr;
-  // from the end, so earlier positions stay put
-  let pos = doc.content.size;
-  for (let i = doc.childCount - 1; i >= 0; i--) {
-    const old = doc.child(i);
-    pos -= old.nodeSize;
-    if (out[i] !== old) tr.replaceWith(pos, pos + old.nodeSize, out[i]);
-  }
-  if (!tr.docChanged) return false;
+  replaceBlocks(tr, parts);
   dispatch?.(tr.scrollIntoView());
   return true;
 };

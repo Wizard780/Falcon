@@ -21,10 +21,14 @@ export type PageCmd = (id: string) => boolean;
 const CSS_PX = 96 / 72; // pdf.js's 100%: a point drawn as 4/3 of a CSS pixel, as printed
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const ACROSS = 64; // the page's margin, both sides, when it first fits the width
+// From this many pages, a zoom rescales the text of the pages near the window at once and the rest after (textFit).
+// Below it every page's text rescales at once, as it always did: that's quick there, and nothing is left for later.
+export const LAZY_PAGES = 20;
 
 type Page = {
   el: HTMLDivElement; page: PDFPageProxy; w: number; h: number; // w and h in points
   runs: TextItem[]; layer: TextLayer; canvas: HTMLCanvasElement | null; painted: number; task: RenderTask | null; taskScale: number;
+  textScale: number; // the zoom its text layer is sized for: pages far from the window keep an old one until they come near
 };
 type Found = { page: number; hit: Hit };
 
@@ -47,6 +51,8 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
   const [hitAt, setHitAt] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
   const visible = useRef(new Set<number>());
+  const lazy = useRef(false); // this PDF's text rescales near the window first (LAZY_PAGES)
+  const [lazyCol, setLazyCol] = useState(false); // and so the column doesn't carry the zoom for every page's text
 
   // ---- drawing a page: into a new canvas, swapped in when done, so a zoom never shows a blank page ----
   const paint = useCallback((n: number) => {
@@ -99,6 +105,8 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
         scaleRef.current = start;
         setScale(start);
         setCount(pdf.numPages);
+        lazy.current = pdf.numPages >= LAZY_PAGES;
+        setLazyCol(lazy.current);
         for (let n = 1; n <= pdf.numPages; n++) {
           const page = await pdf.getPage(n);
           if (dead) return;
@@ -109,6 +117,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
           const s = scaleRef.current; // a zoom while it loads: later pages take it
           el.style.width = `${vp.width * s * CSS_PX}px`;
           el.style.height = `${vp.height * s * CSS_PX}px`;
+          if (lazy.current) el.style.setProperty('--total-scale-factor', String(s * CSS_PX));
           const text = document.createElement('div');
           text.className = 'textLayer';
           el.append(text);
@@ -118,8 +127,8 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
           await layer.render();
           if (dead) return;
           const runs = content.items.filter((i): i is TextItem => 'str' in i);
-          pages.current.push({ el, page, w: vp.width, h: vp.height, runs, layer, canvas: null, painted: 0, task: null, taskScale: 0 });
-          if (scaleRef.current !== s) fit(pages.current.at(-1)!, scaleRef.current); // zoomed while this page was reading
+          pages.current.push({ el, page, w: vp.width, h: vp.height, runs, layer, canvas: null, painted: 0, task: null, taskScale: 0, textScale: s });
+          if (scaleRef.current !== s) { fit(pages.current.at(-1)!, scaleRef.current); guarded(() => textFit(pages.current.at(-1)!)); } // zoomed while this page was reading
           io.current?.observe(el);
         }
         setLoaded(true);
@@ -129,7 +138,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
         setErr(name === 'PasswordException' ? 'This PDF is password protected.' : name === 'InvalidPDFException' ? "This file isn't a PDF Falcon can read." : `Couldn't read this PDF: ${(e as Error)?.message ?? e}`);
       }
     })();
-    return () => { dead = true; for (const p of pages.current) p.task?.cancel(); pages.current = []; host.current?.replaceChildren(); destroy?.(); };
+    return () => { dead = true; stopCatchUp(); for (const p of pages.current) p.task?.cancel(); pages.current = []; host.current?.replaceChildren(); destroy?.(); };
   }, [props.file]);
 
   // pages near the window get drawn, ones far off drop their pixels (a canvas a page is megabytes)
@@ -138,7 +147,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     io.current = new IntersectionObserver((es) => {
       for (const e of es) {
         const n = Number((e.target as HTMLElement).dataset.page) - 1;
-        if (e.isIntersecting) { visible.current.add(n); paint(n); } else { visible.current.delete(n); unpaint(n); }
+        if (e.isIntersecting) { visible.current.add(n); guarded(() => { if (pages.current[n]) textFit(pages.current[n]); }); paint(n); } else { visible.current.delete(n); unpaint(n); }
       }
     }, { root: scroller.current, rootMargin: '100% 0px' });
     for (const p of pages.current) io.current.observe(p.el);
@@ -150,6 +159,74 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     p.el.style.height = `${p.h * s * CSS_PX}px`;
     p.layer.update({ viewport: p.page.getViewport({ scale: s * CSS_PX }) });
   };
+  // A long PDF's page sizes its text by its own --total-scale-factor, set first on the pages near the window: on the
+  // column, every zoom restyled every page's text (94,000 pieces at 549 pages: most of a second), nearly all of it off
+  // screen. It all stays in the page for Find, Select All and screen readers. The far pages catch up in small slices
+  // after the zoom, nearest first, or at once when one scrolls near, Find measures it, or the page prints.
+  const textFit = (p: Page) => {
+    if (!lazy.current || p.textScale === scaleRef.current) return;
+    p.textScale = scaleRef.current;
+    p.el.style.setProperty('--total-scale-factor', String(p.textScale * CSS_PX));
+  };
+  // the pages within a window's height of the window, as the drawing's IntersectionObserver counts near
+  const textFitNear = () => {
+    const sc = scroller.current, ps = pages.current;
+    if (!lazy.current || !sc || !ps.length) return;
+    const view = sc.getBoundingClientRect(), top = view.top - sc.clientHeight, bottom = view.bottom + sc.clientHeight;
+    let lo = 0, hi = ps.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ps[mid].el.getBoundingClientRect().bottom < top) lo = mid + 1; else hi = mid; }
+    const near: Page[] = [];
+    for (let i = lo; i < ps.length && ps[i].el.getBoundingClientRect().top <= bottom; i++) near.push(ps[i]);
+    for (const p of near) textFit(p); // after every read, so the reads don't each lay out again
+  };
+  // Anything unexpected while doing it this way: back to the old way for good, the column carrying every page's zoom.
+  const unlazy = () => {
+    if (!lazy.current) return;
+    lazy.current = false;
+    stopCatchUp();
+    host.current?.style.setProperty('--total-scale-factor', String(scaleRef.current * CSS_PX));
+    for (const p of pages.current) { p.el.style.removeProperty('--total-scale-factor'); p.textScale = scaleRef.current; }
+    setLazyCol(false);
+  };
+  const guarded = (f: () => void) => {
+    if (!lazy.current) return;
+    try { f(); } catch (e) { console.error('PDF text rescale, back to the old way:', e); unlazy(); }
+  };
+  // the far pages, nearest first, only while the window is idle (never in a busy frame: everything that needs a far
+  // page's text rescales that page itself first); each laid out in its slice rather than in the next frame. A page is
+  // started only when the idle period has room for what the last one took, or is a long one (the window has nothing on).
+  const later = useRef<{ stop: () => void } | null>(null);
+  const shown = useRef(0); // the page you're on, from 0
+  const stopCatchUp = () => { later.current?.stop(); later.current = null; };
+  const catchUp = () => {
+    stopCatchUp();
+    let timer = 0, idle = 0, stopped = false, cost = 0;
+    const run = (d?: IdleDeadline) => guarded(() => {
+      if (stopped) return;
+      const ps = pages.current, s = scaleRef.current, c = Math.min(ps.length - 1, shown.current);
+      let n = 0, left = false;
+      for (let k = 0; k < ps.length * 2; k++) {
+        const p = ps[c + (k % 2 ? (k + 1) / 2 : -k / 2)]; // c, c+1, c-1, c+2, ...
+        if (!p || p.textScale === s) continue;
+        if (d ? d.timeRemaining() < Math.min(cost, 40) : n) { left = true; break; } // no idle callback: a page a turn
+        const t = performance.now();
+        textFit(p);
+        p.layer.textDivs[0]?.getBoundingClientRect();
+        cost = performance.now() - t;
+        n++;
+      }
+      if (left) next();
+      else later.current = null;
+    });
+    const next = () => {
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(run);
+      else timer = window.setTimeout(run, 0);
+    };
+    later.current = { stop: () => { stopped = true; if (idle) cancelIdleCallback(idle); clearTimeout(timer); } };
+    next();
+  };
+  const fitAll = () => guarded(() => { stopCatchUp(); for (const p of pages.current) textFit(p); });
+  useEffect(() => { window.addEventListener('beforeprint', fitAll); return () => window.removeEventListener('beforeprint', fitAll); });
   // ---- zoom: the page boxes and text resize now, the pixels redraw behind them, the same spot stays in view ----
   const zoomTo = useCallback((next: number) => {
     const sc = scroller.current, was = scaleRef.current;
@@ -161,6 +238,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     for (const p of pages.current) fit(p, next);
     sc.scrollTop = mid * sc.scrollHeight - sc.clientHeight / 2;
     sc.scrollLeft = midX * sc.scrollWidth - sc.clientWidth / 2;
+    guarded(() => { textFitNear(); catchUp(); });
     for (const n of visible.current) paint(n);
   }, [paint]);
   const step = (dir: 1 | -1) => {
@@ -173,15 +251,18 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
   const onScroll = () => {
     const sc = scroller.current;
     if (!sc) return;
+    guarded(textFitNear); // before the frame paints, so a page scrolled to never shows its selection or Find marks at an old zoom
     const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
     const ps = pages.current;
     let lo = 0, hi = ps.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ps[mid].el.getBoundingClientRect().top <= line) lo = mid; else hi = mid - 1; }
+    shown.current = lo;
     if (ps.length) setAt(lo + 1);
   };
   const goPage = (n: number) => {
     const p = pages.current[Math.max(1, Math.min(count, n)) - 1];
     if (p && scroller.current) scroller.current.scrollTop += p.el.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top - 16;
+    guarded(textFitNear);
   };
 
   // ---- Find: every match lit, the current one brighter and scrolled to ----
@@ -222,6 +303,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
   const show = (i: number) => {
     const f = hits[i], sc = scroller.current;
     if (!f || !sc) return;
+    guarded(() => textFit(pages.current[f.page])); // measured where it is now, not at the zoom it was last near at
     const box = range(f).getBoundingClientRect(), view = sc.getBoundingClientRect();
     if (box.top < view.top + 60 || box.bottom > view.bottom - 40) sc.scrollTop += box.top - view.top - sc.clientHeight / 3;
     if (box.left < view.left || box.right > view.right) sc.scrollLeft += box.left - view.left - sc.clientWidth / 3;
@@ -300,7 +382,7 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
         </div>
       )}
       <div ref={scroller} className="pv-scroll" tabIndex={-1} onScroll={onScroll}>
-        {err ? <p className="pv-err">{err}</p> : <div ref={host} className="pv-col" style={{ '--total-scale-factor': scale * CSS_PX } as React.CSSProperties} />}
+        {err ? <p className="pv-err">{err}</p> : <div ref={host} className="pv-col" style={lazyCol ? undefined : { '--total-scale-factor': scale * CSS_PX } as React.CSSProperties} />}
       </div>
     </section>
   );

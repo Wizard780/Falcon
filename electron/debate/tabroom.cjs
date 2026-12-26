@@ -658,7 +658,7 @@ const TOURN_ALIASES = [
   ['gds', 'georgetown day'],
   ['mba', 'montgomery bell'],
   ['ndt', 'national debate tournament'],
-];
+].map(([shortForm, longForm]) => [new RegExp(`\\b${shortForm.replace(/\s+/g, '\\s+')}\\b`), longForm]);
 
 function extractYearFromText(str) {
   const m = /\b(20\d{2})\b/.exec(String(str || ''));
@@ -679,8 +679,7 @@ function expandTournamentText(raw) {
     .replace(/\b20\d{2}\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-  for (const [shortForm, longForm] of TOURN_ALIASES) {
-    const re = new RegExp(`\\b${shortForm.replace(/\s+/g, '\\s+')}\\b`, 'g');
+  for (const [re, longForm] of TOURN_ALIASES) {
     if (re.test(s) && !s.includes(longForm)) {
       s = `${s} ${longForm}`;
     }
@@ -695,30 +694,50 @@ function tournamentCoreTokens(raw) {
   return core.length ? Array.from(new Set(core)) : Array.from(new Set(toks));
 }
 
+// Matching an opponent's rounds compares every caselist round with every Tabroom round, so the same few
+// tournament names are scored against each other thousands of times. Clean each name up once. The main
+// process runs for days, so the cache drops its oldest names past a fixed size.
+const TOURN_NAME_CACHE_MAX = 2000;
+const tournNameCache = new Map();
+
+function tournamentNameInfo(raw) {
+  let info = tournNameCache.get(raw);
+  if (info) return info;
+  const toks = Object.freeze(tournamentCoreTokens(raw));
+  info = Object.freeze({
+    year: extractYearFromText(raw),
+    clean: raw.toLowerCase().replace(/\b20\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim(),
+    toks,
+    joined: toks.join(' '),
+  });
+  if (tournNameCache.size >= TOURN_NAME_CACHE_MAX) tournNameCache.delete(tournNameCache.keys().next().value);
+  tournNameCache.set(raw, info);
+  return info;
+}
+
 function scoreTournamentName(query, candidate, { seasonYear = null, candidateDate = '' } = {}) {
   const rawQ = String(query || '').trim();
   const rawC = String(candidate || '').trim();
   if (!rawQ || !rawC) return 0;
+  const q = tournamentNameInfo(rawQ);
+  const c = tournamentNameInfo(rawC);
 
-  const qYear = extractYearFromText(rawQ);
-  const cYear = extractYearFromText(rawC) || extractYearFromText(candidateDate);
+  const qYear = q.year;
+  const cYear = c.year || extractYearFromText(candidateDate);
 
   // Explicit conflicting years (e.g. "TOC 2026" vs "TOC 2024")
   if (qYear && cYear && Math.abs(qYear - cYear) > 1) return 0;
 
-  const qClean = rawQ.toLowerCase().replace(/\b20\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const cClean = rawC.toLowerCase().replace(/\b20\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-
   let score = 0;
-  if (qClean && cClean && qClean === cClean) {
+  if (q.clean && c.clean && q.clean === c.clean) {
     score = 100;
   } else {
-    const qToks = tournamentCoreTokens(rawQ);
-    const cToks = tournamentCoreTokens(rawC);
+    const qToks = q.toks;
+    const cToks = c.toks;
     if (!qToks.length || !cToks.length) return 0;
 
-    const qJoined = qToks.join(' ');
-    const cJoined = cToks.join(' ');
+    const qJoined = q.joined;
+    const cJoined = c.joined;
     if (qJoined === cJoined) {
       score = 96;
     } else if (qJoined.length >= 4 && cJoined.includes(qJoined)) {
@@ -2238,8 +2257,8 @@ function matchTabroomRoundDecision(targetRound, tabroomRounds, { sameTournamentC
       if (judgeHit) score += 30;
     }
 
-    // 6. Tournament match bonus
-    if (targetRound.tournament && cand.tournament && tournamentsLikelyMatch(targetRound.tournament, cand.tournament)) {
+    // 6. Tournament match bonus (step 1 already skipped every candidate whose tournament doesn't match)
+    if (targetRound.tournament && cand.tournament) {
       score += 20;
     } else if (sameTournamentContext) {
       score += 15;
