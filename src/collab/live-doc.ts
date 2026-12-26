@@ -438,7 +438,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   };
   const holds: Synced = {
     holds: (doc, mapping, at) => !b.whole && !!synced && synced.doc === doc && synced.mapping === mapping && synced.at === at,
-    set: (doc, mapping) => { synced = { doc, mapping, at: version() }; },
+    set: (doc, mapping, at) => { synced = { doc, mapping, at }; },
     top: (mapping) => (!b.whole && synced && synced.mapping === mapping && synced.at === version() ? synced.doc : null),
   };
   /**
@@ -558,8 +558,8 @@ function remoteTr(state: EditorState, b: Binding, event: LoroEventBatch): Transa
 type Synced = {
   /** Whether Loro was exactly `doc`, with `mapping` pointing its top-level containers at doc's children, at version `at` */
   holds(doc: PMNode, mapping: unknown, at: string): boolean;
-  /** Loro is `doc` now, its top-level containers mapped to doc's children */
-  set(doc: PMNode, mapping: unknown): void;
+  /** Loro is `doc` at version `at` (a change's own end: anything after it makes the record stale), its top-level containers mapped to doc's children */
+  set(doc: PMNode, mapping: unknown, at: string): void;
   /** The doc whose children are what `mapping` has for Loro's top-level children now, in order, if that's provable */
   top(mapping: unknown): PMNode | null;
 };
@@ -623,7 +623,7 @@ function remoteChildren(state: EditorState, b: Binding, mapping: LoroNodeMapping
   }
   const tr = replaceRuns(state, doc, runs, { type: 'non-local-updates' });
   if (!tr) return null;
-  synced.set(doc, mapping);
+  synced.set(doc, mapping, versionKey(event.to));
   mapping.set(((b.doc as LoroDocType).getMap('doc') as unknown as LoroMap).id, doc);
   return tr.setMeta(NARROWED, true);
 }
