@@ -233,6 +233,14 @@ describe('while a preview shows, nothing reaches the doc hidden under it', { tim
     expect(preview()).toBeNull();
   });
 
+  it('closing the window asks first: the preview goes, so the question gets the first click', async () => {
+    let close: ((quit: boolean) => void) | undefined;
+    const { app, preview } = await previewShowing({ onConfirmClose: (f: typeof close) => { close = f; return () => {}; }, forceClose: () => {} });
+    await app.act(() => close!(false), 200);
+    expect(document.body.textContent).toContain('Close Falcon without saving?');
+    expect(preview()).toBeNull();
+  });
+
   it('a file dropped on the window: the preview goes before it lands', async () => {
     const { app, preview } = await previewShowing();
     await app.act(() => { window.dispatchEvent(new Event('dragenter', { bubbles: true })); }, 50);

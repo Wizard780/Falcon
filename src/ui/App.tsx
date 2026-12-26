@@ -1877,6 +1877,9 @@ export function App() {
     // the preview was over the editor, which now shows another doc: it has the keys, as when no preview had been there
     if (live.mainChanged() && !homeRef.current && !sdOnRef.current && (!document.activeElement || document.activeElement === document.body)) viewRef.current?.focus();
   }, [docVersion, homeOpen, sdLit, splitOn, group, live.mainChanged]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a dialog up over a joiner's preview that no key or click brought (closing the window asks first): the preview goes, so the
+  // dialog has their keys and clicks (the preview holds them all while it shows)
+  useEffect(() => { if (live.previewing() && locked()) live.dismiss(); });
   /** A card that came in, into the open document below the caret's paragraph; why not, or null. */
   const insertReceived = useCallback((c: collab.Received): string | null => {
     const v = viewRef.current, content = collab.cardFragment(c.content);
