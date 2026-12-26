@@ -96,10 +96,19 @@ class Cursors extends CursorEphemeralStore {
 const MERGE_MS = 500;
 
 export function newBinding(doc = new LoroDoc()): Binding {
-  const undoManager = new UndoManager(doc, { mergeInterval: MERGE_MS, maxUndoSteps: 200 });
-  undoManager.addExcludeOriginPrefix('sys:');
   styleMarks(doc);
-  return { doc, undo: undoManager, presence: new Cursors(doc.peerIdStr, PRESENCE_TIMEOUT), fixer: () => true };
+  // The undo manager is made when first asked for (host, after its seed; liveState): a listener on the doc makes Loro work
+  // out every change as an event, which doubled the seed and a joiner's first import on a big doc. Neither was ever an undo
+  // step (the seed is sys:init, which the manager leaves out; an import is someone else's), so nothing it holds changes.
+  let undo: UndoManager | undefined;
+  return {
+    doc,
+    get undo() {
+      if (!undo) { undo = new UndoManager(doc, { mergeInterval: MERGE_MS, maxUndoSteps: 200 }); undo.addExcludeOriginPrefix('sys:'); }
+      return undo;
+    },
+    presence: new Cursors(doc.peerIdStr, PRESENCE_TIMEOUT), fixer: () => true,
+  };
 }
 
 /**
@@ -110,17 +119,46 @@ function styleMarks(doc: LoroDoc) {
   doc.configTextStyle(Object.fromEntries(Object.entries(schema.marks).map(([name, t]) => [name, { expand: t.spec.inclusive !== false ? 'after' : 'none' }])));
 }
 
+/**
+ * A doc that is exactly what Loro held at version `at`, with the node map made as it went in (seed) or came out (docOf),
+ * kept for the live state of the tab it opens in: a join built the doc from Loro for ready, again for the tab, walked it
+ * with an empty map in liveState and rebuilt it in the binding's attach. One use: liveState takes the map, which the
+ * binding then keeps changing. `built`: it came out of Loro with nothing repaired, so the attach can be skipped.
+ */
+const kept = new WeakMap<Binding, { doc: PMNode; mapping: LoroNodeMapping; at: string; built: boolean }>();
+
 /** Put the host's doc into an empty Loro doc. The commit is marked sys:init, so it isn't an undo step. */
 export function seed(b: Binding, doc: PMNode) {
-  updateLoroToPmState(b.doc as LoroDocType, new Map(), EditorState.create({ schema, doc }));
+  const mapping: LoroNodeMapping = new Map();
+  updateLoroToPmState(b.doc as LoroDocType, mapping, EditorState.create({ schema, doc }));
+  kept.set(b, { doc, mapping, at: versionKey(b.doc.frontiers()), built: false });
 }
 
-/** The doc Loro holds now (repaired: see repairDoc), or null when it holds none yet (nothing synced) or can't make one. */
-export function docOf(b: Binding): PMNode | null {
+/**
+ * The doc Loro holds now (repaired: see repairDoc), or null when it holds none yet (nothing synced) or can't make one.
+ * `keep`: the doc a joiner opens (live.ts, the first sync), kept until liveState so the tab and the live state reuse it.
+ * Any doc kept that way is given again while Loro hasn't moved since.
+ */
+export function docOf(b: Binding, keep = false): PMNode | null {
   const root = (b.doc as LoroDocType).getMap('doc');
   if (!root.size) return null;
-  const node = build(b, new Map());
-  return node?.type === schema.topNodeType ? repairDoc(node) : null;
+  const k = kept.get(b);
+  if (k?.built && k.at === versionKey(b.doc.frontiers())) return k.doc;
+  const mapping: LoroNodeMapping = new Map();
+  const node = build(b, mapping);
+  const doc = node?.type === schema.topNodeType ? repairDoc(node) : null;
+  // the version after the build: a scrub commits
+  if (keep && doc && !b.whole) kept.set(b, { doc, mapping, at: versionKey(b.doc.frontiers()), built: doc === node });
+  return doc;
+}
+
+/**
+ * Whether Loro holds a doc (a root doc node), without building it as docOf does: 0.4 s on a 16,000-paragraph doc. A doc a
+ * modified Falcon damaged past repair passes and still builds to nothing; whoever gets it finds that out opening it.
+ */
+export function holdsDoc(b: Binding): boolean {
+  const root = (b.doc as LoroDocType).getMap('doc');
+  return root.size > 0 && root.get('nodeName') === schema.topNodeType.name;
 }
 
 /**
@@ -242,13 +280,22 @@ export function peerHeading(state: EditorState, peer: string): string {
 /** The state `state` becomes in a live session: same doc and selection, Loro's sync, undo and carets in place of history. */
 export function liveState(state: EditorState, b: Binding, me: Peer): EditorState {
   (b.presence as Cursors).mine = me;
+  void b.undo; // made before the walk below, as it always was: a repair that walk writes is an undo step of this peer's
   const keep = state.plugins.filter((p) => !isHistory(p) && !isLive(p)).map((p) => guard(p, b));
   // The binding's node map, filled for this doc now. The carets plugin reads it as soon as the state exists, before the
   // binding attaches: with it empty, each other person's caret (a joiner always has the host's) logged the whole doc
   // as JSON once per paragraph, and a 4,800-paragraph join froze the page for over a minute. Equal docs: nothing is written.
-  const mapping: LoroNodeMapping = new Map();
+  // This very doc kept from the seed or the sync (see kept), Loro unmoved since: its map, so the walk skips every node.
+  const k = kept.get(b), at = versionKey(b.doc.frontiers());
+  kept.delete(b);
+  const known = !!k && k.doc === state.doc && k.at === at;
+  const mapping: LoroNodeMapping = known ? k.mapping : new Map();
   updateLoroToPmState(b.doc as LoroDocType, mapping, state);
-  const [sync, attach] = attached(b, LoroSyncPlugin({ doc: b.doc as LoroDocType, mapping }));
+  // built from Loro, nothing repaired and nothing written: Loro provably is this doc, so the binding's attach (a rebuild
+  // of every node from Loro, then a walk) is skipped as for a tab shown again (attached). Not the host's own doc, which
+  // can hold what Loro doesn't (marks on pictures), and which that rebuild takes out as it always did
+  const first = known && k.built && versionKey(b.doc.frontiers()) === at ? { doc: state.doc, mapping, at } : null;
+  const [sync, attach] = attached(b, LoroSyncPlugin({ doc: b.doc as LoroDocType, mapping }), first);
   return state.reconfigure({
     plugins: [
       ...keep,
@@ -430,7 +477,7 @@ function asLoroHasIt(loro: PMNode, pm: PMNode): boolean {
  * that was kept up to date alongside. Anything else (a change nobody applied to the state, an older state, the first
  * time a doc goes in) takes the full rebuild. Returns the sync plugin to use in place of `sync`, and this one.
  */
-function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
+function attached(b: Binding, sync: Plugin, first: { doc: PMNode; mapping: unknown; at: string } | null = null): [Plugin, Plugin] {
   // Whether this doc is as Loro has it, so an edit to it is safe to write into Loro. In an editor, not until the binding
   // has rebuilt it from Loro after the doc went in: until then it can be the one its tab held when it was put away,
   // without what came in since, and writing that would take out paragraphs others added (a timeout of 0, so nothing a
@@ -438,7 +485,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   let ready = false;
   // The doc Loro last matched exactly, with the node map then, at Loro's version then (see current). Its top-level
   // children are what the node map has for Loro's, in order, so the narrowed paths (writeOne, remoteChildren) diff against it.
-  let synced: { doc: PMNode; mapping: unknown; at: string } | null = null;
+  let synced: { doc: PMNode; mapping: unknown; at: string } | null = first;
   // An edit made while the binding was undoing, which it doesn't write (its flag stays up until a timeout of 0, so a key
   // typed in the same tick is skipped): Loro doesn't have it yet, so nothing may be taken as Loro's until it's written
   let pending = false;
