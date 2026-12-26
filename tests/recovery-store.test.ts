@@ -271,6 +271,14 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
       expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
     });
 
+    it('a side copy\'s temp file a killed window left takes no room once the last window picks it up', async () => {
+      const dir = tmpDir(), store = recoveryStore(dir);
+      await store.write('w2', new TextEncoder().encode('[{"w":2}]'));
+      fs.writeFileSync(path.join(dir, 'recovery-w2.json.gz.tmp'), 'x'.repeat(10_000)); // the kill came mid-write
+      expect(recoveryStore(dir).orphans('')).toEqual(['[{"w":2}]']);
+      expect(fs.readdirSync(dir).filter((f) => f.includes('.gz'))).toEqual([]);
+    });
+
     it('and when it wouldn\'t make room, the side copy stays where it is', async () => {
       const r = rng(41), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
       await store.write('', A.bytes, { shape: 'S', media: A.media });

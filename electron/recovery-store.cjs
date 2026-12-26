@@ -166,6 +166,8 @@ function recoveryStore(dir) {
       try { names = fsSync.readdirSync(dir); } catch { return out; }
       for (const f of names) {
         const p = path.join(dir, f);
+        // a closed window's side temp file (main leaves only its plain one) would keep taking room
+        if (/^recovery-.+\.json\.gz\.tmp$/.test(f) && f !== `${ownName}.gz.tmp`) { try { fsSync.rmSync(p, { force: true }); } catch { /* can't */ } continue; }
         if (/^recovery-.+\.json\.gz$/.test(f) && f !== `${ownName}.gz` && !names.includes(f.slice(0, -3))) { try { fsSync.rmSync(p, { force: true }); } catch { /* can't: it's never read */ } continue; }
         if (!/^recovery-.+\.json$/.test(f) || f === ownName) continue;
         try {
