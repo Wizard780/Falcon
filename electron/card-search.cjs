@@ -132,23 +132,26 @@ function runs(col, as, bs, visit) {
 // bigger blocks for what's read in long runs
 const BLOCK = { toks: 16384, tcRows: 65536, hcRows: 65536, hRows: 16384, nRows: 16384, blob: 4096, cite1: 16384, group: 16384, citeBits: 16384, has: 16384, starts: 16384, headOf: 16384, cardStart: 16384, tcText: 1, hvText: 1, nvText: 1 };
 
-/** An index file, open for searching, or null when there isn't one (or it's from an older Falcon, or damaged). */
-function open(file) {
+/** An index file, open for searching, or null when there isn't one (or it's from an older Falcon, or damaged).
+ *  `tail`: more may follow the index in the file (a changes index's, see openChanges). */
+function open(file, tail = false) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return null; }
   try {
-    const size = fs.fstatSync(fd).size;
+    const st = fs.fstatSync(fd), size = st.size;
     if (size < HEAD) throw new Error('short');
     const pre = Buffer.alloc(HEAD);
     readAll(fd, pre, HEAD, 0);
     if (pre.toString('latin1', 0, MAGIC.length) !== MAGIC) throw new Error('not one');
     const nums = new F64(pre.buffer.slice(pre.byteOffset + 16, pre.byteOffset + HEAD));
-    const ix = { fd, file };
+    // what tells this file from another one, for a changes index made beside it
+    const ix = { fd, file, size, mtimeMs: st.mtimeMs, ino: st.ino, sum: hash(pre.toString('latin1')) };
     COUNTS.forEach((k, i) => { ix[k] = nums[i]; });
     ix.stale = !!ix.stale;
     const lens = Array.from(nums.subarray(COUNTS.length));
     const { at, end } = layout(lens);
-    if (end !== size) throw new Error('size');
+    if (tail ? end > size : end !== size) throw new Error('size');
+    ix.end = end;
     ix.c = {};
     SECTIONS.forEach(([k, T], i) => { ix.c[k] = new Col(fd, at[i], lens[i], T, BLOCK[k] ?? 1024); });
     const c = ix.c, { N, F, H, V, Hv, Nv } = ix;
@@ -196,7 +199,10 @@ function citesOk(col, n) {
   return ok;
 }
 
-function close(ix) { if (ix?.fd != null) { try { fs.closeSync(ix.fd); } catch { /* already */ } ix.fd = null; } }
+function close(ix) {
+  if (ix?.base) { close(ix.base); close(ix.delta); return; }
+  if (ix?.fd != null) { try { fs.closeSync(ix.fd); } catch { /* already */ } ix.fd = null; }
+}
 
 /** Clears the temp files a build the app was quit in the middle of leaves behind. */
 async function clearTemps(file) {
@@ -210,26 +216,48 @@ async function load(file) {
   return open(file);
 }
 
+// An index with a changes index beside it (see openChanges) numbers the big one's cards and files first, then the
+// changes index's: card NB + c is its card c, file FB + f its file f.
+const part = (ix, c) => (c < ix.base.N ? [ix.base, c] : [ix.delta, c - ix.base.N]);
+
 /** The file card `c` is in. */
 function fileOf(ix, c) {
+  if (ix.base) return c < ix.base.N ? fileOf(ix.base, c) : ix.base.F + fileOf(ix.delta, c - ix.base.N);
   const ff = ix.fileFirst;
   let lo = 0, hi = ix.F - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ff[m] <= c) lo = m; else hi = m - 1; }
   return lo;
 }
-const filePath = (ix, f) => ix.c.pathText.text(ix.c.pathOff.get(f), ix.c.pathOff.get(f + 1));
-/** Every file: [{ path, mtime, size, bad }], by file number. */
+const filePath = (ix, f) => (ix.base ? (f < ix.base.F ? filePath(ix.base, f) : filePath(ix.delta, f - ix.base.F))
+  : ix.c.pathText.text(ix.c.pathOff.get(f), ix.c.pathOff.get(f + 1)));
+/** Card `c`'s place in its file (0 for the first card). */
+const ordinal = (ix, c) => (ix.base ? ordinal(...part(ix, c)) : c - ix.fileFirst[fileOf(ix, c)]);
+/** How many cards file `f` has. */
+const cardsIn = (ix, f) => (ix.base ? (f < ix.base.F ? cardsIn(ix.base, f) : cardsIn(ix.delta, f - ix.base.F)) : ix.fileFirst[f + 1] - ix.fileFirst[f]);
+/** How many files and cards there are to search. */
+const counts = (ix) => (ix.base ? { files: ix.files, cards: ix.cards } : { files: ix.F, cards: ix.N });
+/** Every file: [{ path, mtime, size, bad, id }] in search order; id is its number (see fileOf). */
 function fileList(ix) {
+  if (ix.base) {
+    // the big index's files still in it, with each changed file before the big one's file it was given
+    const a = fileList(ix.base), b = fileList(ix.delta), FB = ix.base.F, out = [];
+    for (let f = 0, k = 0; f <= FB; f++) {
+      for (; k < b.length && ix.before[k] <= f; k++) out.push({ ...b[k], id: FB + k });
+      if (f < FB && !ix.gone[f]) out.push(a[f]);
+    }
+    return out;
+  }
   const c = ix.c, out = [];
   const off = c.pathOff.slice(0, ix.F + 1), text = c.pathText.slice(0, c.pathText.n), size = c.fsize.slice(0, ix.F), bad = c.fbad.slice(0, ix.F);
   const t = Buffer.from(text.buffer, text.byteOffset, text.length);
-  for (let f = 0; f < ix.F; f++) out.push({ path: t.toString('utf8', off[f], off[f + 1]), mtime: ix.mtime[f], size: size[f], bad: !!bad[f] });
+  for (let f = 0; f < ix.F; f++) out.push({ path: t.toString('utf8', off[f], off[f + 1]), mtime: ix.mtime[f], size: size[f], bad: !!bad[f], id: f });
   return out;
 }
 const headText = (ix, h) => ix.c.headText.text(ix.c.headOff.get(h), ix.c.headOff.get(h + 1));
 
 /** Card `c`'s [tag, cite, headings]. */
 function card(ix, c) {
+  if (ix.base) return card(...part(ix, c));
   const s = ix.c.strOff, a = s.get(2 * c), m = s.get(2 * c + 1), e = s.get(2 * c + 2);
   const u = ix.c.blob.slice(a, e), b = Buffer.from(u.buffer, u.byteOffset, u.length);
   return [b.toString('utf8', 0, m - a), b.toString('utf8', m - a), headText(ix, ix.c.headOf.get(c))];
@@ -238,6 +266,7 @@ function card(ix, c) {
 /** File `f`'s cards, as [[tag, cite, headings]]; with `hashes`, each with its group hashes too (the text that's
  *  saved can differ from what was hashed: a tag cut off inside an emoji), for building them into another index. */
 function cardsOf(ix, f, hashes = false) {
+  if (ix.base) return f < ix.base.F ? cardsOf(ix.base, f, hashes) : cardsOf(ix.delta, f - ix.base.F, hashes);
   const out = [];
   for (let c = ix.fileFirst[f]; c < ix.fileFirst[f + 1]; c++) out.push(hashes ? [...card(ix, c), ix.c.gh.get(c), ix.c.gh2.get(c)] : card(ix, c));
   return out;
@@ -620,6 +649,158 @@ async function build(files, file, base = null) {
   return open(file);
 }
 
+// ---------- changes ----------
+
+// Writing the whole index again for one changed file means writing all of it: ~1 GB for a big backfile. So the files
+// changed since it was written go into a small index of their own beside it (`<file>.changes`), and the big one's
+// copies of them are skipped while searching. Only once that grows past a small part of it is the big one written again.
+// What goes with it, after its own index: which of the big index's files to skip, where each changed file goes among
+// them, and which of the big index's groups each of its groups is (a card in both is one card); and what the big
+// index file was, so a big one written since (by a full write, or an older Falcon) leaves it unused.
+// Its trailer: the name, then [the big file's size, mtime, inode, hash of its header (2), hash of its last 64 KiB,
+// FB, FD, GD, hash of this whole file but that number], then those three lists.
+const CHANGES = 'FALCONCHANGES2', TRAILER = 16 + 80, SUM_AT = 16 + 72;
+const changesFile = (file) => `${file}.changes`;
+const trailerSize = (FB, FD, GD) => TRAILER + align(FB) + align(4 * FD) + align(4 * GD);
+
+/** What tells big index file `base` from any other: its size, time, inode, header and end. */
+function idOf(base) {
+  const n = Math.min(base.size, 65536), end = Buffer.alloc(n);
+  readAll(base.fd, end, n, base.size - n);
+  return [base.size, base.mtimeMs, base.ino, base.sum[0], base.sum[1], hash(end.toString('latin1'))[0]];
+}
+
+/** A hash of a whole changes index file (`all`), but for the number it's kept in. */
+const sumOf = (all, t) => hash(all.toString('latin1', 0, t + SUM_AT) + all.toString('latin1', t + SUM_AT + 8))[0];
+
+/** Writes the changes index for `base`, from files in search order: { base: f } file f of `base` unchanged,
+ *  { ...file, cards } a file read again, { ...file, keep: f } file f of `old` (the changes index this replaces)
+ *  unchanged. Gives the temp file, for the caller to rename to changesFile(base.file). */
+async function writeChanges(base, old, files) {
+  const reuse = old && !old.stale ? old : null;
+  const b = builder(changesFile(base.file), reuse);
+  const hide = new U8(base.F).fill(1), before = [];
+  let tmp = null, waiting = 0;
+  try {
+    for (const f of files) {
+      if (f.base != null) { hide[f.base] = 0; for (; waiting < before.length; waiting++) before[waiting] = f.base; continue; }
+      before.push(base.F);
+      if (f.cards) b.add(f, f.cards);
+      else if (reuse) b.keep(f, f.keep);
+      else b.add(f, cardsOf(old, f.keep, true));
+    }
+    tmp = await b.finish();
+  } catch (e) { b.abort(); throw e; }
+  const dx = open(tmp);
+  try {
+    if (!dx) throw new Error('changes index unreadable');
+    const gmap = await sameGroups(base, dx);
+    const at = dx.end, FD = dx.F, GD = dx.G;
+    const buf = Buffer.alloc(trailerSize(base.F, FD, GD));
+    buf.write(CHANGES, 0, 'latin1');
+    Buffer.from(new F64([...idOf(base), base.F, FD, GD, 0]).buffer).copy(buf, 16);
+    let o = TRAILER;
+    buf.set(hide, o); o += align(base.F);
+    Buffer.from(U32.from(before).buffer).copy(buf, o); o += align(4 * FD);
+    Buffer.from(gmap.buffer).copy(buf, o);
+    const img = Buffer.alloc(at);
+    readAll(dx.fd, img, at, 0);
+    close(dx);
+    const all = Buffer.concat([img, buf]);
+    buf.writeDoubleLE(sumOf(all, at), SUM_AT);
+    const fd = fs.openSync(tmp, 'r+');
+    try { writeAll(fd, buf, buf.length, at); fs.ftruncateSync(fd, at + buf.length); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    return tmp;
+  } catch (e) {
+    close(dx);
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** For each group of `dx`, the group of `base` with the same card (by the same pair of hashes groups() goes by), or -1:
+ *  one pass over the big index's hashes (looked up by the 32-bit one, which is quicker to work with). */
+async function sameGroups(base, dx) {
+  const GD = dx.G, gmap = new Int32Array(GD).fill(-1);
+  if (!GD) return gmap;
+  const rh = new F64(GD), rh2 = new U32(GD), seen = new U8(GD);
+  const dg = dx.c.group.slice(0, dx.N), dh = dx.c.gh.slice(0, dx.N), dh2 = dx.c.gh2.slice(0, dx.N);
+  for (let c = 0; c < dx.N; c++) if (!seen[dg[c]]) { seen[dg[c]] = 1; rh[dg[c]] = dh[c]; rh2[dg[c]] = dh2[c]; }
+  let bits = 10;
+  while (1 << bits < GD * 2) bits++;
+  const mask = (1 << bits) - 1, tab = new Int32Array(mask + 1).fill(-1), slot = (h2) => Math.imul(h2, 0x9e3779b1) >>> (32 - bits);
+  for (let g = 0; g < GD; g++) { let s = slot(rh2[g]); while (tab[s] >= 0) s = (s + 1) & mask; tab[s] = g; }
+  const PER = 1 << 16, h1 = new F64(PER), h2 = new U32(PER);
+  for (let a = 0; a < base.N; a += PER) {
+    const e = Math.min(base.N, a + PER), y = base.c.gh2.into(a, e, h2);
+    let x = null;
+    for (let k = 0; k < y.length; k++) {
+      for (let s = slot(y[k]), g; (g = tab[s]) >= 0; s = (s + 1) & mask) {
+        if (rh2[g] !== y[k]) continue;
+        x ??= base.c.gh.into(a, e, h1);
+        if (rh[g] === x[k]) { if (gmap[g] < 0) gmap[g] = base.c.group.get(a + k); break; }
+      }
+    }
+    await breathe();
+  }
+  return gmap;
+}
+
+/** `base` with its changes index beside it (`file`, by default the one beside it), for searching both as one (see
+ *  query), or null when there isn't one, or it's damaged anywhere, or it was made for another big index file. */
+function openChanges(base, file = changesFile(base.file)) {
+  const dx = open(file, true);
+  if (!dx) return null;
+  try {
+    const FB = base.F, FD = dx.F, GD = dx.G, at = dx.end;
+    if (dx.size !== at + trailerSize(FB, FD, GD)) throw new Error('size');
+    // the whole file, which is small: every byte of it is checked against the hash it keeps
+    const all = Buffer.alloc(dx.size);
+    readAll(dx.fd, all, dx.size, 0);
+    const t = all.subarray(at);
+    if (t.toString('latin1', 0, CHANGES.length) !== CHANGES) throw new Error('not one');
+    const h = new F64(all.buffer.slice(all.byteOffset + at + 16, all.byteOffset + at + TRAILER));
+    if (h[9] !== sumOf(all, at)) throw new Error('damaged');
+    if (idOf(base).some((v, k) => h[k] !== v)) throw new Error('another index');
+    if (h[6] !== FB || h[7] !== FD || h[8] !== GD) throw new Error('size');
+    const gone = new U8(FB + FD), before = new U32(FD), gmap = new Int32Array(GD);
+    let o = TRAILER;
+    t.copy(gone, 0, o, o + FB); o += align(FB);
+    t.copy(Buffer.from(before.buffer), 0, o, o + 4 * FD); o += align(4 * FD);
+    t.copy(Buffer.from(gmap.buffer), 0, o, o + 4 * GD);
+    let files = FD, cards = dx.N;
+    for (let f = 0; f < FB; f++) { if (gone[f] > 1) throw new Error('range'); if (!gone[f]) { files++; cards += base.fileFirst[f + 1] - base.fileFirst[f]; } }
+    for (let k = 0; k < FD; k++) if (before[k] > FB || (k && before[k] < before[k - 1])) throw new Error('range');
+    for (let g = 0; g < GD; g++) if (gmap[g] < -1 || gmap[g] >= base.G) throw new Error('range');
+    return { base, delta: dx, gone, before, gmap, F: FB + FD, N: base.N + dx.N, G: base.G + GD, files, cards };
+  } catch {
+    close(dx);
+    return null;
+  }
+}
+
+/** Deletes `file`'s changes index, if it can (one left behind is no harm: it's for another big index, so unused). */
+function dropChanges(file) { try { fs.rmSync(changesFile(file), { force: true }); } catch { /* held open (Windows) */ } }
+
+/** Index `file` with its changes index when it has a good one (one that isn't is deleted), or null (see open). */
+function openAll(file) {
+  const base = open(file);
+  if (!base) return null;
+  const both = openChanges(base);
+  if (both) return both;
+  // one that was there but can't be used: the caller reads the files it had again before answering from this one
+  if (fs.existsSync(changesFile(file))) base.dropped = true;
+  dropChanges(file);
+  return base;
+}
+
+/** The files `hidden` (by file of `ix`, or null) and the big index's copies of the changed files, as one list. */
+function hiddenOf(ix, hidden) {
+  if (!hidden) return ix.gone;
+  if (ix.hid?.of !== hidden) { const m = ix.gone.slice(); for (let f = 0; f < m.length; f++) m[f] |= hidden[f]; ix.hid = { of: hidden, m }; }
+  return ix.hid.m;
+}
+
 /** An older Falcon's index (FALCONCARDS4) at `file`, made into this kind in its place. False when it isn't one. */
 async function convert4(file) {
   let fd;
@@ -862,7 +1043,16 @@ function walk(ix, p) {
     if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
     ws[k] = sc;
   };
-  const run = (x, i, e) => { for (; i < e; i++) touch(x[i], s); };
+  // (touch() written out again here, where every posting goes: called from here, it ran about 2.5 times slower once a
+  // changes index had cards to merge, for reasons inside V8, which made typing a quarter slower)
+  const run = (x, i, e) => {
+    for (; i < e; i++) {
+      const k = x[i];
+      if (ws[k] >= s) continue;
+      if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
+      ws[k] = s;
+    }
+  };
   runs(c.tcRows, p.tc.pa, p.tc.pb, (k) => { s = p.tc.flags[k] & START ? 6 : 3; c.tcRows.each(p.tc.pa[k], p.tc.pb[k], run); });
   // headings in order, so their cards are read in order
   const hs = U32.from(p.heads).sort(), ha = hs.map((h) => c.hcOff.get(h)), hb = hs.map((h) => c.hcOff.get(h + 1));
@@ -903,6 +1093,7 @@ function marks(ix, w, tc) {
  *  go too, for when searching has stopped for a while. */
 function rest(ix, cold = false) {
   if (!ix) return;
+  if (ix.base) { rest(ix.base, cold); rest(ix.delta, cold); ix.groups = ix.hid = undefined; return; }
   for (const k of ['ws', 'list', 'cb', 'sb', 'memo', 'groups', 'tcFlag', 'headScore', 'fileScore', 'hTmp', 'fTmp']) ix[k] = undefined;
   for (const col of Object.values(ix.c)) { col.a = null; col.lo = col.hi = 0; if (cold) col.full = null; }
 }
@@ -911,10 +1102,82 @@ const words = (q) => String(q ?? '').toLowerCase().split(HEADS_SPLIT).filter(Boo
 
 /** The top `limit` matches for `query`: [{ c (the card to show), score, copies }]. `hidden` (by file) or null.
  *  The rules: every word has to be in the tag, cite, headings or file name; scores add up per word; the same card in
- *  several files shows once (the newest copy); ties go to cards with a cite, more copies, newer, then the tag A-Z. */
+ *  several files shows once (the newest copy); ties go to cards with a cite, more copies, newer, then the tag A-Z.
+ *  `ix` can be an index with a changes index beside it (see openChanges): the answer is the same as one index of
+ *  all their files, in search order, gives. */
 function query(ix, q, limit = 60, hidden = null) {
   const qw = words(q);
   if (qw.join('').length < 2) return [];
+  // a card's score doesn't depend on any other card, so each index finds its own; what depends on the order of the
+  // files (which copy is newest when two are as new, and the order ties are left in) is worked out over both at once
+  const b = ix.base ?? ix, d = ix.base ? ix.delta : null;
+  const A = matches(b, qw), D = d ? matches(d, qw) : NO_MATCHES;
+  const count = A.cards.length + D.cards.length;
+  if (!count) return [];
+  const hid = ix.base ? hiddenOf(ix, hidden) : hidden;
+  // one group per card saved in several files, shown as its newest copy (cards in order, like reading them all);
+  // its slot is the group itself (in arrays kept with the index) when there are many cards, else found through a map
+  const many = count > ix.G >> 4;
+  const R = many
+    ? (ix.groups ??= { at: new Int32Array(ix.G).fill(-1), score: new Uint16Array(ix.G), copies: new U32(ix.G), mt: new F64(ix.G), list: new U32(ix.G) })
+    : { at: new Int32Array(count), score: new Uint16Array(count), copies: new U32(count), mt: new F64(count), list: new U32(count), map: new Map() };
+  let ns = 0;
+  const add = (c, sc, g, f, mt) => {
+    if (hid && hid[f]) return;
+    let sl = many ? (R.at[g] >= 0 ? g : -1) : R.map.get(g) ?? -1;
+    if (sl < 0) {
+      sl = many ? g : ns;
+      if (!many) R.map.set(g, sl);
+      R.list[ns++] = sl; R.at[sl] = c; R.score[sl] = sc; R.copies[sl] = 1; R.mt[sl] = mt;
+    } else {
+      R.copies[sl]++;
+      if (mt > R.mt[sl]) { R.at[sl] = c; R.mt[sl] = mt; if (sc > R.score[sl]) R.score[sl] = sc; }
+    }
+  };
+  const ac = A.cards, as = A.scores, na = ac.length, dc = D.cards, ds = D.scores, nd = dc.length;
+  if (na > b.N >> 9) b.c.group.all();
+  if (nd > (d?.N ?? 0) >> 9) d.c.group.all();
+  // the two lists of cards merged in search order: a changed file goes before the big index's file `before` says,
+  // so the big index's cards up to that file's first card come first
+  const ff = b.fileFirst, NB = b.N, FB = b.F;
+  for (let i = 0, j = 0, f = 0, e = 0; i < na || j < nd;) {
+    if (j < nd) while (d.fileFirst[e + 1] <= dc[j]) e++;
+    for (const stop = j < nd ? ff[ix.before[e]] : NB; i < na && ac[i] < stop; i++) {
+      const c = ac[i];
+      while (ff[f + 1] <= c) f++;
+      add(c, as[i], b.c.group.get(c), f, b.mtime[f]);
+    }
+    if (j < nd) {
+      const c = dc[j], g = d.c.group.get(c), m = ix.gmap[g];
+      add(NB + c, ds[j], m >= 0 ? m : b.G + g, FB + e, d.mtime[e]);
+      j++;
+    }
+  }
+  // only the groups whose score can make the top `limit` become objects
+  const byScore = [];
+  for (let k = 0; k < ns; k++) { const sc = R.score[R.list[k]]; byScore[sc] = (byScore[sc] ?? 0) + 1; }
+  let cut = byScore.length - 1;
+  for (let n = 0; cut > 0; cut--) { n += byScore[cut] ?? 0; if (n >= limit) break; }
+  const top0 = [];
+  for (let k = 0; k < ns; k++) {
+    const sl = R.list[k];
+    if (R.score[sl] >= cut) top0.push({ c: R.at[sl], score: R.score[sl], copies: R.copies[sl], mtime: R.mt[sl], cite: 0 });
+    if (many) R.at[sl] = -1;
+  }
+  // whether it has a cite (read in card order; the list keeps its own, which settles the last ties)
+  for (const x of top0.slice().sort((p, r) => p.c - r.c)) { const [s, c] = ix.base ? part(ix, x.c) : [ix, x.c]; x.cite = s.c.citeBits.get(c) >> 7; }
+  const tags = new Map();
+  const tag = (c) => { let t = tags.get(c); if (t === undefined) tags.set(c, (t = card(ix, c)[0].toLowerCase())); return t; };
+  const cmp = (p, r) => r.score - p.score || r.cite - p.cite || r.copies - p.copies || r.mtime - p.mtime || tag(p.c).localeCompare(tag(r.c));
+  return top(top0, limit, [(x) => x.score, (x) => x.cite, (x) => x.copies, (x) => x.mtime]).sort(cmp).slice(0, limit)
+    .map(({ c, score, copies }) => ({ c, score, copies }));
+}
+
+const NO_MATCHES = { cards: new U32(0), scores: new Uint16Array(0) };
+
+/** Every card of one index with every word of `qw`, ascending, and its score (in arrays kept with the index: good
+ *  until its next search). */
+function matches(ix, qw) {
   const times = new Map();
   for (const w of qw) times.set(w, (times.get(w) ?? 0) + 1);
   // the word in the fewest cards goes first (by how many postings its tokens have; a single letter, from a table);
@@ -925,7 +1188,7 @@ function query(ix, q, limit = 60, hidden = null) {
   const order = [...times].map(([w, n]) => ({ w, n, cost: costOf(w) })).sort((a, b) => a.cost - b.cost);
   // the cards so far, ascending, and their scores: in arrays kept with the index between searches, so a broad word
   // doesn't make megabytes of garbage with each letter typed
-  const N = ix.N, cap = N >> 5;
+  const N = ix.N;
   const room = (k) => { if (!ix.cb || ix.cb.length < k) { ix.cb = new U32(Math.max(k, 4096)); ix.sb = new Uint16Array(ix.cb.length); } return [ix.cb.subarray(0, k), ix.sb.subarray(0, k)]; };
   let cards = null, scores = null, count = 0;
   for (const { w, n, cost } of order) {
@@ -958,48 +1221,9 @@ function query(ix, q, limit = 60, hidden = null) {
       if (list) for (let k = 0; k < list.length; k++) ws[list[k]] = 0; else ws.fill(0);
       mark(ix, only, false);
     }
-    if (!count) return [];
+    if (!count) return NO_MATCHES;
   }
-  // one group per card saved in several files, shown as its newest copy (cards in order, like reading them all);
-  // its slot is the group itself (in arrays kept with the index) when there are many cards, else found through a map
-  const many = count > ix.G >> 4;
-  const R = many
-    ? (ix.groups ??= { at: new Int32Array(ix.G).fill(-1), score: new Uint16Array(ix.G), copies: new U32(ix.G), file: new U32(ix.G), list: new U32(ix.G) })
-    : { at: new Int32Array(count), score: new Uint16Array(count), copies: new U32(count), file: new U32(count), list: new U32(count), map: new Map() };
-  let ns = 0, f = 0;
-  const add = (c, sc, g) => {
-    while (ix.fileFirst[f + 1] <= c) f++;
-    if (hidden && hidden[f]) return;
-    let sl = many ? (R.at[g] >= 0 ? g : -1) : R.map.get(g) ?? -1;
-    if (sl < 0) {
-      sl = many ? g : ns;
-      if (!many) R.map.set(g, sl);
-      R.list[ns++] = sl; R.at[sl] = c; R.score[sl] = sc; R.copies[sl] = 1; R.file[sl] = f;
-    } else {
-      R.copies[sl]++;
-      if (ix.mtime[f] > ix.mtime[R.file[sl]]) { R.at[sl] = c; R.file[sl] = f; if (sc > R.score[sl]) R.score[sl] = sc; }
-    }
-  };
-  if (count > N >> 9) ix.c.group.all();
-  for (let k = 0; k < cards.length; k++) add(cards[k], scores[k], ix.c.group.get(cards[k]));
-  // only the groups whose score can make the top `limit` become objects
-  const byScore = [];
-  for (let k = 0; k < ns; k++) { const sc = R.score[R.list[k]]; byScore[sc] = (byScore[sc] ?? 0) + 1; }
-  let cut = byScore.length - 1;
-  for (let n = 0; cut > 0; cut--) { n += byScore[cut] ?? 0; if (n >= limit) break; }
-  const top0 = [];
-  for (let k = 0; k < ns; k++) {
-    const sl = R.list[k];
-    if (R.score[sl] >= cut) top0.push({ c: R.at[sl], score: R.score[sl], copies: R.copies[sl], mtime: ix.mtime[R.file[sl]], cite: 0 });
-    if (many) R.at[sl] = -1;
-  }
-  // whether it has a cite (read in card order; the list keeps its own, which settles the last ties)
-  for (const x of top0.slice().sort((a, b) => a.c - b.c)) x.cite = ix.c.citeBits.get(x.c) >> 7;
-  const tags = new Map();
-  const tag = (c) => { let t = tags.get(c); if (t === undefined) tags.set(c, (t = card(ix, c)[0].toLowerCase())); return t; };
-  const cmp = (a, b) => b.score - a.score || b.cite - a.cite || b.copies - a.copies || b.mtime - a.mtime || tag(a.c).localeCompare(tag(b.c));
-  return top(top0, limit, [(x) => x.score, (x) => x.cite, (x) => x.copies, (x) => x.mtime]).sort(cmp).slice(0, limit)
-    .map(({ c, score, copies }) => ({ c, score, copies }));
+  return { cards, scores };
 }
 
 /** The `limit` best of `xs` by `keys` (each higher is better) and then whatever breaks ties, in no order: one pass per
@@ -1019,4 +1243,4 @@ function top(xs, limit, keys) {
   return out;
 }
 
-module.exports = { open, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, fileOf, filePath, fileList, hash, tune };
+module.exports = { open, openAll, openChanges, changesFile, dropChanges, writeChanges, load, close, rest, build, builder, convert4, clearTemps, query, card, cardsOf, cardsIn, counts, ordinal, fileOf, filePath, fileList, hash, tune };
