@@ -57,7 +57,8 @@ async function opener(names: string[], big?: string[]) {
 const closeAnyway = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Close Without Saving') ?? null;
 /** Go on in the file left open: a click on its tab and a letter. Under jsdom a fired timer's handle (the outline's, kept in a
  *  variable until the next edit) still holds its callback, and the selector engine keeps the last click's target, a closed
- *  pane's button: a page drops both, so the test replaces them the way using the app does. */
+ *  pane's button. A page drops both, so the test replaces them the way using the app does. (In Chromium a closed joined
+ *  file can still wait on one old render that the + menu's animation keeps as its previous props; that isn't App's.) */
 const keepWorking = async (app: App, name: string) => { await app.click(app.tab(name)); await app.type('!'); };
 const shiftClick = (app: App, name: string) => app.act(() => { app.tab(name)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })); });
 
