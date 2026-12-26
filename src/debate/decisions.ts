@@ -52,6 +52,7 @@ export function formatDecisionBadge(
     legacyResult?: 'W' | 'L' | null;
     checking?: boolean;
     authRequired?: boolean;
+    unreachable?: boolean;
     isCurrent?: boolean;
   },
 ): DecisionBadgeView {
@@ -92,6 +93,15 @@ export function formatDecisionBadge(
       label: '…',
       ariaLabel: 'Checking Tabroom for decision',
       title: 'Checking Tabroom for round decision…',
+    };
+  }
+
+  if (opts?.unreachable) {
+    return {
+      tone: 'na',
+      label: '?',
+      ariaLabel: "Tabroom didn't answer",
+      title: "Tabroom didn't answer. Reopen the team to try again.",
     };
   }
 

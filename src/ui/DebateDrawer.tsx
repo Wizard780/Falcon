@@ -901,6 +901,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
   const [scoutCites, setScoutCites] = useState<CaselistCite[]>([]);
   const [decisionsLoading, setDecisionsLoading] = useState(false);
   const [decisionsAuthRequired, setDecisionsAuthRequired] = useState(false);
+  const [decisionsUnreachable, setDecisionsUnreachable] = useState(false);
   const [scoutTeamNotes, setScoutTeamNotes] = useState('');
   const [scoutNotesMeta, setScoutNotesMeta] = useState<{ updatedBy?: string | null; updatedAt?: string | null } | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
@@ -1222,6 +1223,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     setScoutLoading(false);
     setDecisionsLoading(false);
     setDecisionsAuthRequired(false);
+    setDecisionsUnreachable(false);
     setWikiStatus('idle');
     setWikiWaitDeadline(0);
     try {
@@ -1256,11 +1258,13 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       if (scoutSeqRef.current === seq) {
         setDecisionsLoading(false);
         setDecisionsAuthRequired(false);
+        setDecisionsUnreachable(false);
       }
       return;
     }
     setDecisionsLoading(true);
     setDecisionsAuthRequired(false);
+    setDecisionsUnreachable(false);
     try {
       const r = await debate.resolveDecisions({
         caselist: cl,
@@ -1284,6 +1288,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
       if (scoutSeqRef.current !== seq) return;
       if (!r.ok) return;
       setDecisionsAuthRequired(Boolean(r.authRequired));
+      setDecisionsUnreachable(Boolean(r.tabroomUnreachable));
       setScoutRounds((prev) =>
         prev.map((rd) => {
           const key = String(rd.id);
@@ -1347,6 +1352,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     setScoutLoading(true);
     setDecisionsLoading(false);
     setDecisionsAuthRequired(false);
+    setDecisionsUnreachable(false);
     setScoutError(null);
     setScoutLoadedCaselist(cl);
     if (!refresh) {
@@ -1398,6 +1404,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
     setScoutLoading(true);
     setDecisionsLoading(false);
     setDecisionsAuthRequired(false);
+    setDecisionsUnreachable(false);
     setScoutError(null);
     setTeamSuggestions([]);
     try {
@@ -2655,6 +2662,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                         setScoutLoading(false);
                         setDecisionsLoading(false);
                         setDecisionsAuthRequired(false);
+                        setDecisionsUnreachable(false);
                         setScoutCaselistState(e.target.value);
                         setScoutCaselist(e.target.value);
                         setTeamSuggestions([]);
@@ -2893,6 +2901,7 @@ export const DebateDrawer = memo(function DebateDrawer(props: DebateDrawerProps)
                             legacyResult: rd.parsed.result,
                             checking: decisionsLoading && !rd.decision && !rd.parsed.result,
                             authRequired: decisionsAuthRequired,
+                            unreachable: decisionsUnreachable,
                           });
                           return (
                             <div key={rdKey} className="db-item db-item-static">

@@ -161,6 +161,8 @@ export function friendlyDebateError(code: string, fallback?: string): string {
       return 'Could not reach Tabroom or openCaselist. Check your internet connection.';
     case 'timeout':
       return 'The request timed out. Try again in a moment.';
+    case 'tabroom_unreachable':
+      return "Tabroom didn't answer. Try again in a minute.";
     case 'no_bridge':
     case 'unsupported':
       return 'Tabroom and openCaselist features are only available in the Falcon desktop app.';

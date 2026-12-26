@@ -143,6 +143,8 @@ export interface ResolveDecisionsRequest {
 export interface ResolveDecisionsResponse {
   decisions: Record<string, RoundDecision | null>;
   tabroomChecked: boolean;
+  /** Tabroom timed out or the connection failed, so some rounds were not checked. */
+  tabroomUnreachable?: boolean;
   authRequired?: boolean;
 }
 

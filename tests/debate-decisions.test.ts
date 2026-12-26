@@ -126,6 +126,13 @@ describe('formatDecisionBadge (src/debate/decisions.ts)', () => {
       ariaLabel: 'No Decision',
       title: 'No Decision — sign in to Tabroom to detect decisions',
     });
+
+    expect(formatDecisionBadge(null, { unreachable: true })).toEqual({
+      tone: 'na',
+      label: '?',
+      ariaLabel: "Tabroom didn't answer",
+      title: "Tabroom didn't answer. Reopen the team to try again.",
+    });
   });
 });
 
@@ -395,6 +402,106 @@ describe('DebateDrawer and ParadigmStrip decision badges', () => {
     const naBadge = el.querySelector('.db-badge.na');
     expect(naBadge?.textContent).toBe('N/A');
     expect(naBadge?.getAttribute('aria-label')).toBe('No Decision');
+  });
+
+  it('says Tabroom didn't answer instead of N/A when the lookup timed out, keeping decisions it found', async () => {
+    const mockDebate = makeDebateBridgeMock({
+      scout: vi.fn(async () => ({
+        ok: true as const,
+        caselist: { name: 'hspf26', label: 'HS PF 25-26' },
+        match: { school: 'Cranbrook', schoolLabel: 'Cranbrook', team: 'FoZh', label: 'Cranbrook FoZh', debaters: ['Fong', 'Zhou'] },
+        candidates: [],
+        teamData: {
+          notes: '',
+          rounds: [
+            {
+              id: 'sr1',
+              side: 'A',
+              tournament: 'Glenbrooks',
+              round: 'Octas',
+              opponent: 'Lexington AB',
+              judge: 'Panel',
+              report: '1AC -- Warming',
+              opensource: null,
+              video: null,
+              updated: null,
+              parsed: { own: ['Warming'], final: [], result: null },
+              decision: null,
+            },
+            {
+              id: 'sr2',
+              side: 'N',
+              tournament: 'Glenbrooks',
+              round: '5',
+              opponent: 'Greenhill XY',
+              judge: 'Jane Doe',
+              report: '1NC -- Cap K',
+              opensource: null,
+              video: null,
+              updated: null,
+              parsed: { own: ['Cap K'], final: [], result: null },
+              decision: null,
+            },
+          ],
+          cites: [],
+        },
+      })),
+      resolveDecisions: vi.fn(async () => ({
+        ok: true as const,
+        tabroomChecked: false,
+        tabroomUnreachable: true,
+        authRequired: false,
+        decisions: {
+          sr1: { outcome: 'W' as const, label: 'W 2-1', ballotsWon: 2, ballotsLost: 1, source: 'tabroom' as const },
+          sr2: null,
+        },
+      })),
+    });
+    bridge.debate = mockDebate;
+
+    await act(async () => {
+      root.render(
+        createElement(DebateDrawer, {
+          open: true,
+          tab: 'scout',
+          onTab: () => {},
+          onClose: () => {},
+          activeRound: null,
+          onSetActiveRound: () => {},
+          paradigm: null,
+          paradigmLoading: false,
+          paradigmError: null,
+          onSelectJudge: () => {},
+          onRefreshParadigm: () => {},
+          stripHidden: false,
+          onToggleStrip: () => {},
+          loggedIn: true,
+          onAuthChange: () => {},
+          scoutRequest: { opponent: 'Cranbrook FZ', nonce: 1 },
+          docs: [{ id: 1, name: 'Untitled', dirty: false, speech: false }],
+          activeDocId: 1,
+          speechDocId: null,
+          getDocNode: () => null,
+          onOpenBytes: async () => {},
+          onNewSpeechDoc: () => {},
+          onRenameSpeechDoc: () => {},
+          flash: () => {},
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(mockDebate.resolveDecisions).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('.db-badge.w')?.textContent).toBe('W 2-1');
+    const naBadge = el.querySelector('.db-badge.na');
+    expect(naBadge?.textContent).toBe('?');
+    expect(naBadge?.getAttribute('aria-label')).toBe("Tabroom didn't answer");
   });
 
   it('shows decision badge or muted N/A for past rounds in ParadigmStrip', async () => {

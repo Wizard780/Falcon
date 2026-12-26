@@ -1297,8 +1297,12 @@ async function getTeam(
   }
 
   const base = `/caselists/${encodeURIComponent(c)}/schools/${encodeURIComponent(s)}/teams/${encodeURIComponent(t)}`;
+  // Only a real answer from the server may be cached. A timeout, dropped connection or server error is not
+  // one, so the next open asks again instead of showing an empty list for the cache's lifetime.
+  let lost = false;
   const catchNonAuth = (fallback) => (err) => {
     if (err && (err.message === 'login_expired' || err.message === 'not_logged_in')) throw err;
+    if (!/^caselist_http_4(?!29)\d\d$/.test(err?.message || '')) lost = true;
     return fallback;
   };
 
@@ -1414,7 +1418,7 @@ async function getTeam(
     cites: citesList,
   };
 
-  if ((teamOk || roundsOk || citesOk) && store && typeof store.setCache === 'function') {
+  if ((teamOk || roundsOk || citesOk) && !lost && store && typeof store.setCache === 'function') {
     await store.setCache('team', cacheKey, result);
   }
 
