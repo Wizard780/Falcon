@@ -456,6 +456,11 @@ describe('the changes index', () => {
         CS.close(both);
       }
       expect(idx.status()).toMatchObject({ files: live.length, cards: live.reduce((s, p) => s + disk.get(p)!.length, 0) });
+      // and exactly what a full rebuild of the same files, from nothing, answers
+      const whole = path.join(dir, `whole-${checked}.bin`), once = createCardIndex(whole, async () => (await list()).filter((f) => live.includes(f.path)).sort((a, b) => live.indexOf(a.path) - live.indexOf(b.path)));
+      await once.scan();
+      for (const q of qs) for (const hide of [[], [path.join(dir, 'd1')]]) expect([label, q, ...(await idx.search(q, 60, hide)).hits]).toEqual([label, q, ...(await once.search(q, 60, hide)).hits]);
+      fs.rmSync(whole); fs.rmSync(CS.changesFile(whole), { force: true });
     };
     const fresh = (p: string) => !disk.has(p);
     for (let n = 0; n < 12; n++) { const p = path.join(dir, `d${n % 3}`, `${text(1)} ${n}.docx`); if (fresh(p)) { await write(p); order.push(p); } }
@@ -463,8 +468,9 @@ describe('the changes index', () => {
     indexed = [...order];
     await check('first');
     let made = 100;
+    let renames = 0;
     for (let step = 0; step < 70; step++) {
-      const op = rnd(10);
+      const op = rnd(11);
       let changed = true;
       if (op < 3 || order.length < 4) { // a new file, anywhere in the list
         const p = path.join(dir, `d${rnd(3)}`, `${text(1)} ${made++}.docx`);
@@ -481,9 +487,15 @@ describe('the changes index', () => {
         [order[i], order[j]] = [order[j], order[i]];
         changed = !!rnd(2);
         if (changed) await write(order[rnd(order.length)]);
-      } else { // the app starts again: searches answer from what's saved, before any scan
+      } else if (op < 10) { // the app starts again: searches answer from what's saved, before any scan
         idx = createCardIndex(store, list, opts);
         changed = false;
+      } else { // renamed (or moved to another folder), keeping its time and size, in the same place in the list
+        const i = rnd(order.length), p = order[i], q = path.join(dir, `d${rnd(3)}`, `${text(1)} ${made++}.docx`);
+        fs.renameSync(p, q);
+        disk.set(q, disk.get(p)!); disk.delete(p); saved.set(q, saved.get(p)!);
+        order[i] = q;
+        renames++;
       }
       const hadChanges = fs.existsSync(CS.changesFile(store));
       await idx.scan();
@@ -497,10 +509,11 @@ describe('the changes index', () => {
     expect(stepsWithChanges).toBeGreaterThan(20);
     expect(folds).toBeGreaterThan(0);
     expect(checked).toBeGreaterThan(5000);
+    expect(renames).toBeGreaterThan(0);
     fs.rmSync(dir, { recursive: true });
   }, 120000);
 
-  it('a missing, cut-off, damaged or foreign changes index is no changes index: the big one answers, and a scan reads those files again', async () => {
+  it('a cut-off, damaged or foreign changes index is no changes index: its files are read again before the next search answers', async () => {
     const cases: [string, (changes: string, store: string, good: Buffer) => void][] = [
       ['missing', (c) => fs.rmSync(c)],
       ['cut off', (c, _s, g) => fs.writeFileSync(c, g.subarray(0, g.length - 9))],
@@ -529,15 +542,166 @@ describe('the changes index', () => {
       expect(CS.openAll(store).base).toBeTruthy();
       spoil(changes, store, fs.readFileSync(changes));
       const idx = createCardIndex(store, list);
-      // answers from the big index (B as it was), and drops what it couldn't use
-      expect(await tags(idx)).toEqual([what, 'First A', 'First B', 'First C']);
-      expect([what, fs.existsSync(changes)]).toEqual([what, false]);
-      await idx.scan();
+      // never B as it was: the file it couldn't use is dropped, and B read again before answering
       const now = [what, 'First A', 'First C', 'Second B'];
+      if (what === 'missing') {
+        // (gone without a trace, it's no different from no changes index: the big one answers, as after any save
+        // today, and the scan that first search starts reads B again)
+        expect(await tags(idx)).toEqual([what, 'First A', 'First B', 'First C']);
+        await idx.scan();
+      }
       expect(await tags(idx)).toEqual(now);
       expect(await tags(createCardIndex(store, list))).toEqual(now);
       fs.rmSync(dir, { recursive: true });
     }
+  });
+
+  it('a changes index that comes out of its write damaged is never put in place: a full write instead', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-')), store = path.join(dir, 'index.bin'), names = ['A', 'B', 'C'];
+    const list = async () => names.map((n) => ({ path: path.join(dir, `${n}.docx`), mtime: fs.statSync(path.join(dir, `${n}.docx`)).mtimeMs }));
+    const write = async (n: string, tag: string, t: number) => {
+      const p = path.join(dir, `${n}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`]]).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    for (const n of names) await write(n, `First ${n}`, 1000);
+    const idx = createCardIndex(store, list);
+    await idx.scan();
+    const big = fs.statSync(store);
+    await write('B', 'Second B', 2000);
+    // the write goes wrong without saying so (a bad disk, say): one byte of what it wrote isn't what it was
+    const writeChanges = CS.writeChanges;
+    CS.writeChanges = async (...a: unknown[]) => { const tmp = await writeChanges(...a); const fd = fs.openSync(tmp, 'r+'); fs.writeSync(fd, Buffer.from([0x77]), 0, 1, 40); fs.closeSync(fd); return tmp; };
+    try { await idx.scan(); } finally { CS.writeChanges = writeChanges; }
+    expect(fs.existsSync(CS.changesFile(store))).toBe(false);
+    expect(fs.statSync(store).ino).not.toBe(big.ino); // written again, whole
+    const tags = async (i: typeof idx) => (await i.search('cite 20')).hits.map((h: { tag: string }) => h.tag).sort();
+    expect(await tags(idx)).toEqual(['First A', 'First C', 'Second B']);
+    expect(await tags(createCardIndex(store, list))).toEqual(['First A', 'First C', 'Second B']);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it('a changes index damaged at any record boundary or any random byte, cut or changed, is never used', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-')), store = path.join(dir, 'index.bin'), changes = CS.changesFile(store);
+    const names = ['A', 'B', 'C', 'D'], list = async () => names.map((n) => ({ path: path.join(dir, `${n}.docx`), mtime: fs.statSync(path.join(dir, `${n}.docx`)).mtimeMs }));
+    const write = async (n: string, tag: string, t: number) => {
+      const p = path.join(dir, `${n}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`], ['tag', 'Shared card'], ['normal', 'Sharecite 21']]).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    for (const n of names) await write(n, `First ${n}`, 1000);
+    await createCardIndex(store, list).scan();
+    await write('B', 'Second B', 2000); await write('D', 'Second D', 3000);
+    await createCardIndex(store, list).scan();
+    const good = fs.readFileSync(changes), base = CS.open(store);
+    expect(CS.openChanges(base)).toBeTruthy();
+    // where each record starts and ends: each section of its own index, and each part of its trailer
+    const dx = CS.open(changes, true), cuts = new Set<number>([0, dx.end, dx.end + 16, dx.end + 96, good.length]);
+    for (const col of Object.values(dx.c) as { at: number; n: number; T: { BYTES_PER_ELEMENT: number } }[]) { cuts.add(col.at); cuts.add(col.at + col.n * col.T.BYTES_PER_ELEMENT); }
+    CS.close(dx);
+    let seed = 11; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+    const spoiled: [string, Buffer][] = [];
+    for (const c of cuts) for (const at of [c - 1, c, c + 1]) {
+      if (at < 0 || at >= good.length) continue;
+      spoiled.push([`cut at ${at}`, good.subarray(0, at)]);
+      const b = Buffer.from(good); b[at] ^= 0x5a; spoiled.push([`byte ${at} changed`, b]);
+    }
+    for (let k = 0; k < 300; k++) {
+      const at = rnd(good.length);
+      spoiled.push([`cut at random ${at}`, good.subarray(0, at)]);
+      const b = Buffer.from(good); b[at] ^= 1 << rnd(8); spoiled.push([`bit of random byte ${at} changed`, b]);
+    }
+    spoiled.push(['a byte more', Buffer.concat([good, Buffer.alloc(1)])]);
+    for (const [what, bytes] of spoiled) {
+      fs.writeFileSync(changes, bytes);
+      expect([what, !!CS.openChanges(base)]).toEqual([what, false]);
+    }
+    fs.writeFileSync(changes, good);
+    expect(CS.openChanges(base)).toBeTruthy();
+    CS.close(base);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it('a save or fold cut at any file-changing call, or after any number of bytes, leaves the old results or the new, never a mix', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cut-')), store = path.join(dir, 'index.bin'), changes = CS.changesFile(store);
+    const names = ['A', 'B', 'C', 'D', 'E'], list = async () => names.map((n) => ({ path: path.join(dir, `${n}.docx`), mtime: fs.statSync(path.join(dir, `${n}.docx`)).mtimeMs }));
+    const write = async (n: string, tag: string, t: number) => {
+      const p = path.join(dir, `${n}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`], ['tag', 'Shared card'], ['normal', 'Sharecite 21']]).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    type Idx = { search: (q: string, limit?: number) => Promise<{ hits: { path: string; ordinal: number; tag: string; copies: number }[] }> };
+    const show = async (idx: Idx) => {
+      const out = [];
+      for (const q of ['first', 'second', 'third', 'shared card', 'cite', 'sharecite']) out.push(q, ...(await idx.search(q, 60)).hits.map((h) => `${path.basename(h.path)}#${h.ordinal}#${h.tag}#${h.copies}`));
+      return out;
+    };
+    // what reading every file now gives (a full write of them, from nothing)
+    const rebuilt = async () => { const f = path.join(dir, 'fresh.bin'); fs.rmSync(f, { force: true }); fs.rmSync(CS.changesFile(f), { force: true }); const i = createCardIndex(f, list); await i.scan(); return show(i); };
+    // file-changing calls, counted, and failing (as a full disk does) at the call or byte asked for
+    const real = { writeSync: fs.writeSync, ftruncateSync: fs.ftruncateSync, fsyncSync: fs.fsyncSync, renameSync: fs.renameSync };
+    let calls = 0, bytes = 0, failCall = -1, failByte = -1;
+    const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    const stub = () => {
+      fs.writeSync = ((fd: number, buf: Uint8Array, off: number, len: number, pos: number) => {
+        if (calls++ === failCall) throw enospc();
+        if (failByte >= 0 && bytes + len > failByte) { const n = failByte - bytes; if (n > 0) real.writeSync(fd, buf, off, n, pos); bytes = failByte; throw enospc(); }
+        bytes += len;
+        return real.writeSync(fd, buf, off, len, pos);
+      }) as typeof fs.writeSync;
+      for (const k of ['ftruncateSync', 'fsyncSync', 'renameSync'] as const) (fs as Record<string, unknown>)[k] = (...a: unknown[]) => { if (calls++ === failCall) throw enospc(); return (real[k] as (...x: unknown[]) => unknown)(...a); };
+    };
+    const unstub = () => Object.assign(fs, real);
+    for (const n of names) await write(n, `First ${n}`, 1000);
+    await createCardIndex(store, list).scan();
+    await write('B', 'Second B', 2000);
+    await createCardIndex(store, list).scan();
+    expect(fs.existsSync(changes)).toBe(true);
+    // the two steps cut: a save into the changes index (D), and a save that folds it into the big index (E, with a
+    // limit of one card)
+    for (const [mode, n, changesMin] of [['changes write', 'D', 1024], ['fold', 'E', 1]] as const) {
+      // the files as they are before the step, by hard link: the same files (inode, time), as the changes index wants
+      const snap = (f: string) => `${f}.snap`;
+      for (const f of [store, changes]) { fs.rmSync(snap(f), { force: true }); if (fs.existsSync(f)) fs.linkSync(f, snap(f)); }
+      const restore = () => { for (const f of [store, changes]) { fs.rmSync(f, { force: true }); if (fs.existsSync(snap(f))) fs.linkSync(snap(f), f); } };
+      const before = await show(createCardIndex(store, list));
+      await write(n, `Third ${n}`, 4000 + changesMin);
+      const after = await rebuilt();
+      expect(after).not.toEqual(before);
+      // a dry run: how many calls and bytes the step makes
+      calls = 0; bytes = 0; failCall = -1; failByte = -1;
+      stub();
+      try { await createCardIndex(store, list, { changesMin }).scan(); } finally { unstub(); }
+      const total = calls, written = bytes;
+      expect([mode, fs.existsSync(changes)]).toEqual([mode, mode === 'changes write']);
+      expect(await show(createCardIndex(store, list))).toEqual(after);
+      expect(total).toBeGreaterThan(5);
+      let seed = 5; const rnd = (k: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+      const cuts: [number, number][] = [];
+      for (let k = 0; k < total; k++) cuts.push([k, -1]);
+      for (let k = 0; k < 40; k++) cuts.push([-1, rnd(written)]);
+      let wereOld = 0, wereNew = 0;
+      for (const [fc, fb] of cuts) {
+        restore();
+        calls = 0; bytes = 0; failCall = fc; failByte = fb;
+        stub();
+        try { await createCardIndex(store, list, { changesMin }).scan(); } catch { /* the disk filled up */ } finally { unstub(); }
+        // what's on disk, opened as a restarted Falcon would, before it scans
+        const got = await show(createCardIndex(store, list, { idleMs: 60000 }));
+        const which = JSON.stringify(got) === JSON.stringify(before) ? 'old' : JSON.stringify(got) === JSON.stringify(after) ? 'new' : 'a mix';
+        expect([mode, fc, fb, which]).not.toContain('a mix');
+        if (which === 'old') wereOld++; else wereNew++;
+        // and once there's room again, a scan gives what reading every file does
+        const idx = createCardIndex(store, list, { changesMin });
+        await idx.scan();
+        expect([mode, fc, fb, ...(await show(idx))]).toEqual([mode, fc, fb, ...after]);
+      }
+      expect(wereOld).toBeGreaterThan(0);
+      restore(); // back to before the cut runs, then the step done properly, for the next mode to start from
+      await createCardIndex(store, list, { changesMin }).scan();
+      for (const f of [store, changes]) fs.rmSync(snap(f), { force: true });
+    }
+    fs.rmSync(dir, { recursive: true });
   });
 
   it('through the real folder walk, nested folders: a saved file is searched as a full rebuild would, from the changes index when the walk keeps its order', async () => {

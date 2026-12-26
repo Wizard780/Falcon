@@ -150,6 +150,10 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   let ix = null; // the index file, open (with its changes index, when it has one)
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
   let opened = null, scanning = null, scannedAt = 0, retryAt = 0;
+  // a changes index was there but couldn't be used (damaged, or for another big index): the next search waits for a
+  // scan, which reads its files again, instead of answering from the big index alone
+  let reread = false;
+  const take = (x) => { if (x?.dropped) reread = true; return x; };
   let progress = { done: 0, total: 0 };
   let idle = null, quiet = null, cool = null;
   let shown = { ix: null, cards: new Map() }; // hits lately shown, by card (see search)
@@ -184,7 +188,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     try {
       fs.renameSync(tmp, storeFile);
       CS.dropChanges(storeFile);
-    } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = CS.openAll(storeFile); }
+    } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = take(CS.openAll(storeFile)); }
   }
 
   /** Puts the files changed since the big index was written into a changes index beside it (files in search order:
@@ -192,18 +196,26 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
    *  index's file f). */
   async function commitChanges(files) {
     const big = ix.base ?? ix, tmp = await CS.writeChanges(big, ix.delta ?? null, files);
+    // read back whole and checked before it takes the old one's place; one that doesn't check out: a full write instead
+    const check = CS.openChanges(big, tmp);
+    if (!check) { fs.rmSync(tmp, { force: true }); return false; }
+    CS.close(check.delta);
     CS.close(ix.delta);
     hiddenFiles = null;
-    try { fs.renameSync(tmp, CS.changesFile(storeFile)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally { ix = CS.openChanges(big) ?? big; }
+    try { fs.renameSync(tmp, CS.changesFile(storeFile)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally {
+      ix = CS.openChanges(big) ?? big;
+      if (!ix.base) reread = true;
+    }
+    return true;
   }
 
   const legacy = storeFile.replace(/\.bin$/, '.json');
   const open = () => (opened ??= (async () => {
     await CS.clearTemps(storeFile);
-    ix = CS.openAll(storeFile);
+    ix = take(CS.openAll(storeFile));
     if (ix) return;
     // an older Falcon's index: made into this kind once
-    if (await CS.convert4(storeFile)) { ix = CS.openAll(storeFile); return; }
+    if (await CS.convert4(storeFile)) { ix = take(CS.openAll(storeFile)); return; }
     if (legacy === storeFile) return;
     const saved = JSON.parse(await fsp.readFile(legacy, 'utf8'));
     if (saved.version !== VERSION) return;
@@ -383,9 +395,9 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
         // the cards the changes index would have, and the big index's it would hide
         let cost = read + (base ? base.N : 0);
         if (base) for (const e of kept) if (e.keep != null) cost += e.keep < FB ? -CS.cardsIn(from, e.keep) : CS.cardsIn(from, e.keep);
-        if (!first && base && inOrder && cost <= room) {
-          await commitChanges(kept.map((e) => (e.keep == null ? { ...e.f, cards: e.cards } : e.keep < FB ? { base: e.keep } : { ...e.f, keep: e.keep - FB })));
-        } else await full();
+        const into = !first && base && inOrder && cost <= room
+          && await commitChanges(kept.map((e) => (e.keep == null ? { ...e.f, cards: e.cards } : e.keep < FB ? { base: e.keep } : { ...e.f, keep: e.keep - FB })));
+        if (!into) await full();
       }
       if (b) { await commit(b); b = null; }
     } finally {
@@ -416,6 +428,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       await open();
       const dirs = hide.map(flat);
       if (dirs.join('\n') !== hidden.join('\n')) { hidden = dirs; hiddenFiles = null; }
+      if (reread) { reread = false; await scan().catch(() => {}); }
       if (!scanning && Date.now() - scannedAt > STALE_MS && Date.now() >= retryAt) scan().catch(() => {});
       let hits = [];
       if (ix) {

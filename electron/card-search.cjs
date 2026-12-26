@@ -145,7 +145,7 @@ function open(file, tail = false) {
     if (pre.toString('latin1', 0, MAGIC.length) !== MAGIC) throw new Error('not one');
     const nums = new F64(pre.buffer.slice(pre.byteOffset + 16, pre.byteOffset + HEAD));
     // what tells this file from another one, for a changes index made beside it
-    const ix = { fd, file, size, mtimeMs: st.mtimeMs, sum: hash(pre.toString('latin1')) };
+    const ix = { fd, file, size, mtimeMs: st.mtimeMs, ino: st.ino, sum: hash(pre.toString('latin1')) };
     COUNTS.forEach((k, i) => { ix[k] = nums[i]; });
     ix.stale = !!ix.stale;
     const lens = Array.from(nums.subarray(COUNTS.length));
@@ -657,8 +657,21 @@ async function build(files, file, base = null) {
 // What goes with it, after its own index: which of the big index's files to skip, where each changed file goes among
 // them, and which of the big index's groups each of its groups is (a card in both is one card); and what the big
 // index file was, so a big one written since (by a full write, or an older Falcon) leaves it unused.
-const CHANGES = 'FALCONCHANGES1';
+// Its trailer: the name, then [the big file's size, mtime, inode, hash of its header (2), hash of its last 64 KiB,
+// FB, FD, GD, hash of this whole file but that number], then those three lists.
+const CHANGES = 'FALCONCHANGES2', TRAILER = 16 + 80, SUM_AT = 16 + 72;
 const changesFile = (file) => `${file}.changes`;
+const trailerSize = (FB, FD, GD) => TRAILER + align(FB) + align(4 * FD) + align(4 * GD);
+
+/** What tells big index file `base` from any other: its size, time, inode, header and end. */
+function idOf(base) {
+  const n = Math.min(base.size, 65536), end = Buffer.alloc(n);
+  readAll(base.fd, end, n, base.size - n);
+  return [base.size, base.mtimeMs, base.ino, base.sum[0], base.sum[1], hash(end.toString('latin1'))[0]];
+}
+
+/** A hash of a whole changes index file (`all`), but for the number it's kept in. */
+const sumOf = (all, t) => hash(all.toString('latin1', 0, t + SUM_AT) + all.toString('latin1', t + SUM_AT + 8))[0];
 
 /** Writes the changes index for `base`, from files in search order: { base: f } file f of `base` unchanged,
  *  { ...file, cards } a file read again, { ...file, keep: f } file f of `old` (the changes index this replaces)
@@ -683,17 +696,20 @@ async function writeChanges(base, old, files) {
     if (!dx) throw new Error('changes index unreadable');
     const gmap = await sameGroups(base, dx);
     const at = dx.end, FD = dx.F, GD = dx.G;
-    const buf = Buffer.alloc(16 + 64 + align(base.F) + align(4 * FD) + align(4 * GD));
+    const buf = Buffer.alloc(trailerSize(base.F, FD, GD));
     buf.write(CHANGES, 0, 'latin1');
-    Buffer.from(new F64([base.size, base.mtimeMs, base.sum[0], base.sum[1], base.F, FD, GD, 0]).buffer).copy(buf, 16);
-    let o = 80;
+    Buffer.from(new F64([...idOf(base), base.F, FD, GD, 0]).buffer).copy(buf, 16);
+    let o = TRAILER;
     buf.set(hide, o); o += align(base.F);
     Buffer.from(U32.from(before).buffer).copy(buf, o); o += align(4 * FD);
     Buffer.from(gmap.buffer).copy(buf, o);
-    buf.writeDoubleLE(sumOf(buf), 72);
+    const img = Buffer.alloc(at);
+    readAll(dx.fd, img, at, 0);
     close(dx);
+    const all = Buffer.concat([img, buf]);
+    buf.writeDoubleLE(sumOf(all, at), SUM_AT);
     const fd = fs.openSync(tmp, 'r+');
-    try { writeAll(fd, buf, buf.length, at); fs.ftruncateSync(fd, at + buf.length); } finally { fs.closeSync(fd); }
+    try { writeAll(fd, buf, buf.length, at); fs.ftruncateSync(fd, at + buf.length); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     return tmp;
   } catch (e) {
     close(dx);
@@ -730,28 +746,25 @@ async function sameGroups(base, dx) {
   return gmap;
 }
 
-/** A hash of a changes index's trailer (`t`, from its name on) but for the last number of its header, where it goes:
- *  a trailer damaged in place, at the right size, isn't taken for one. */
-const sumOf = (t) => hash(t.toString('latin1', 16, 72) + t.toString('latin1', 80))[0];
-
-/** `base` with its changes index beside it, for searching both as one (see query), or null when there isn't one, or
- *  it's damaged, or it was made for another big index file. */
-function openChanges(base) {
-  const dx = open(changesFile(base.file), true);
+/** `base` with its changes index beside it (`file`, by default the one beside it), for searching both as one (see
+ *  query), or null when there isn't one, or it's damaged anywhere, or it was made for another big index file. */
+function openChanges(base, file = changesFile(base.file)) {
+  const dx = open(file, true);
   if (!dx) return null;
   try {
-    const FB = base.F, size = dx.size - dx.end;
-    if (size < 80 || size > 80 + align(FB) + align(4 * dx.F) + align(4 * dx.G)) throw new Error('size');
-    const t = Buffer.alloc(size);
-    readAll(dx.fd, t, size, dx.end);
+    const FB = base.F, FD = dx.F, GD = dx.G, at = dx.end;
+    if (dx.size !== at + trailerSize(FB, FD, GD)) throw new Error('size');
+    // the whole file, which is small: every byte of it is checked against the hash it keeps
+    const all = Buffer.alloc(dx.size);
+    readAll(dx.fd, all, dx.size, 0);
+    const t = all.subarray(at);
     if (t.toString('latin1', 0, CHANGES.length) !== CHANGES) throw new Error('not one');
-    const h = new F64(t.buffer.slice(t.byteOffset + 16, t.byteOffset + 80));
-    if (h[0] !== base.size || h[1] !== base.mtimeMs || h[2] !== base.sum[0] || h[3] !== base.sum[1]) throw new Error('another index');
-    const FD = dx.F, GD = dx.G;
-    if (h[4] !== FB || h[5] !== FD || h[6] !== GD || size !== 80 + align(FB) + align(4 * FD) + align(4 * GD)) throw new Error('size');
-    if (h[7] !== sumOf(t)) throw new Error('damaged');
+    const h = new F64(all.buffer.slice(all.byteOffset + at + 16, all.byteOffset + at + TRAILER));
+    if (h[9] !== sumOf(all, at)) throw new Error('damaged');
+    if (idOf(base).some((v, k) => h[k] !== v)) throw new Error('another index');
+    if (h[6] !== FB || h[7] !== FD || h[8] !== GD) throw new Error('size');
     const gone = new U8(FB + FD), before = new U32(FD), gmap = new Int32Array(GD);
-    let o = 80;
+    let o = TRAILER;
     t.copy(gone, 0, o, o + FB); o += align(FB);
     t.copy(Buffer.from(before.buffer), 0, o, o + 4 * FD); o += align(4 * FD);
     t.copy(Buffer.from(gmap.buffer), 0, o, o + 4 * GD);
@@ -774,8 +787,11 @@ function openAll(file) {
   const base = open(file);
   if (!base) return null;
   const both = openChanges(base);
-  if (!both) dropChanges(file);
-  return both ?? base;
+  if (both) return both;
+  // one that was there but can't be used: the caller reads the files it had again before answering from this one
+  if (fs.existsSync(changesFile(file))) base.dropped = true;
+  dropChanges(file);
+  return base;
 }
 
 /** The files `hidden` (by file of `ix`, or null) and the big index's copies of the changed files, as one list. */
