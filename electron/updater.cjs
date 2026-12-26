@@ -69,6 +69,9 @@ async function json(url) {
 
 // A download is limited by silence, not length: slow wifi can take an hour over an installer. A test feed may shorten it.
 const IDLE = (TEST_FEED && Number(process.env.FALCON_UPDATE_IDLE_MS)) || 60_000;
+// a partial is continued this many times at most, then downloaded whole: a connection that breaks every resume can't hold
+// an update back more than a few checks longer than main's plain requests would
+const MAX_RESUMES = 4;
 // an ETag If-Range can use: a strong one, and nothing a damaged note could slip into a header
 const strong = (tag) => typeof tag === 'string' && /^"[\x21\x23-\x7e]{1,200}"$/.test(tag);
 /** Throw a partial download away, with the note saying which release it is. */
@@ -96,7 +99,7 @@ async function download(url, part, want, size, onBytes) {
   let idle;
   const wait = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), IDLE); idle.unref?.(); };
   // at: bytes in the partial now. A 200 starts it again at 0, so only bytes past `from` are progress
-  let disk = false, at = from, append = false, note = saved;
+  let disk = false, at = from, append = false, restarted = false;
   wait(); // covers the wait for the headers too
   try {
     const r = await net.fetch(url, { headers, cache: 'no-store', signal: ctl.signal });
@@ -108,9 +111,10 @@ async function download(url, part, want, size, onBytes) {
       onBytes(at);
     } else { // the whole file, from the start: a server that ignores Range, or a changed release
       at = 0;
+      restarted = from > 0;
       const etag = r.headers.get('etag');
-      note = { sha: want, size, ...(strong(etag) ? { etag } : {}) };
-      if (size) await fsp.writeFile(part + '.json', JSON.stringify(note)).catch((e) => { disk = true; throw e; });
+      const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}) });
+      if (size) await fsp.writeFile(part + '.json', note).catch((e) => { disk = true; throw e; });
     }
     // pipeline passes a network error on to the file too: only an error the file raised first is the disk's
     const src = Readable.fromWeb(r.body);
@@ -129,13 +133,14 @@ async function download(url, part, want, size, onBytes) {
     await pipeline(src, tap, out).catch((e) => { if (long) e.drop = true; throw e; });
     return append; // only bytes kept from an earlier try make it a resume
   } catch (e) {
-    // a dropped or silent connection keeps its bytes for the next try, but a second resume in a row that got no further
-    // starts over: some networks kill every Range request, or repeat the same bytes, and would never let the update finish
-    const gained = at > from;
-    if (e.drop || disk || (from && !gained && saved.missed)) await discard(part);
-    else if (from && (!gained || saved.missed)) { // note this miss, or clear the last one now that it moved on
-      const { missed: _, ...rest } = note;
-      await fsp.writeFile(part + '.json', JSON.stringify(gained ? rest : { ...rest, missed: true })).catch(() => {});
+    // A dropped or silent connection keeps its bytes for the next try. The next check asks for the whole file, as main
+    // does, when resuming can't work here: a 200 to a Range request (this connection can't resume), a second resume in a
+    // row that got nothing (some networks kill every Range request), or a partial already resumed MAX_RESUMES times
+    const gained = at > from, resumes = (saved?.resumes || 0) + 1;
+    if (e.drop || disk || restarted || (from && ((!gained && saved.missed) || resumes >= MAX_RESUMES))) await discard(part);
+    else if (from) {
+      const { missed: _, ...rest } = saved;
+      await fsp.writeFile(part + '.json', JSON.stringify({ ...rest, resumes, ...(gained ? {} : { missed: true }) })).catch(() => {});
     }
     throw e;
   } finally { clearTimeout(idle); }

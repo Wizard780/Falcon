@@ -16,7 +16,7 @@ const NAME = `Falcon-9.9.9-${process.arch}.dmg`;
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 
 type Req = { url: string; range?: string; ifRange?: string };
-type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number; plan?: (number | 'kill' | null)[] };
+type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number; plan?: (number | 'kill' | null)[]; onRange?: (res: http.ServerResponse, from: number) => void };
 
 let server: http.Server, base = '', ud = '', reqs: Req[] = [], served = 0, serve: Serve;
 let events: ({ state: string; done?: number } | null)[] = [];
@@ -42,6 +42,7 @@ beforeEach(async () => {
     if (req.url !== '/dmg') { res.writeHead(404); res.end(); return; }
     if (serve.stallHeaders) return; // never answers
     const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
+    if (m && serve.onRange) { serve.onRange(res, Number(m[1])); return; } // a proxy with its own way with Range requests
     const useRange = m && !serve.ignoreRange && (!req.headers['if-range'] || req.headers['if-range'] === etag);
     let at = 0;
     const tag = etag ? { etag } : {};
@@ -179,18 +180,20 @@ describe('update download on bad networks', () => {
     serve.ignoreRange = true;
     serve.plan = [P, P, P, P];
     for (let i = 0; i < 4; i++) expect(await check()).toBe('failed');
-    // repeating the same bytes is no progress: after two such tries the partial goes, as when nothing came at all
-    expect(dmgs().map((r) => r.range)).toEqual([undefined, `bytes=${P}-`, `bytes=${P}-`, undefined]);
+    // a 200 to a Range request shows this connection can't resume: what it got goes, and the next check asks plainly, as main
+    expect(dmgs().map((r) => r.range)).toEqual([undefined, `bytes=${P}-`, undefined, `bytes=${P}-`]);
     expect(await check()).toBe('ready'); // the network got better: updates aren't blocked for good
-    expect(dmgs()).toHaveLength(5);
+    expect(dmgs().map((r) => r.range)).toHaveLength(5);
+    expect(dmgs()[4].range).toBeUndefined();
   });
 
   it('a server that ignores Range but gets a little further each time finishes', async () => {
     serve.ignoreRange = true;
     serve.plan = [SIZE * 0.2, SIZE * 0.4, SIZE * 0.6, SIZE * 0.8].map(Math.round);
     for (let i = 0; i < 4; i++) expect(await check()).toBe('failed');
-    expect(await check()).toBe('ready');
-    expect(dmgs().slice(1).every((r) => r.range)).toBe(true); // every try counted as progress: no clean fallback
+    expect(await check()).toBe('ready'); // on the fifth check, as main
+    const R = (f: number) => `bytes=${Math.round(SIZE * f)}-`;
+    expect(dmgs().map((r) => r.range)).toEqual([undefined, R(0.2), undefined, R(0.6), undefined]);
   });
 
   it('miss, progress, miss is not two misses in a row: the bytes stay', async () => {
@@ -222,6 +225,59 @@ describe('update download on bad networks', () => {
     seed(Buffer.alloc(SIZE / 2, 1)); // the earlier bytes were bad; the server's rest is right
     expect(await check()).toBe('ready');
     expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('a proxy that ignores Range and breaks off at alternating points finishes on the second check, as main', async () => {
+    serve.dropAt = SIZE / 2; // the first, plain download breaks off; later plain ones get through
+    let n = 0;
+    serve.onRange = (res) => { // Range requests get the whole file from byte 0, broken off at 64 KB or 128 KB in turn
+      res.writeHead(200, { 'content-length': SIZE });
+      res.write(serve.blob.subarray(0, n++ % 2 ? SIZE / 2 : SIZE / 4), () => setTimeout(() => res.destroy(), 20));
+    };
+    let checks = 0, state;
+    do state = await check(); while (state !== 'ready' && ++checks < 7);
+    expect(state).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined, `bytes=${SIZE / 2}-`, undefined]); // the 200 kept nothing
+  });
+
+  it('a partial is resumed at most four times, then downloaded whole', async () => {
+    seed(serve.blob.subarray(0, 1024));
+    let next = 1024;
+    serve.onRange = (res, from) => { // every resume gets a little further, then breaks off
+      res.writeHead(206, { 'content-length': SIZE - from, 'content-range': `bytes ${from}-${SIZE - 1}/${SIZE}` });
+      next = from + 1024;
+      res.write(serve.blob.subarray(from, next), () => setTimeout(() => res.destroy(), 20));
+    };
+    for (let i = 0; i < 4; i++) expect(await check()).toBe('failed');
+    expect(fs.existsSync(part())).toBe(false);
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([1024, 2048, 3072, 4096].map((n) => `bytes=${n}-`).concat([undefined as never]));
+    expect(next).toBe(5120);
+  });
+
+  // Whatever a proxy does to Range requests, plain requests that work finish the update within a few checks, as on main.
+  const KINDS = ['206 drop', '206 nothing', '200 drop', '416', 'bad range', 'silence'] as const;
+  const rand = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  it.each(Array.from({ length: 40 }, (_, i) => i + 1))('random Range trouble, seed %i: done within five checks', async (seedN) => {
+    const r = rand(seedN);
+    seed(serve.blob.subarray(0, Math.floor(r() * (SIZE - 1)) + 1));
+    const kinds: string[] = [];
+    serve.onRange = (res, from) => {
+      const kind = KINDS[Math.floor(r() * KINDS.length)];
+      kinds.push(kind);
+      const cut = (lo: number) => lo + Math.floor(r() * (SIZE - lo));
+      const brk = () => setTimeout(() => res.destroy(), 20);
+      if (kind === 'silence') return;
+      if (kind === '416') { res.writeHead(416); res.end(); return; }
+      if (kind === 'bad range') { res.writeHead(206, { 'content-range': `bytes 0-${SIZE - 1}/${SIZE}` }); res.end(serve.blob); return; }
+      if (kind === '200 drop') { res.writeHead(200, { 'content-length': SIZE }); res.write(serve.blob.subarray(0, cut(0)), brk); return; }
+      res.writeHead(206, { 'content-length': SIZE - from, 'content-range': `bytes ${from}-${SIZE - 1}/${SIZE}` });
+      if (kind === '206 nothing') { res.flushHeaders(); brk(); return; }
+      res.write(serve.blob.subarray(from, cut(from)), brk);
+    };
+    let checks = 0, state;
+    do state = await check(); while (state !== 'ready' && ++checks < 5);
+    expect({ state, kinds }).toMatchObject({ state: 'ready' });
   });
 
   it('a changed release under the same name is never glued onto the old bytes', async () => {
