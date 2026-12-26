@@ -229,8 +229,7 @@ function run(p: Peer, op: Op) {
       const to = Math.min(at + 1 + Math.floor(c * (d < 0.3 ? 80 : 10)), s.doc.content.size - 1);
       const m = MARKS()[Math.floor(d * 15)];
       if (d > 0.85) tr.removeMark(at, to, m.type); else tr.addMark(at, to, m);
-      // a mark on a picture never reaches Loro (the binding keeps marks on text only), on main as here: left out
-      tr.doc.nodesBetween(at, to, (n, q) => { if (n.type === schema.nodes.image) tr.removeMark(q, q + 1); });
+      // over a picture too: Loro keeps marks on text only, so the editor has one there that Loro doesn't, on main as here
       v.dispatch(tr); return;
     }
     case 'split': if (s.doc.child(i).isTextblock) v.dispatch(tr.split(at)); return;
@@ -269,9 +268,7 @@ function run(p: Peer, op: Op) {
     }
     case 'bulk': {
       const edits: MarkEdit[] = [];
-      // not over a picture: a mark on one never reaches Loro, on main as here (see 'mark')
-      const pic = (n: PMNode) => { let has = false; n.descendants((x) => { has ||= x.type === schema.nodes.image; return !has; }); return has; };
-      s.doc.forEach((n, q, k) => { if (n.isTextblock && n.content.size && !pic(n) && (k + Math.floor(c * 3)) % 3 === 0) edits.push({ from: q + 1, to: q + 1 + n.content.size, mark: MARKS()[Math.floor(d * 15)], add: d < 0.8 }); });
+      s.doc.forEach((n, q, k) => { if (n.isTextblock && n.content.size && (k + Math.floor(c * 3)) % 3 === 0) edits.push({ from: q + 1, to: q + 1 + n.content.size, mark: MARKS()[Math.floor(d * 15)], add: d < 0.8 }); });
       if (edits.length) v.dispatch(bulkMarks(tr, edits));
       return;
     }
