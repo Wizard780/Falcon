@@ -634,6 +634,39 @@ describe('far paragraphs are empty placeholders', () => {
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
+  it('while scrolling fast (a screen or more an event) draws the 48 tall paragraphs main does, and a few again once it stops', async () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); };
+    try {
+      // one jump (an outline click, a find): the few around it, as before
+      scrollTo(100 * tall + 1000);
+      expect(drawn()).toEqual([99, 100, 101, 102, 103, 104]);
+      // then a scrollbar drag or a fling, a few screens each event: main's 48-snapped range, built ahead of the compositor
+      scrollTo(110 * tall + 1000);
+      // (ahead to the next multiple of 48, as main; the near edge behind is kept)
+      expect(drawn()).toEqual(Array.from({ length: 144 - 99 }, (_, i) => 99 + i));
+      // stopped: back to the few around the screen
+      await new Promise((r) => setTimeout(r, 400));
+      expect(drawn()).toEqual([108, 109, 110, 111, 112, 113]);
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
   it('swapState puts another doc in, with the DOM selection let go of first', () => {
     const v = view(paras(300));
     getSelection()!.collapse(v.dom.firstChild!.firstChild!, 1);
