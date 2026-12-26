@@ -2,6 +2,7 @@ import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { Plugin, Selection, SelectionRange, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { Mappable } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
+import { nodesBetween, resolve } from './locate';
 
 export type Span = { from: number; to: number };
 
@@ -21,7 +22,7 @@ export class MultiSelection extends Selection {
     const clean = normalize(spans.filter((s) => s.to > s.from), doc.content.size);
     if (!clean.length) return TextSelection.create(doc, Math.min(spans[spans.length - 1]?.from ?? 1, doc.content.size));
     if (clean.length === 1) return TextSelection.create(doc, clean[0].from, clean[0].to);
-    return new MultiSelection(clean.map((s) => new SelectionRange(doc.resolve(s.from), doc.resolve(s.to))));
+    return new MultiSelection(clean.map((s) => new SelectionRange(resolve(doc, s.from), resolve(doc, s.to))));
   }
 
   get spans(): Span[] {
@@ -42,7 +43,7 @@ export class MultiSelection extends Selection {
     const doc = this.$anchor.doc;
     const paras: PMNode[] = [];
     for (const s of [...this.spans].sort((a, b) => a.from - b.from)) {
-      doc.nodesBetween(s.from, s.to, (node, pos) => {
+      nodesBetween(doc, s.from, s.to, (node, pos) => {
         if (!node.isTextblock) return true;
         const a = Math.max(s.from, pos + 1) - pos - 1;
         const b = Math.min(s.to, pos + 1 + node.content.size) - pos - 1;

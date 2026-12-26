@@ -7,6 +7,7 @@ import { spansOf, type Span } from '../multi';
 import { isReading } from '../read';
 import { readSetting, type SettingSpec } from '../tools';
 import { bulkMarks, isMarkStep, markOps, type MarkEdit } from '../bulk-marks';
+import { nodesBetween, resolve, textBetween } from '../locate';
 
 const M = schema.marks;
 
@@ -30,7 +31,7 @@ const GAP_RE_SPACE = new RegExp(`([${WORD}])([ ]+)(?=[${WORD}])`, 'gu');
 const GAP_RE_BOTH = new RegExp(`([${WORD}])([.,;:?()! ]+)(?=[${WORD}])`, 'gu');
 const isWordChar = (c: string) => WORD_CHAR_RE.test(c);
 const gapChars = () => (readSetting(gapClassSetting) === 'space' ? ' ' : '.,;:?()! ');
-const charAt = (doc: PMNode, pos: number) => doc.textBetween(pos, pos + 1, '\n', '\n');
+const charAt = (doc: PMNode, pos: number) => textBetween(doc, pos, pos + 1, '\n', '\n');
 const isPunct = (doc: PMNode, pos: number) => { const c = charAt(doc, pos); return !!c && !isWordChar(c) && !/\s/.test(c); };
 
 /** `inside`: the marks of each run the gap covers. */
@@ -40,7 +41,7 @@ type Gap = { from: number; to: number; left: PMNode; right: PMNode; inside: (rea
  *  and so is a gap in the middle of one run: it already matches both sides. */
 function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, skip?: Span) {
   const re = readSetting(gapClassSetting) === 'space' ? GAP_RE_SPACE : GAP_RE_BOTH;
-  doc.nodesBetween(from, to, (para, pos) => {
+  nodesBetween(doc, from, to, (para, pos) => {
     if (!para.isTextblock) return true;
     if (para.attrs.style !== 'normal') return false;
     const start = pos + 1;
@@ -64,7 +65,7 @@ function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, sk
 const ptOf = (n: PMNode) => M.size.isInSet(n.marks)?.attrs.pt ?? (M.cite.isInSet(n.marks) ? 13 : 11);
 const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType) => {
   let all = to > from;
-  doc.nodesBetween(from, to, (n) => { if (n.isText && !type.isInSet(n.marks)) all = false; return all; });
+  nodesBetween(doc, from, to, (n) => { if (n.isText && !type.isInSet(n.marks)) all = false; return all; });
   return all;
 };
 
@@ -148,7 +149,7 @@ function operatingRanges(old: EditorState, tr: Transaction): Span[] {
 /** Widen r by the gap on each side and the word character past it, inside the paragraph. */
 function withNeighbors(doc: PMNode, r: Span): Span {
   const gap = gapChars(), isGap = (p: number) => gap.includes(charAt(doc, p) || 'x');
-  const lo = doc.resolve(r.from).start(), hi = doc.resolve(r.to).end();
+  const lo = resolve(doc, r.from).start(), hi = resolve(doc, r.to).end();
   let from = r.from, to = r.to;
   while (from > lo && isGap(from - 1)) from--;
   if (from > lo) from--;
@@ -205,7 +206,7 @@ export const autoBridgePlugin = new Plugin({
     const doc = state.doc, edits: MarkEdit[] = [], underlined = new Map<number, Span>();
     for (const r of operatingRanges(old, tr)) {
       // only spaces or punctuation were picked: that was deliberate, leave it
-      if (!WORD_CHAR_RE.test(doc.textBetween(r.from, r.to, ' ', ' '))) continue;
+      if (!WORD_CHAR_RE.test(textBetween(doc, r.from, r.to, ' ', ' '))) continue;
       const near = withNeighbors(doc, r);
       eachGap(doc, near.from, near.to, (g) => {
         if (g.from - 1 >= r.from && g.to < r.to) return;

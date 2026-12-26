@@ -6,6 +6,7 @@ import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
+import { nodesBetween, resolve, textBetween } from './locate';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -87,7 +88,7 @@ function withoutHeadings(doc: PMNode, ranges: Range[]): Range[] {
   const out: Range[] = [];
   let hasBody = false;
   for (const { from, to } of ranges) {
-    doc.nodesBetween(from, to, (node, pos) => {
+    nodesBetween(doc, from, to, (node, pos) => {
       if (!node.isTextblock) return true;
       if (!isHeading(node)) {
         hasBody = true;
@@ -106,8 +107,8 @@ const isWS = (c: string) => /\s/.test(c);
 function trimRanges(doc: PMNode, ranges: Range[]): Range[] {
   return ranges
     .map(({ from, to }) => {
-      while (from < to && isWS(doc.textBetween(from, from + 1, '\n', '\n') || 'x')) from++;
-      while (to > from && isWS(doc.textBetween(to - 1, to, '\n', '\n') || 'x')) to--;
+      while (from < to && isWS(textBetween(doc, from, from + 1, '\n', '\n') || 'x')) from++;
+      while (to > from && isWS(textBetween(doc, to - 1, to, '\n', '\n') || 'x')) to--;
       return { from, to };
     })
     .filter((r) => r.from < r.to);
@@ -124,10 +125,10 @@ function growOverEmphasizedSpace(doc: PMNode, r: Range): Range {
   let { from, to } = r;
   const emphSpace = (pos: number) => {
     if (pos < 0 || pos >= doc.content.size) return false;
-    const $p = doc.resolve(pos + 1);
-    if ($p.parent !== doc.resolve(pos).parent) return false;
-    const ch = doc.textBetween(pos, pos + 1, '\n', '\n');
-    return isWS(ch || 'x') && !!M.emphasis.isInSet(doc.resolve(pos + 1).marks());
+    const $p = resolve(doc, pos + 1);
+    if ($p.parent !== resolve(doc, pos).parent) return false;
+    const ch = textBetween(doc, pos, pos + 1, '\n', '\n');
+    return isWS(ch || 'x') && !!M.emphasis.isInSet($p.marks());
   };
   while (emphSpace(from - 1)) from--;
   while (emphSpace(to)) to++;
@@ -252,7 +253,7 @@ export const clearFormatting: Command = (state, dispatch) => {
   }
   const plain = new Map<number, PMNode>();
   for (const r of ranges) {
-    state.doc.nodesBetween(r.from, r.to, (node, pos) => {
+    nodesBetween(state.doc, r.from, r.to, (node, pos) => {
       if (!node.isTextblock) return true;
       const whole = r.from <= pos + 1 && r.to >= pos + 1 + node.content.size;
       if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) plain.set(pos, node);
@@ -271,7 +272,7 @@ export function selectedParas(state: EditorState): [PMNode, number][] {
   const seen = new Set<number>();
   // every stretch of a multi-selection, not just the last one
   for (const r of state.selection.ranges) {
-    state.doc.nodesBetween(r.$from.pos, r.$to.pos, (node, pos) => {
+    nodesBetween(state.doc, r.$from.pos, r.$to.pos, (node, pos) => {
       if (node.isTextblock) { if (!seen.has(pos)) { seen.add(pos); out.push([node, pos]); } return false; }
       return true;
     });
