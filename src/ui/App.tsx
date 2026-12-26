@@ -1871,7 +1871,10 @@ export function App() {
   });
   liveClosed.current = live.closed;
   // everything that puts a doc in the editor goes through show(), which bumps docVersion (so does an edit to the doc shown)
-  useEffect(() => { live.mainChanged(); }, [docVersion, homeOpen, sdLit, splitOn, group, live.mainChanged]);
+  useEffect(() => {
+    // the preview was over the editor, which now shows another doc: it has the keys, as when no preview had been there
+    if (live.mainChanged() && !homeRef.current && !sdOnRef.current && (!document.activeElement || document.activeElement === document.body)) viewRef.current?.focus();
+  }, [docVersion, homeOpen, sdLit, splitOn, group, live.mainChanged]); // eslint-disable-line react-hooks/exhaustive-deps
   /** A card that came in, into the open document below the caret's paragraph; why not, or null. */
   const insertReceived = useCallback((c: collab.Received): string | null => {
     const v = viewRef.current, content = collab.cardFragment(c.content);
@@ -1929,6 +1932,7 @@ export function App() {
     }
     const fromWindow = kind === 'speech-send';
     if (kind !== 'insert' && !fromWindow) return { ok: false, error: 'bad-request' };
+    if (live.previewing()) live.dismiss(); // the doc it goes into is shown before it does
     const want = typeof p.target === 'string' ? p.target : null;
     // no target: the speech doc, else the doc on screen (CardMirror's fallback is the focused doc)
     const doc = want ? docsRef.current.find((d) => target(d) === want) : docsRef.current.find((d) => d.id === speechRef.current) ?? docsRef.current.find((d) => d.id === activeRef.current);
@@ -1981,6 +1985,7 @@ export function App() {
   // nothing swaps the document out behind Settings or during a read-mode speech
   const locked = () => historyRef.current || tourDoc.current !== null || compareRef.current !== null || qcRef.current || collabRef.current || settingsRef.current || paletteRef.current || ccRef.current || !!askRef.current || saveAsRef.current !== null || speechAskRef.current || newAskRef.current || (!!viewRef.current && isReading(viewRef.current.state));
   menuRef.current = (c) => {
+    if (live.previewing()) { live.dismiss(); return; } // a joiner's preview hides the doc: the command only takes it away, as a key does
     if (swRef.current) { endSw(false); return; } // a menu key or click while Ctrl-Tab is held: the switcher closes on the current doc
     if (askRef.current || saveAsRef.current || speechAskRef.current || newAskRef.current || historyRef.current) return; // Version history, or a warning, Save As, New speech doc or New Document is up: it gets answered first
     if (paletteRef.current || ccRef.current) return; // file search or the command center is up: it gets closed first
