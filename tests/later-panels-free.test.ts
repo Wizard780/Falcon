@@ -50,4 +50,37 @@ describe('panels that load on first open', () => {
     expect(renders.slice(1, -1).filter((r) => r.deref()).length).toBe(0);
     await act(async () => { root.unmount(); });
   });
+
+  it('try a failed load again on the next open, not on every render while closed', async () => {
+    const { createElement: h, useState } = await import('react');
+    const { act } = await import('preact/test-utils');
+    const { createRoot } = await import('react-dom/client');
+    const { later } = await import('../src/ui/App');
+
+    let loads = 0, fail = true;
+    const Panel = later(async () => { loads++; if (fail) throw new Error('offline'); return (p: { open: boolean }) => (p.open ? h('div', { className: 'panel' }) : null); });
+    let set!: (f: (s: { edits: number; open: boolean }) => { edits: number; open: boolean }) => void;
+    function Page() {
+      const [s, setS] = useState({ edits: 0, open: false });
+      set = setS;
+      return h('div', null, h('i', null, s.edits), h(Panel, { open: s.open }));
+    }
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const step = async (f: (s: { edits: number; open: boolean }) => { edits: number; open: boolean }) => {
+      await act(async () => { set(f); });
+      await act(async () => { await tick(0); });
+    };
+    await act(async () => { root.render(h(Page, null)); });
+    await step((s) => ({ ...s, open: true }));
+    await step((s) => ({ ...s, open: false }));
+    const afterClose = loads;
+    expect(afterClose).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) await step((s) => ({ ...s, edits: s.edits + 1 }));
+    expect(loads).toBe(afterClose); // typing with the panel closed doesn't fetch it again and again
+    fail = false;
+    await step((s) => ({ ...s, open: true }));
+    expect(el.querySelector('.panel')).not.toBeNull(); // the next open tries again, and this time it loads
+    await act(async () => { root.unmount(); });
+  });
 });

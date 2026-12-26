@@ -111,7 +111,8 @@ export function later<T extends object>(
     const ever = useRef(false), shown = useRef(props), [, loaded] = useState(0);
     if (isOpen(props)) ever.current = true;
     if (isOpen(props) || isOpen(shown.current)) shown.current = props;
-    useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); });
+    // tried on the renders a panel is open or closing in, not on every App render while closed (a failed load waits for the next open)
+    useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); }, [shown.current]);
     return ever.current && C ? <C {...shown.current} /> : null;
   }
   return Object.assign(Later, { preload });
