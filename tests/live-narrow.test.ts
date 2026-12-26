@@ -2,7 +2,7 @@
 // from it (live-doc.ts writeOne, remoteChildren), not the whole doc. The work done per key stays the same on a doc ten
 // times bigger, and every peer, both Loro docs and a fresh rebuild from Loro come out exactly as the whole-doc way leaves them.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Plugin, TextSelection, type EditorState } from 'prosemirror-state';
+import { NodeSelection, Plugin, TextSelection, type EditorState } from 'prosemirror-state';
 import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { LoroDoc, LoroList, LoroMap, LoroText } from 'loro-crdt';
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
@@ -178,6 +178,30 @@ function caretsOf(s: EditorState) {
   const set = s.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!.getState(s) as DecorationSet;
   return set.find().map((d) => [d.from, d.to, ((d as unknown as { type: { toDOM?: HTMLElement } }).type.toDOM)?.dataset?.peer ?? 'sel']).sort((x, y) => String(x).localeCompare(String(y)));
 }
+/**
+ * What's waiting, as a flaky connection delivers it: to each receiver, a random few of the updates waiting for it, in a
+ * random order, one by one or as one batch; or none, held back for a later step; or all of them lost (a later catch-up
+ * brings them). `r` decides, the same in every world (whose updates are the same, so come in the same numbers).
+ */
+const inbox = new WeakMap<Peer, Uint8Array[]>();
+function deliverSome(peers: Peer[], r: () => number) {
+  for (const from of peers) {
+    if (!from.online) continue;
+    const batch = from.out.splice(0);
+    for (const to of peers) if (to !== from) inbox.set(to, [...(inbox.get(to) ?? []), ...batch]);
+  }
+  for (const to of peers) {
+    const q = inbox.get(to) ?? [], x = r();
+    if (!q.length || !to.online || x < 0.3) continue; // held back: edits pile up and cross
+    if (x < 0.4) { q.length = 0; continue; } // lost
+    const pick: Uint8Array[] = [];
+    for (let n = 1 + Math.floor(r() * q.length); n > 0 && q.length; n--) pick.push(q.splice(Math.floor(r() * q.length), 1)[0]);
+    if (r() < 0.4 && pick.length > 1) to.b.doc.importBatch(pick);
+    else for (const u of pick) to.b.doc.import(u);
+  }
+  const a = peers[Math.floor(r() * peers.length)], b = peers[Math.floor(r() * peers.length)];
+  if (a !== b && a.online && b.online) b.b.presence.apply(a.b.presence.encodeAll());
+}
 function snapshot(peers: Peer[]) {
   return peers.map((p) => ({
     doc: p.view.state.doc.toJSON(), stored: p.stored?.doc.toJSON() ?? null, loro: p.b.doc.toJSON(),
@@ -253,6 +277,23 @@ function run(p: Peer, op: Op) {
     }
     case 'replaceAll': setQuery(v, c < 0.5 ? 'Paragraph' : 'Para'); replaceAll(v, c < 0.5 ? 'Para' : 'Paragraph'); return;
     case 'undo': undo(s, v.dispatch, v); return;
+    case 'undoType': { // a key in the same tick as the undo, while the binding is still undoing
+      undo(s, v.dispatch, v);
+      v.dispatch(v.state.tr.insertText('u', place(v.state, a, b2).at));
+      return;
+    }
+    case 'blocksel': v.dispatch(tr.setSelection(NodeSelection.create(s.doc, start))); return; // a caret in the doc itself, between blocks
+    case 'rawsel': { // a selection anywhere, between blocks too, as a click in a margin can leave it
+      const size = s.doc.content.size, x = Math.floor(c * (size + 1)), y = d < 0.5 ? x : Math.floor(d * (size + 1));
+      v.dispatch(tr.setSelection(TextSelection.create(s.doc, x, y)));
+      return;
+    }
+    case 'typeBlock': { // a key, then a block picked (a picture or table clicked): its caret is looked up in the doc just written
+      v.dispatch(tr.insertText('k', at));
+      const t = v.state, q = place(t, c, d);
+      v.dispatch(t.tr.setSelection(NodeSelection.create(t.doc, q.start)));
+      return;
+    }
     case 'redo': redo(s, v.dispatch, v); return;
     case 'caret': v.dispatch(tr.setSelection(c < 0.7 ? TextSelection.create(s.doc, at) : TextSelection.create(s.doc, at, Math.min(at + 9, s.doc.content.size - 1)))); return;
   }
@@ -263,7 +304,7 @@ function run(p: Peer, op: Op) {
  * the host the whole-doc way (still on the release before) with the rest narrow. `check` holds them to the same docs, the
  * same Loro docs at the same versions (so the same ops, and the same undo steps) and the same carets.
  */
-async function trio(n: number, label: string) {
+async function trio(n: number, label: string, lossy = false) {
   let clock = 1_700_000_000_000;
   // a clock that moves a millisecond each time it's read: caret updates keep their order, and a step's edits stay one
   // undo step (far under 500 ms apart) while each step starts a new one
@@ -314,11 +355,29 @@ async function trio(n: number, label: string) {
           b.doc.import(peers[0].b.doc.export({ mode: 'snapshot' }));
           peers[k] = attach(b, docOf(b)!, 'Late');
           await tick();
+        } else if (op.kind === 'cross') {
+          // the next peer types into a block, and before that arrives this one takes the block out and types elsewhere:
+          // what came in then has nothing to show here
+          const q = peers[(op.peer + 1) % peers.length], [f0, f1, f2, f3] = op.f;
+          if (p.shown && q.shown && !p.hold && !q.hold && p.online && q.online && p.view.state.doc.childCount > 4) {
+            // the two caught up first, or Loro keeps what comes in until what it needs has come, and shows it with that
+            for (const [x, y] of [[p, q], [q, p]]) x.b.doc.import(y.b.doc.export({ mode: 'update', from: x.b.doc.oplogVersion() }));
+            const t = place(q.view.state, f0, f1);
+            q.view.dispatch(q.view.state.tr.insertText('x', t.at));
+            const held = q.out.splice(0);
+            const s0 = p.view.state, k = Math.min(t.i, s0.doc.childCount - 1);
+            let start = 0; for (let i = 0; i < k; i++) start += s0.doc.child(i).nodeSize;
+            p.view.dispatch(s0.tr.delete(start, start + s0.doc.child(k).nodeSize));
+            p.view.dispatch(p.view.state.tr.insertText('y', place(p.view.state, f2, f3).at));
+            for (const u of held) p.b.doc.import(u);
+            q.out.unshift(...held); // and on to everyone else
+          }
         } else if (op.kind === 'tick') await tick(5);
         else if (p.shown) run(p, op); // a held editor turns its own edits away too
       } catch (e) { errors[wi].push(`${step}: ${(e as Error).message ?? String(e)}`); }
     }
-    for (const peers of worlds) await deliver(peers);
+    if (lossy && op.kind !== 'catchup') { for (const peers of worlds) deliverSome(peers, rng(step * 7919 + 13)); await tick(); } // every world before any timeout runs
+    else for (const peers of worlds) await deliver(peers);
     for (const peers of worlds) for (const p of peers) if (p.hold && (until.get(p) ?? Infinity) <= step) { p.hold = false; until.delete(p); }
     check(step, `${op.kind} by ${op.peer}`);
   };
@@ -341,7 +400,27 @@ async function trio(n: number, label: string) {
       p.view.state.doc.check();
     }
   };
-  return { act, end, worlds };
+  /**
+   * Every peer takes back all it can, a step at a time, then redoes it all; after each, in every world, all peers agree
+   * and each is its Loro doc rebuilt. Not held to the whole-doc way step by step: once undos rebuild a table, the binding's
+   * whole-doc walk deletes each cell's null attrs (colwidth, background) from Loro again, keys Loro never had, ops that
+   * change nothing but make an undo step of their own (on main too), which the narrowed write leaves out (as #281 did
+   * before this test). The undo stacks then differ by those empty steps.
+   */
+  const undoAll = async () => {
+    for (const phase of ['undo', 'redo'] as const) for (let k = 0; k < 40; k++) {
+      clock += 100_000;
+      const did = worlds.map((peers) => peers.map((p) => (phase === 'undo' ? undo : redo)(p.view.state, p.view.dispatch, p.view)));
+      for (const peers of worlds) await deliver(peers);
+      for (const peers of worlds) for (const p of peers) {
+        expect(p.view.state.doc.toJSON(), `${label} ${phase} ${k}`).toEqual(peers[0].view.state.doc.toJSON());
+        expect(p.b.doc.toJSON()).toEqual(peers[0].b.doc.toJSON());
+        expect(p.view.state.doc.eq(docOf(p.b)!), `${label} ${phase} ${k}: the doc is its Loro doc`).toBe(true);
+      }
+      if (!did.flat().some(Boolean)) break;
+    }
+  };
+  return { act, end, undoAll, worlds };
 }
 
 describe('random edits from two and three peers at once: exactly what the whole-doc way does', () => {
@@ -352,6 +431,39 @@ describe('random edits from two and three peers at once: exactly what the whole-
     const { act, end } = await trio(n, `seed ${seedN} (${n} peers)`);
     for (let step = 0; step < 45; step++) await act(step, { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * n), f: [r(), r(), r(), r()] });
     await end();
+  }, 60_000);
+});
+
+describe('a change that comes in with nothing to show (into a paragraph this peer took out)', () => {
+  it("after a key typed here: the doc stays as it is, the key kept (the node map's doc is the one just written)", async () => {
+    const { A, B } = await pair(docN(12));
+    B.view.dispatch(B.view.state.tr.insertText('theirs ', at(B.view.state, 6) + 2));
+    const held = B.out.splice(0); // on its way
+    const p6 = at(A.view.state, 6) - 1;
+    A.view.dispatch(A.view.state.tr.delete(p6, p6 + A.view.state.doc.child(6).nodeSize)); // the paragraph it went into
+    A.view.dispatch(A.view.state.tr.insertText('mine ', at(A.view.state, 2) + 2)); // one child: the narrowed write
+    for (const u of held) A.b.doc.import(u); // Loro has nothing to show for it: an event with no changes
+    expect(A.view.state.doc.textContent).toContain('mine ');
+    await flush(A, B);
+    for (const s of [A, B]) {
+      expect(s.view.state.doc.textContent).toContain('mine ');
+      expect(s.view.state.doc.eq(docOf(s.b)!)).toBe(true);
+    }
+    expect(B.view.state.doc.toJSON()).toEqual(A.view.state.doc.toJSON());
+  });
+});
+
+describe('random edits, undo, tab switches and a flaky connection (late, out of order, lost): exactly what the whole-doc way does', () => {
+  // With an undo and a key in its tick, carets in the doc between blocks, and every peer undoing and redoing all it did.
+  const seeds = process.env.LIVE_LOSSY_SEEDS ? process.env.LIVE_LOSSY_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 6 }, (_, i) => i + 1);
+  const KINDS = ['type', 'type', 'type', 'del', 'mark', 'split', 'join', 'move', 'table', 'cell', 'paste', 'replaceAll', 'undo', 'undo', 'undoType', 'undoType', 'redo',
+    'caret', 'rawsel', 'blocksel', 'typeBlock', 'cross', 'cross', 'drop', 'hold', 'switch', 'switch', 'tick', 'catchup'];
+  for (const seedN of seeds) it(`seed ${seedN}`, async () => {
+    const r = rng(seedN * 31 + 5);
+    const { act, end, undoAll } = await trio(3, `lossy seed ${seedN}`, true);
+    for (let step = 0; step < 40; step++) await act(step, { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * 3), f: [r(), r(), r(), r()] });
+    await end();
+    await undoAll();
   }, 60_000);
 });
 
