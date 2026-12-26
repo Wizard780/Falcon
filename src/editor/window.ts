@@ -392,6 +392,8 @@ function remark(tr: Transaction, v: Win) {
  *  `top` is the first child starting on screen, kept in place when the range changes. */
 function nearRange(view: EditorView, sc: HTMLElement, fast = false) {
   const doc = view.state.doc, n = doc.childCount;
+  // a file of FIRST children or fewer is drawn whole, as main draws it: main's 48-snapped range never changes there
+  if (n <= FIRST) fast = true;
   const kids = topKids(view);
   // the footnote list is a widget after the last paragraph; anything else extra and we can't index by DOM
   if (kids.length < n) return null;
@@ -477,6 +479,30 @@ export function topChildAt(view: EditorView, y: number): number | null {
   return i >= n ? doc.content.size : startsOf(doc)[i];
 }
 
+export type ScrollAnchor = { pos: number; offset: number };
+/** Where `sc` is scrolled to, as the paragraph at its top and how far above the top that paragraph starts. Unlike a
+ *  scrollTop, it lands on the same text after paragraphs above are drawn at their real heights. Null at the very top,
+ *  and in Read mode, which can flow several paragraphs onto one line (keep the scroll offset for that layout). */
+export function scrollAnchor(view: EditorView, sc: HTMLElement): ScrollAnchor | null {
+  if (sc.scrollTop <= 0 || isReading(view.state)) return null;
+  const top = sc.getBoundingClientRect().top, pos = topChildAt(view, top);
+  if (pos === null || pos >= view.state.doc.content.size) return null;
+  const el = view.nodeDOM(pos);
+  return el instanceof Element ? { pos, offset: blockRect(el).top - top } : null;
+}
+
+/** Scroll `sc` back to anchor `a`, then again once the paragraphs near it are drawn (their real heights move it).
+ *  False when its paragraph is gone. */
+export function toScrollAnchor(view: EditorView, sc: HTMLElement, a: ScrollAnchor): boolean {
+  for (let k = 0; k < 2; k++) {
+    const el = view.nodeDOM(a.pos);
+    if (!(el instanceof Element)) return k > 0;
+    sc.scrollTop += blockRect(el).top - sc.getBoundingClientRect().top - a.offset;
+    if (!k) drawNear(view);
+  }
+  return true;
+}
+
 export const WINDOW_META = 'falcon-window';
 
 /** True when every step is an in-paragraph edit (marks or inline text replace), so mapped .f-near node decos stay intact. */
@@ -507,13 +533,20 @@ const measures = new WeakMap<EditorView, () => void>();
  */
 export function drawNear(view: EditorView) { measures.get(view)?.(); }
 
+/** Each page's switch to main's range, kept until a jump (see `wide` below). */
+const wideners = new Set<() => void>();
+/** Call before the page zoom changes: its width changes with it, so paragraphs drawn while zoomed would come out at other
+ *  heights than at the zoom before, and zooming back wouldn't land on the same text. Drawn at the old width now and held
+ *  through the zoom, the range is main's, which zooms back to where it was. */
+export function beforeZoom() { for (const f of wideners) f(); }
+
 export const windowPlugin = new Plugin<Win>({
   key: windowKey,
   state: {
-    // the top of the file, until the first measure: 80 children, or fewer when they're long (a file of condensed cards
+    // the top of the file, until the first measure: 80 children, or fewer when they're long (in a file of more than 80) (a file of condensed cards
     // would otherwise build some 25 cards there, a hundred screens of text, and drop nearly all of them at that measure)
     init: (_, state) => {
-      const doc = state.doc, n = Math.min(FIRST, doc.childCount);
+      const doc = state.doc, n = doc.childCount > FIRST ? FIRST : 0;
       let k = 0;
       for (let c = 0; k < n && c < FIRST_CHARS; k++) c += doc.child(k).textContent.length;
       return decorate(state, 0, k < n ? k : FIRST);
@@ -558,6 +591,8 @@ export const windowPlugin = new Plugin<Win>({
     // so a move with no button down or a key lets go too
     const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
     const onUp = (e: Event) => { if (e.type !== 'pointermove' || !(e as PointerEvent).buttons) held = false; };
+    const widen = () => { if (!wide) { wide = true; measure(); } };
+    wideners.add(widen);
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -612,7 +647,7 @@ export const windowPlugin = new Plugin<Win>({
         groupPlaceholders(v, prev);
         if (readKey.getState(v.state) !== readKey.getState(prev) || (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount))) soon();
       },
-      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true });
+      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); wideners.delete(widen); document.removeEventListener('scroll', onScroll, { capture: true });
         for (const [type, f] of inputs) document.removeEventListener(type, f, { capture: true });
       },
     };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { beforeZoom } from '../editor/window';
 
 const MIN = 0.5, MAX = 3;
 const clamp = (z: number) => Math.max(MIN, Math.min(MAX, z));
@@ -21,6 +22,7 @@ export function useSmoothZoom(zoom: number, setZoom: (z: number) => void, scroll
   // show the page at z, keeping the spot at (x, y) on screen still (the middle when there's no spot)
   const show = useCallback((z: number, x?: number, y?: number) => {
     const sc = scroller(), old = live.current;
+    if (z !== old) beforeZoom();
     live.current = z;
     document.documentElement.style.setProperty('--zoom', String(z));
     if (!sc || z === old) return;

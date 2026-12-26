@@ -6,7 +6,7 @@ import type { Command } from 'prosemirror-state';
 import { TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { Fragment, Node as PMNode, Slice } from 'prosemirror-model';
 import { createState, createView, brushKey, emptyDoc, swapState } from '../editor/editor';
-import { blockRect, drawNear, topChildAt } from '../editor/window';
+import { beforeZoom, blockRect, drawNear, scrollAnchor, toScrollAnchor, topChildAt } from '../editor/window';
 import { leftSince, markOf, undo, untouched, type Mark } from '../editor/live-hooks';
 import { closeHistory } from 'prosemirror-history';
 import { commandOf } from '../editor/keymap';
@@ -698,7 +698,11 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => { document.documentElement.style.setProperty('--zoom', String(zoom)); safeSet('falcon.zoom', String(zoom)); }, [zoom]);
+  useEffect(() => {
+    const root = document.documentElement.style;
+    if (root.getPropertyValue('--zoom') && root.getPropertyValue('--zoom') !== String(zoom)) beforeZoom(); // Settings, a restored file
+    root.setProperty('--zoom', String(zoom)); safeSet('falcon.zoom', String(zoom));
+  }, [zoom]);
   useEffect(() => { safeSet('falcon.outline', showOutline ? 'on' : 'off'); }, [showOutline]);
   useEffect(() => { safeSet('falcon.depth', String(depth)); }, [depth]);
   useEffect(() => { safeSet('falcon.speech', String(speechMin)); }, [speechMin]);
@@ -790,21 +794,12 @@ export function App() {
   const scrollAnchors = useRef(new WeakMap<EditorState, { pos: number; offset: number }>());
   const saveAnchor = (v: EditorView, sc: HTMLElement | null) => {
     scrollAnchors.current.delete(v.state);
-    // Read can flow several paragraphs onto one line. Keep the scroll offset for that layout.
-    if (sc && sc.scrollTop > 0 && !isReading(v.state)) {
-      const top = sc.getBoundingClientRect().top, pos = topChildAt(v, top);
-      if (pos !== null && pos < v.state.doc.content.size) {
-        const el = v.nodeDOM(pos);
-        if (el instanceof Element) scrollAnchors.current.set(v.state, { pos, offset: blockRect(el).top - top });
-      }
-    }
+    const a = sc && scrollAnchor(v, sc);
+    if (a) scrollAnchors.current.set(v.state, a);
   };
   const restoreScroll = (v: EditorView, sc: HTMLElement, scroll: number) => {
     const anchor = scrollAnchors.current.get(v.state);
-    const el = anchor && v.nodeDOM(anchor.pos);
-    sc.scrollTop = anchor && el instanceof Element
-      ? sc.scrollTop + blockRect(el).top - sc.getBoundingClientRect().top - anchor.offset
-      : scroll;
+    if (!anchor || !toScrollAnchor(v, sc, anchor)) sc.scrollTop = scroll;
   };
   /** Leave the find box, which runs the search still waiting on its last letter: on the file it was typed for, before that file goes. */
   const settleFind = () => { if (findRef.current && document.activeElement === findRef.current) findRef.current.blur(); };
@@ -2457,11 +2452,12 @@ export function App() {
     readable: blocksReadable, fileDoc: blocksDoc,
   };
   const saveScroll = useCallback(() => {
-    const sc = scrollRef.current, top = sc?.scrollTop ?? 0, docId = activeRef.current;
+    const sc = scrollRef.current, top = sc?.scrollTop ?? 0, docId = activeRef.current, v = viewRef.current;
+    const anchor = v && sc && scrollAnchor(v, sc); // the text, not the pixels: a preview draws paragraphs above at their real heights
     return () => {
       if (activeRef.current !== docId) return;
       stopScroll();
-      if (sc) sc.scrollTop = top;
+      if (sc && !(v && anchor && !v.isDestroyed && toScrollAnchor(v, sc, anchor))) sc.scrollTop = top;
     };
   }, []);
 

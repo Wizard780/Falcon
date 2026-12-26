@@ -4,7 +4,8 @@ import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
 import { createState, createView, swapState } from '../src/editor/editor';
-import { blockRect, drawNear, startsOf, topChildAt, windowKey } from '../src/editor/window';
+import { beforeZoom, blockRect, drawNear, startsOf, topChildAt, windowKey } from '../src/editor/window';
+import { goToCard, linkBack } from '../src/editor/card-links';
 import { findKey, findInfo } from '../src/editor/find';
 import { numberingKey, outlineNumbers, type NumMark } from '../src/editor/nav/numbering';
 import { moveReadCaret, readDecorations, readKey, toggleMarker } from '../src/editor/read';
@@ -631,6 +632,73 @@ describe('far paragraphs are empty placeholders', () => {
       off = 200 * tall;
       drawNear(v);
       expect(drawn()).toEqual(Array.from({ length: 10 }, (_, i) => 195 + i));
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('Back from a card link lands on the text it left, though a paragraph above was drawn at its real height since', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    // laid out by hand: 100 px a paragraph, in a 900 px scroller that keeps its scrollTop
+    const hs = Array<number>(400).fill(100);
+    let off = 0;
+    Object.defineProperty(sc, 'scrollTop', { configurable: true, get: () => off, set: (y: number) => { off = Math.max(0, y); } });
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: 900, height: 900, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      let top = -off;
+      for (let k = 0; k < i; k++) top += hs[k];
+      return { top, bottom: top + hs[i], height: hs[i] } as DOMRect;
+    };
+    try {
+      off = 300 * 100 + 40; // paragraph 300 at the top, 40 px of it above
+      const at = startsOf(v.state.doc);
+      goToCard(v, { pos: at[100], end: at[101], name: 'Clare 23' });
+      expect(blockRect(v.dom.children[100]).top).toBe(16); // gone to the card
+      hs[150] += 2000; // a picture above it, drawn at its real height since
+      linkBack(v.state, v.dispatch, v);
+      expect(topChildAt(v, 0)).toBe(at[300]);
+      expect(blockRect(v.dom.children[300]).top).toBe(-40);
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it("a zoom keeps the drawn range: main's, drawn at the old width before it starts, so zooming back lands on the same text", () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    let tall = 4000, off = 0;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: 900, height: 900, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); };
+    try {
+      scrollTo(200 * tall + 1000);
+      expect(drawn()).toEqual([198, 199, 200, 201, 202, 203]); // at rest: the few
+      beforeZoom();
+      const range = drawn();
+      expect(range).toEqual(Array.from({ length: 48 }, (_, i) => 192 + i)); // main's range, before the width changes
+      // the glide in, 10% at a time around the screen's middle (the zoom's own scrolls), and back out: nothing redrawn
+      for (const k of [1.05, 1.1, 1.15, 1.2, 1.15, 1.1, 1.05, 1]) {
+        const z = tall / 4000;
+        tall = 4000 * k;
+        scrollTo((off + 450) * (k / z) - 450);
+        expect(drawn()).toBe(range);
+      }
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 

@@ -4,7 +4,7 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { levelOf, schema } from './schema';
 import { P, pref } from './prefs';
 import { scrollToTop } from './nav/sections';
-import { topSet } from './window';
+import { scrollAnchor, toScrollAnchor, topSet, type ScrollAnchor } from './window';
 import './card-links.css';
 
 /**
@@ -157,19 +157,21 @@ export function refAt(doc: PMNode, pos: number): Ref | null {
 // ---------------------------------------------------------------- state: Back, and the card that just got jumped to
 
 /** `back`: where each followed link was clicked, and the page's scroll then. `flash`: the card just gone to, until `until`. */
-type St = { back: { pos: number; top: number }[]; flash: { from: number; to: number; until: number } | null };
+type St = { back: { pos: number; top: number; anchor?: ScrollAnchor | null }[]; flash: { from: number; to: number; until: number } | null };
 export const cardLinksKey = new PluginKey<St>('cardLinks');
-type Meta = { push?: { pos: number; top: number }; pop?: true; flash?: St['flash'] };
+type Meta = { push?: St['back'][number]; pop?: true; flash?: St['flash'] };
 const FLASH_MS = 1200;
 
 export const canGoBack = (state: EditorState) => !!cardLinksKey.getState(state)?.back.length;
 const scroller = (view: EditorView) => view.dom.closest('.f-scroll') as HTMLElement | null;
+/** The text at the top of the page (the scrollTop alone lands elsewhere once paragraphs above are drawn at their real heights). */
+const anchorOf = (view: EditorView) => { const sc = scroller(view); return sc && scrollAnchor(view, sc); };
 
 /** Go to a card: the cursor to its tag, the page scrolled to it (the app's smooth scroll when it listens), and a short flash. */
 export function goToCard(view: EditorView, card: CardRef) {
   const { state } = view;
   const tr = state.tr.setSelection(TextSelection.create(state.doc, card.pos + 1)).setMeta(cardLinksKey, {
-    push: { pos: state.selection.head, top: scroller(view)?.scrollTop ?? 0 }, flash: { from: card.pos, to: card.end, until: Date.now() + FLASH_MS },
+    push: { pos: state.selection.head, top: scroller(view)?.scrollTop ?? 0, anchor: anchorOf(view) }, flash: { from: card.pos, to: card.end, until: Date.now() + FLASH_MS },
   } satisfies Meta);
   view.dispatch(tr);
   view.focus();
@@ -187,11 +189,11 @@ export const linkBack: Command = (state, dispatch, view) => {
   const st = cardLinksKey.getState(state);
   if (!st?.back.length) return false;
   if (dispatch) {
-    const { pos, top } = st.back[st.back.length - 1];
+    const { pos, top, anchor } = st.back[st.back.length - 1];
     dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(Math.min(pos, state.doc.content.size)))).setMeta(cardLinksKey, { pop: true, flash: null } satisfies Meta));
     if (view) {
       const sc = scroller(view);
-      if (sc) sc.scrollTop = top;
+      if (sc && !(anchor && toScrollAnchor(view, sc, anchor))) sc.scrollTop = top;
       view.focus();
     }
   }
@@ -432,7 +434,7 @@ export const cardLinksPlugin = new Plugin<St>({
     init: () => ({ back: [], flash: null }),
     apply(tr, prev) {
       const m = tr.getMeta(cardLinksKey) as Meta | undefined;
-      let back = tr.docChanged ? prev.back.map((b) => ({ ...b, pos: tr.mapping.map(b.pos) })) : prev.back;
+      let back = tr.docChanged ? prev.back.map((b) => ({ ...b, pos: tr.mapping.map(b.pos), anchor: b.anchor && { ...b.anchor, pos: tr.mapping.map(b.anchor.pos) } })) : prev.back;
       let flash = prev.flash && tr.docChanged ? { ...prev.flash, from: tr.mapping.map(prev.flash.from), to: tr.mapping.map(prev.flash.to) } : prev.flash;
       if (!m) return back === prev.back && flash === prev.flash ? prev : { back, flash };
       if (m.push != null) back = [...back, m.push].slice(-20);
