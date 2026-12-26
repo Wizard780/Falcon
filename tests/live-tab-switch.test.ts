@@ -112,6 +112,96 @@ describe('a live doc shown again', () => {
     same(A, B);
   });
 
+  it('a key typed in the same tick right after an undo reaches Loro and the others, and a switch after it keeps it', async () => {
+    const { A, B } = await pair(doc0(20));
+    B.view.dispatch(B.view.state.tr.insertText('gone ', 30));
+    await flush(A, B);
+    await tick(600); // its own undo step
+    undo(B.view.state, B.view.dispatch, B.view);
+    B.view.dispatch(B.view.state.tr.insertText('kept ', 60)); // same tick: the binding is still undoing and skips its write
+    expect(B.view.state.doc.textContent).toContain('kept ');
+    await tick();
+    expect(rebuilt(B).textContent).toContain('kept '); // in Loro without waiting for a next edit
+    await flush(A, B);
+    same(A, B);
+    expect(A.view.state.doc.textContent).toContain('kept ');
+    expect(A.view.state.doc.textContent).not.toContain('gone ');
+    // a switch away and back leaves it there, quick or not
+    away(B); back(B); await tick();
+    await flush(A, B);
+    same(A, B);
+    expect(B.view.state.doc.textContent).toContain('kept ');
+  });
+
+  it('switched away in the same tick as a key typed right after an undo: back, the doc is as Loro has it', async () => {
+    const { A, B } = await pair(doc0(20));
+    B.view.dispatch(B.view.state.tr.insertText('gone ', 30));
+    await flush(A, B);
+    await tick(600);
+    undo(B.view.state, B.view.dispatch, B.view);
+    B.view.dispatch(B.view.state.tr.insertText('kept ', 60));
+    away(B);
+    await tick();
+    back(B); await tick();
+    await flush(A, B);
+    same(A, B);
+  });
+
+  it('a true match survives the check while away (text, marks, a table, a picture, a linked card): back the fast way', async () => {
+    const tag = P('tag', 'Transit'), cite = P('normal', 'Smith'), body = P('normal', 'Trips rose');
+    const from = tag.nodeSize + cite.nodeSize + 1, to = from + body.content.size;
+    const references = [{ from, to, start: to + 1, end: to + 1 + body.nodeSize, by: 0, hl: 'keep', heading: false }];
+    const cell = (t: string) => schema.nodes.table_cell.create(null, P('normal', t));
+    const { A, B } = await pair(schema.node('doc', { references }, [tag, cite, body, P('normal', 'Trips rose'), ...doc0(300).content.content,
+      schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('c1'), cell('c2')])]),
+      schema.node('paragraph', null, [schema.text('a '), schema.nodes.image.create({ src: PIC })])]));
+    B.view.dispatch(B.view.state.tr.addMark(40, 60, schema.marks.underline.create()).insertText('mine ', 80));
+    A.view.dispatch(A.view.state.tr.insertText('theirs ', 200));
+    await flush(A, B);
+    expect(B.view.state.doc.attrs.references).toHaveLength(1);
+    const map = mapping(B), before = B.view.state.doc;
+    away(B);
+    A.view.dispatch(A.view.state.tr.insertText('while away ', 300)); // the check starts over on what came in
+    await flush(A, B);
+    await tick(400);
+    back(B); await tick();
+    expect(mapping(B)).toBe(map);
+    expect(B.view.state.doc).not.toBe(before);
+    await flush(A, B);
+    same(A, B);
+  });
+
+  it("a recorded match that isn't true (a bug that left the put-away doc stale) is caught while away: back, rebuilt", async () => {
+    const { A, B } = await pair(doc0(20));
+    B.view.dispatch(B.view.state.tr.insertText('mine ', 30));
+    await flush(A, B);
+    const map = mapping(B);
+    away(B);
+    // the same node object with other text: what a stale record would look like, the doc and Loro's version unmoved
+    (B.stored!.doc.child(3) as unknown as { content: Fragment }).content = Fragment.from(schema.text('stale'));
+    await tick(300); // idle, a slice at a time
+    back(B); await tick();
+    expect(mapping(B)).not.toBe(map); // the full rebuild
+    expect(B.view.state.doc.child(3).textContent).toBe('Paragraph 3 with some words in it');
+    await flush(A, B);
+    same(A, B);
+  });
+
+  it('marks on a picture, which never reach Loro, are no reason to rebuild: back the fast way, the mark still shown', async () => {
+    const { A, B } = await pair(doc0(20));
+    B.view.dispatch(B.view.state.tr.insert(B.view.state.doc.content.size, schema.node('paragraph', null, [schema.nodes.image.create({ src: PIC })])));
+    await flush(A, B);
+    const end = B.view.state.doc.content.size;
+    B.view.dispatch(B.view.state.tr.addMark(end - 2, end - 1, schema.marks.underline.create()));
+    await flush(A, B);
+    const map = mapping(B);
+    away(B);
+    await tick(300);
+    back(B); await tick();
+    expect(mapping(B)).toBe(map);
+    expect(B.view.state.doc.lastChild!.firstChild!.marks).toHaveLength(1);
+  });
+
   it('the slow way still runs, and reads Loro, when the tab was away with nobody keeping it up to date', async () => {
     const { A, B } = await pair(doc0(50), false);
     const live = B.view.state, map = mapping(B);
