@@ -653,13 +653,12 @@ async function build(files, file, base = null) {
 
 // Writing the whole index again for one changed file means writing all of it: ~1 GB for a big backfile. So the files
 // changed since it was written go into a small index of their own beside it (`<file>.changes`), and the big one's
-// copies of them are skipped while searching. Only once that grows past a few percent is the big one written again.
+// copies of them are skipped while searching. Only once that grows past a small part of it is the big one written again.
 // What goes with it, after its own index: which of the big index's files to skip, where each changed file goes among
 // them, and which of the big index's groups each of its groups is (a card in both is one card); and what the big
 // index file was, so a big one written since (by a full write, or an older Falcon) leaves it unused.
 const CHANGES = 'FALCONCHANGES1';
 const changesFile = (file) => `${file}.changes`;
-const pad = (n) => align(n);
 
 /** Writes the changes index for `base`, from files in search order: { base: f } file f of `base` unchanged,
  *  { ...file, cards } a file read again, { ...file, keep: f } file f of `old` (the changes index this replaces)
@@ -684,12 +683,12 @@ async function writeChanges(base, old, files) {
     if (!dx) throw new Error('changes index unreadable');
     const gmap = await sameGroups(base, dx);
     const at = dx.end, FD = dx.F, GD = dx.G;
-    const buf = Buffer.alloc(16 + 64 + pad(base.F) + pad(4 * FD) + pad(4 * GD));
+    const buf = Buffer.alloc(16 + 64 + align(base.F) + align(4 * FD) + align(4 * GD));
     buf.write(CHANGES, 0, 'latin1');
     Buffer.from(new F64([base.size, base.mtimeMs, base.sum[0], base.sum[1], base.F, FD, GD, 0]).buffer).copy(buf, 16);
     let o = 80;
-    buf.set(hide, o); o += pad(base.F);
-    Buffer.from(U32.from(before).buffer).copy(buf, o); o += pad(4 * FD);
+    buf.set(hide, o); o += align(base.F);
+    Buffer.from(U32.from(before).buffer).copy(buf, o); o += align(4 * FD);
     Buffer.from(gmap.buffer).copy(buf, o);
     close(dx);
     const fd = fs.openSync(tmp, 'r+');
@@ -742,11 +741,11 @@ function openChanges(base) {
     const h = new F64(pre.buffer.slice(pre.byteOffset + 16, pre.byteOffset + 80));
     if (h[0] !== base.size || h[1] !== base.mtimeMs || h[2] !== base.sum[0] || h[3] !== base.sum[1]) throw new Error('another index');
     const FD = dx.F, GD = dx.G;
-    if (h[4] !== FB || h[5] !== FD || h[6] !== GD || size !== 80 + pad(FB) + pad(4 * FD) + pad(4 * GD)) throw new Error('size');
+    if (h[4] !== FB || h[5] !== FD || h[6] !== GD || size !== 80 + align(FB) + align(4 * FD) + align(4 * GD)) throw new Error('size');
     const gone = new U8(FB + FD), before = new U32(FD), gmap = new Int32Array(GD);
     let o = dx.end + 80;
-    readAll(dx.fd, gone, FB, o); o += pad(FB);
-    readAll(dx.fd, before, 4 * FD, o); o += pad(4 * FD);
+    readAll(dx.fd, gone, FB, o); o += align(FB);
+    readAll(dx.fd, before, 4 * FD, o); o += align(4 * FD);
     readAll(dx.fd, gmap, 4 * GD, o);
     let files = FD, cards = dx.N;
     for (let f = 0; f < FB; f++) { if (gone[f] > 1) throw new Error('range'); if (!gone[f]) { files++; cards += base.fileFirst[f + 1] - base.fileFirst[f]; } }
