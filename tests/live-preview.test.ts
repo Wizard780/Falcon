@@ -101,6 +101,13 @@ describe('a preview, made and read', () => {
     expect((await encodePreview(bigDoc(3))).head).toBeNull();
   });
 
+  it('making a preview leaves the doc it reads as it was: its pictures keep what they show', async () => {
+    const d = bigDoc(400), before = JSON.stringify(d.toJSON());
+    await encodePreview(d);
+    expect(d.child(0).child(1).attrs.src).toBe(PIC);
+    expect(JSON.stringify(d.toJSON())).toBe(before);
+  });
+
   it('a few huge condensed cards: the top is still cut by size, at one card at least', async () => {
     const run = (i: number) => schema.text(`word${i} `.repeat(5), i % 2 ? [schema.marks.underline.create()] : []);
     const card = (k: number) => [P('tag', `Card ${k}`), P('normal', 'Smith 24'), schema.node('paragraph', { style: 'normal' }, Array.from({ length: 400 }, (_, i) => run(i)))];

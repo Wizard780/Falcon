@@ -22,12 +22,12 @@ const te = new TextEncoder(), td = new TextDecoder();
 export const canPreview = () => typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
 
 type Json = { type?: unknown; attrs?: Record<string, unknown>; content?: Json[] };
-/** `j` with every picture's src blank (in place: `j` is a fresh toJSON) */
-function blankPictures(j: Json): Json {
-  if (j.type === 'image' && j.attrs) j.attrs.src = BLANK_PICTURE;
-  if (Array.isArray(j.content)) for (const c of j.content) blankPictures(c);
-  return j;
-}
+/** For JSON.stringify: every picture with a blank src, in an object of its own. Never written into what's read: a node's
+ *  toJSON hands out the node's own attrs object, so blanking it there blanked the sharer's pictures in their live doc. */
+const noPictures = (_k: string, v: unknown) => {
+  const j = v as Json | null;
+  return j && typeof j === 'object' && j.type === 'image' && j.attrs ? { ...j, attrs: { ...j.attrs, src: BLANK_PICTURE } } : v;
+};
 
 async function gzip(s: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(new Response(te.encode(s)).body!.pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
@@ -39,7 +39,7 @@ export async function encodePreview(doc: PMNode): Promise<{ head: Uint8Array | n
   const kids: string[] = [];
   let headCount = 0, size = 0;
   doc.forEach((c) => {
-    const k = JSON.stringify(blankPictures(c.toJSON() as Json));
+    const k = JSON.stringify(c.toJSON(), noPictures);
     kids.push(k);
     size += k.length + 1;
     if (size <= PREVIEW_HEAD || headCount === 0) headCount = kids.length;
@@ -73,7 +73,7 @@ export async function decodePreview(bytes: Uint8Array): Promise<PMNode | null> {
     // pictures blanked in the doc as read, not in what came in: the schema reads names that aren't strings (['image'])
     let pictures = false;
     doc.descendants((n) => { if (n.type === schema.nodes.image && n.attrs.src !== BLANK_PICTURE) pictures = true; return !pictures; });
-    if (pictures) doc = PMNode.fromJSON(schema, blankPictures(doc.toJSON() as Json));
+    if (pictures) doc = PMNode.fromJSON(schema, JSON.parse(JSON.stringify(doc.toJSON(), noPictures)));
     doc.check();
     return doc.type === schema.topNodeType ? doc : null;
   } catch {
