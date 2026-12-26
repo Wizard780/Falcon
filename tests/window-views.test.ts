@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -577,6 +577,219 @@ describe('far paragraphs are empty placeholders', () => {
       expect(kid(v, 300).textContent).toBe('para 300');
       expect(isFar(v, 10)).toBe(true); // and the top it left is skipped again
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('draws a few screens of tall paragraphs around the screen, not 48 of them; shorter ones keep one screen and step by 48', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    // laid out by hand: `tall` px a paragraph (a condensed card is one paragraph of thousands of words) in a 900 px scroller
+    let off = 0, tall = 4000, screen = 900;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    try {
+      off = 200 * tall + 1000; // a scrollbar drag or outline jump to the middle of card 200
+      drawNear(v);
+      // tall blocks: three screens above and below (199..201), snapped to a step of the 3 blocks that holds
+      expect(drawn()).toEqual([198, 199, 200, 201, 202, 203]);
+      // scrolling within the card redraws nothing
+      const state = v.state;
+      off += 500;
+      drawNear(v);
+      expect(v.state).toBe(state);
+      // 200 px paragraphs: 14 fill the one-screen margins, so they keep them: 195..209, snapped to steps of 14
+      tall = 200;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 28 }, (_, i) => 182 + i));
+      // at the doc's end the margin runs past the last block, so only six 350 px paragraphs are in range: still not tall,
+      // the one-screen margin (394..399, snapped to steps of 6)
+      tall = 350;
+      off = 400 * tall - 900;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 10 }, (_, i) => 390 + i));
+      // short paragraphs: the margins hold far more than 48, so the range still snaps to 48
+      tall = 20;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()[0] % 48).toBe(0);
+      expect(drawn().length % 48).toBe(0);
+      expect(drawn()).toContain(200);
+      // a small window: 200 px paragraphs are half its height but ordinary, so they keep one screen (198..203, steps of 5)
+      screen = 300;
+      tall = 200;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 10 }, (_, i) => 195 + i));
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('while scrolling fast (a screen or more an event) draws the 48 tall paragraphs main does, and a few again after a jump', async () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); };
+    try {
+      // one jump (an outline click, a find): the few around it, as before
+      scrollTo(100 * tall + 1000);
+      expect(drawn()).toEqual([99, 100, 101, 102, 103, 104]);
+      // the page's own scrolls a few screens apart (a zoom keeping its place, Find): still the few, drawn in their frame
+      scrollTo(102 * tall + 1000);
+      scrollTo(104 * tall + 1000);
+      expect(drawn()).toEqual(Array.from({ length: 9 }, (_, i) => 99 + i)); // the near edge kept, not 48
+      // a pinch or Ctrl/Cmd-wheel zooms, its own big scrolls keeping its place: still the few
+      for (const at of [105, 107]) { sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ctrlKey: true })); scrollTo(at * tall + 1000); }
+      expect(drawn().length).toBeLessThan(12);
+      // a jump just after a wheel's own scroll (the wheel counts for that one scroll only): still the few
+      sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 200 }));
+      scrollTo(107 * tall + 1200);
+      scrollTo(109 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+      // a wheel that arrives after its own scroll, then the page's own jump of many screens: not the wheel's, the few
+      scrollTo(109 * tall + 1250);
+      sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 250 }));
+      scrollTo(104 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+      await new Promise((r) => setTimeout(r, 400));
+      // then a fling, a few screens each event: main's 48-snapped range from its second step, built ahead of the compositor
+      sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 2000 }));
+      scrollTo(109 * tall + 3000);
+      sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 2000 }));
+      scrollTo(110 * tall + 1000);
+      expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
+      // stopped: still main's range (a zoom or typing now behaves as on main), until the page's own jump lands outside it
+      await new Promise((r) => setTimeout(r, 400));
+      expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
+      scrollTo(200 * tall + 1000);
+      expect(drawn()).toEqual([198, 199, 200, 201, 202, 203]);
+      scrollTo(110 * tall + 1000);
+      // a press on the scrollbar whose release the page never hears, then the mouse moves with no button down: the
+      // page's own jumps after aren't a drag
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      scrollTo(110 * tall + 1500);
+      document.dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { buttons: 0 }));
+      scrollTo(120 * tall + 1000);
+      scrollTo(130 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+      // nor right after a key (a zoom, Find)
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      document.dispatchEvent(new Event('keydown', { bubbles: true }));
+      scrollTo(140 * tall + 1000);
+      scrollTo(150 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('on a slow machine, where drawing the wide range takes longer than the gap between scroll events, stays fast', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0, clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      clock += 10; // each layout read costs 10 ms: drawing 48 cards takes far longer than a frame
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); clock += 30; };
+    try {
+      scrollTo(100 * tall + 1000);
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true })); // the scrollbar's thumb, held
+      scrollTo(110 * tall + 1000); // fast: wide
+      expect(drawn().at(-1)).toBe(143);
+      // the next step comes 30 ms after that slow measure ended: still fast, so drawn ahead to the next 48 as main
+      scrollTo(150 * tall + 1000);
+      expect(drawn().at(-1)).toBe(191);
+      // a step 150 ms after the last (a long frame mid-drag): still fast, and the narrow range doesn't come back meanwhile
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const tick = (ms: number) => { clock += ms; vi.advanceTimersByTime(ms); };
+      scrollTo(160 * tall + 1000);
+      tick(150);
+      scrollTo(170 * tall + 1000);
+      tick(200);
+      expect(drawn().at(-1)).toBe(191);
+      expect(drawn()[0] % 48).toBe(0);
+      // the page's own small scrolls go on (a zoom's glide): no narrowing under them, only once they stop
+      for (let k = 1; k <= 8; k++) { scrollTo(170 * tall + 1000 + k * 100); tick(50); }
+      expect(drawn()[0] % 48).toBe(0);
+      expect(drawn().length).toBeGreaterThanOrEqual(48);
+      tick(310); // still: main's range stays, until the page's own jump lands outside it
+      expect(drawn().length).toBeGreaterThanOrEqual(48);
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      scrollTo(300 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
+    } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
+  });
+
+  it('after a fast scroll keeps main\'s range through a glide and stillness, and narrows when a jump lands outside it', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0, clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const tick = (ms: number) => { clock += ms; vi.advanceTimersByTime(ms); };
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); };
+    try {
+      scrollTo(100 * tall + 1000);
+      tick(20);
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      scrollTo(110 * tall + 1000);
+      expect(drawn().length).toBeGreaterThanOrEqual(45); // wide
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      // the page's own small scrolls (a zoom's glide), 200 ms apart for a second: wide all along
+      for (let k = 1; k <= 5; k++) { tick(200); scrollTo(110 * tall + 1000 + k * 50); expect(drawn().length).toBeGreaterThanOrEqual(45); }
+      tick(1000); // still: never narrowed on a timer, so nothing moves under a zoom's glide or typing
+      expect(drawn().length).toBeGreaterThanOrEqual(45);
+      scrollTo(300 * tall + 1000); // the page's own jump (an outline click, Find) outside it: narrow
+      expect(drawn().length).toBeLessThan(12);
+    } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
 
   it('swapState puts another doc in, with the DOM selection let go of first', () => {

@@ -13,7 +13,8 @@ import { isReading, readKey, visibleRank } from './read';
  * and re-checks all of them after each layout: ~18 ms a key and a scroll frame on a 15k-paragraph file.
  * Here one scroll handler picks the range.
  *
- * The range is top-level child indices [from, to), snapped to STEP so small scrolls don't redraw.
+ * The range is top-level child indices [from, to), snapped to a step (the children the margins hold, at most STEP) so
+ * small scrolls don't redraw.
  *
  * A skipped one isn't built at all: it is an empty element of its own tag and style (a node view with no
  * content), sized to the height it last drew at, or to an estimate from its text. Building every
@@ -25,9 +26,12 @@ import { isReading, readKey, visibleRank } from './read';
 type Win = { from: number; to: number; first: number; drawn: number[]; decos: DecorationSet };
 export const windowKey = new PluginKey<Win>('window');
 const FIRST = 80; // drawn before the first measure: the top of a just-opened file
+const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (a few screens; ordinary files never reach it)
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
+const TALL = 0.5, TALL_PX = 450, TALL_MARGIN = 3; // ...or three, when the blocks there average TALL screens and TALL_PX or more
+const FAST_MS = 100; // the user's scroll events a screen or more apart within this: STEP-snapped (main's range) until a jump
 
 const offsetCache = new WeakMap<PMNode, Int32Array>();
 
@@ -386,7 +390,7 @@ function remark(tr: Transaction, v: Win) {
 
 /** Next range of top-level children, or null when the current range fits or the page isn't laid out.
  *  `top` is the first child starting on screen, kept in place when the range changes. */
-function nearRange(view: EditorView, sc: HTMLElement) {
+function nearRange(view: EditorView, sc: HTMLElement, fast = false) {
   const doc = view.state.doc, n = doc.childCount;
   const kids = topKids(view);
   // the footnote list is a widget after the last paragraph; anything else extra and we can't index by DOM
@@ -408,13 +412,30 @@ function nearRange(view: EditorView, sc: HTMLElement) {
     }
     return lo;
   };
-  const a = search(top, 'bottom'), end = search(bottom, 'top'), b = Math.min(count, end + 1);
+  let a = search(top, 'bottom'), end = search(bottom, 'top');
+  // blocks averaging half a screen and 450 px or more (condensed cards: a paragraph of thousands of words each): draw three
+  // screens either side instead of one, so a scroll of a few screens at once (a fling, a fast wheel) still lands on drawn
+  // text. Measured on the blocks themselves, not counted, so the doc's ends (where the margins run past the last block)
+  // don't count as tall; and in px too, so ordinary paragraphs in a small window zoomed in don't. They keep one screen.
+  // Not while scrolling fast: the 48-snapped range below is main's then, margins and all
+  const zoom = (view.dom as { currentCSSZoom?: number }).currentCSSZoom ?? 1;
+  const tall = (end - a) * Math.max(box.height * TALL, TALL_PX * zoom);
+  if (!fast && !visible && end > a && blockRect(kids[end - 1]).bottom - blockRect(kids[a]).top >= tall) {
+    a = search(box.top - box.height * TALL_MARGIN, 'bottom');
+    end = search(box.bottom + box.height * TALL_MARGIN, 'top');
+  }
+  const b = Math.min(count, end + 1);
   // In Read mode a single line can cross thousands of hidden paragraphs. Count only visible ones
   // when deciding how far to overscan and when to redraw. Move each edge independently so the
   // browser needn't repaint the screen between two groups of changed paragraphs.
+  // Step by about the children the margins hold, not a flat 48: a condensed card is one paragraph of thousands of words,
+  // and 48 of them kept up to 180 screens of text drawn, which every jump, key and zoom then laid out. Except while
+  // scrolling fast, outside Read: 48 then, as before, since the compositor moves the page before the scroll event comes
   const cur = windowKey.getState(view.state)!;
-  const step = visible ? Math.min(STEP, Math.max(1, end - a)) : STEP;
-  const keep = (slack: number) => slack >= 0 && slack < 2 * step;
+  const step = fast && !visible ? STEP : Math.min(STEP, Math.max(1, end - a));
+  // a narrow range from before the fast scroll isn't kept: it would leave the next step undrawn. Once 48-snapped, as main
+  const snapped = !(fast && !visible) || (cur.from % STEP === 0 && (cur.to % STEP === 0 || cur.to >= n));
+  const keep = (slack: number) => snapped && slack >= 0 && slack < 2 * step;
   const left = keep(a - cur.first), right = keep(cur.first + cur.drawn.length - b);
   if (left && right) return null;
   const from = left ? cur.from : block(Math.floor(a / step) * step);
@@ -425,6 +446,18 @@ function nearRange(view: EditorView, sc: HTMLElement) {
     to: right ? Math.max(from, cur.to) : block(Math.ceil(b / step) * step),
     top: block(Math.min(search(box.top, 'top'), count - 1)),
   };
+}
+
+/** True when the screen `box` shows a top-level child outside the drawn range (outside Read mode): a jump. */
+function landsOutside(view: EditorView, box: DOMRect) {
+  const n = view.state.doc.childCount, kids = topKids(view), cur = windowKey.getState(view.state)!;
+  if (kids.length < n || !n) return false;
+  const at = (y: number) => {
+    let lo = 0, hi = n;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (blockRect(kids[mid]).bottom <= y) lo = mid + 1; else hi = mid; }
+    return Math.min(lo, n - 1);
+  };
+  return at(box.top) < cur.from || at(box.bottom) >= cur.to;
 }
 
 /** Start of the top-level child at height `y` (client px): the first one whose bottom is below it, as the browser's own
@@ -477,7 +510,14 @@ export function drawNear(view: EditorView) { measures.get(view)?.(); }
 export const windowPlugin = new Plugin<Win>({
   key: windowKey,
   state: {
-    init: (_, state) => decorate(state, 0, FIRST),
+    // the top of the file, until the first measure: 80 children, or fewer when they're long (a file of condensed cards
+    // would otherwise build some 25 cards there, a hundred screens of text, and drop nearly all of them at that measure)
+    init: (_, state) => {
+      const doc = state.doc, n = Math.min(FIRST, doc.childCount);
+      let k = 0;
+      for (let c = 0; k < n && c < FIRST_CHARS; k++) c += doc.child(k).textContent.length;
+      return decorate(state, 0, k < n ? k : FIRST);
+    },
     apply(tr, v, prev, state) {
       const w = tr.getMeta(windowKey) as { from: number; to: number } | undefined;
       if (w) return decorate(state, w.from, w.to);
@@ -497,6 +537,27 @@ export const windowPlugin = new Plugin<Win>({
     groupPlaceholders(view);
     let raf = 0;
     let sc: HTMLElement | null = null;
+    // fast scrolling (a scrollbar drag, a fling: steps of a screen or more, past the margin each measure leaves): the
+    // compositor scrolls the page before the scroll event comes, so each step must already be drawn. From then on draw
+    // main's wide range (48 children, snapped), until the page's own scroll lands outside it (a jump: an outline click,
+    // Find). Never narrowed on a timer: a zoom's glide or typing after a fling then behaves exactly as on main. Only for
+    // the user's own scrolling (wheel, touch, a pointer held on the scroller: its scrollbar): the page's own scrolls are
+    // drawn in their frame anyway
+    // A scroll is the wheel's when one came within FAST_MS and it moved no further than the wheels since the last scroll
+    // said (plus a screen): a wheel can arrive after its own scroll, and the page's next jump mustn't count as it. Not
+    // a Ctrl/Cmd wheel or pinch: that zooms, and the zoom's own scrolls keep its place. A touch moves with the finger
+    let lastY = 0, lastT = -Infinity, wide = false, wheelAt = -Infinity, wheelPx = 0, held = false;
+    const onInput = (e: Event) => {
+      const w = e as WheelEvent, t = performance.now();
+      if (w.ctrlKey || w.metaKey) return;
+      if (t - wheelAt >= FAST_MS) wheelPx = 0;
+      wheelAt = t;
+      wheelPx += e.type !== 'wheel' ? Infinity : Math.abs(w.deltaY) * (w.deltaMode === 1 ? 40 : w.deltaMode === 2 ? innerHeight : 1);
+    };
+    // held: a press on the scroller outside the page (its scrollbar). The browser may not tell the page of its release,
+    // so a move with no button down or a key lets go too
+    const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
+    const onUp = (e: Event) => { if (e.type !== 'pointermove' || !(e as PointerEvent).buttons) held = false; };
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -507,7 +568,7 @@ export const windowPlugin = new Plugin<Win>({
       // real paragraphs drawn over estimates move the page, so the range is measured again until it holds, here
       // rather than on the next frame: a screen that came up short of drawn paragraphs fills in before it's shown blank
       for (let k = 0; k < 3; k++) {
-        const r = nearRange(view, sc);
+        const r = nearRange(view, sc, wide);
         if (!r) return;
         const cur = windowKey.getState(view.state)!;
         const next = { from: r.from, to: r.to };
@@ -524,8 +585,22 @@ export const windowPlugin = new Plugin<Win>({
     measures.set(view, measure);
     const soon = () => { if (!raf) raf = requestAnimationFrame(measure); };
     // scroll events come before the frame is drawn: measuring here draws the new paragraphs in that same frame
-    const onScroll = (e: Event) => { if (e.target instanceof Node && e.target.contains(view.dom)) measure(); };
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node && e.target.contains(view.dom))) return;
+      const el = e.target instanceof Element ? e.target : document.scrollingElement;
+      const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
+      // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
+      // than FAST_MS, and the scroll that came meanwhile would read as a pause
+      const t = performance.now(), step = Math.abs(y - lastY), wheel = t - wheelAt < FAST_MS && step <= wheelPx + h;
+      if (h > 0 && step >= h && (t - lastT < FAST_MS || wide) && (held || wheel)) wide = true;
+      else if (wide && el && landsOutside(view, el.getBoundingClientRect())) wide = false; // a jump: drawn narrow
+      wheelPx = 0;
+      measure();
+      lastY = el?.scrollTop ?? y; lastT = performance.now();
+    };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    const inputs = [['wheel', onInput], ['touchmove', onInput], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onUp], ['pointermove', onUp], ['keydown', onUp]] as const;
+    for (const [type, f] of inputs) document.addEventListener(type, f, { capture: true, passive: true });
     // the page changed height (typing, zoom, a new window width, another doc swapped in)
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon);
     ro?.observe(view.dom);
@@ -537,7 +612,9 @@ export const windowPlugin = new Plugin<Win>({
         groupPlaceholders(v, prev);
         if (readKey.getState(v.state) !== readKey.getState(prev) || (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount))) soon();
       },
-      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true }); },
+      destroy() { cancelAnimationFrame(raf); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true });
+        for (const [type, f] of inputs) document.removeEventListener(type, f, { capture: true });
+      },
     };
   },
 });
