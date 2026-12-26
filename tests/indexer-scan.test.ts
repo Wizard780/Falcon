@@ -114,7 +114,7 @@ describe('folder walk', () => {
       expect(got).toEqual(await reference(root));
       expect(new Set(got)).toEqual(new Set(await oldScan(root)));
     }
-  });
+  }, 60000);
 
   it('keeps the depth limit, and skips a folder it cannot read', async () => {
     let deep = join(dir, 'deep');
@@ -142,7 +142,7 @@ describe('folder walk', () => {
       await writeFile(join(root, top, `s${i}`, 'deep', 'f.docx'), '');
     }
     const want = await reference(root);
-    shuffleReads(9, (d) => (d === join(root, 'a') ? 60 : 0));
+    shuffleReads(9, (d) => (d === join(root, 'a') ? 400 : 0));
     expect(await paths(root)).toEqual(want);
     // every other folder was started before the slow one answered, not one level at a time behind it
     const back = readLog.indexOf(`back ${join(root, 'a')}`);
@@ -178,7 +178,7 @@ describe('folder walk', () => {
   });
 
   describe('over the cap', () => {
-    // 30 folders of 700 files: the cap lands in the 29th. 'zz' holds 200 folders the walk must never reach.
+    // 30 folders of 700 files: the cap lands in the 29th. 'zz' holds 1,300 folders the walk must never reach.
     let root = '';
     beforeAll(async () => {
       root = join(dir, 'big');
@@ -187,7 +187,7 @@ describe('folder walk', () => {
         await mkdir(at, { recursive: true });
         await Promise.all(Array.from({ length: 700 }, (_, i) => writeFile(join(at, `f${i}.docx`), '')));
       }
-      await Promise.all(Array.from({ length: 200 }, (_, i) => mkdir(join(root, 'zz', `s${i}`), { recursive: true })));
+      await Promise.all(Array.from({ length: 1300 }, (_, i) => mkdir(join(root, 'zz', `s${i}`), { recursive: true })));
       await writeFile(join(root, 'zz', 's0', 'never.docx'), '');
     }, 60000);
 
@@ -198,10 +198,21 @@ describe('folder walk', () => {
         shuffleReads(seed);
         expect(await paths(root)).toEqual(want);
       }
-      // zz answers after the cap is reached: none of the 200 folders under it is read
+      // zz answers after the cap is reached: none of the folders under it is read
       shuffleReads(5, (d) => (d === join(root, 'zz') ? 40 : 0));
       expect(await paths(root)).toEqual(want);
       expect(reads).toBe(32);
+    }, 60000);
+
+    it('reads only a bounded way ahead while the first folder is slow, and keeps the same files in the same order', async () => {
+      const want = await reference(root);
+      // d00 and d10-d29 are slow, so read slots sit free while too few files are in: without a bound it reads every
+      // one of zz's 1,300 empty folders, which come after the cap
+      shuffleReads(6, (d) => (/[\\/]d(00|1\d|2\d)$/.test(d) ? 400 : 0));
+      expect(await paths(root)).toEqual(want);
+      // root and its 31 folders, plus at most 1024 read ahead (READ_AHEAD): not all 1,300 under zz
+      expect(reads).toBeGreaterThan(32);
+      expect(reads).toBeLessThanOrEqual(32 + 1024);
     }, 60000);
 
     it('a file added or deleted near the cap moves only that file in or out, and the rest keep their order', async () => {

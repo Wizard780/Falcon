@@ -8,6 +8,7 @@ const MAX_FILES = 20000; // per folder: a whole home folder stays bounded
 const STALE_MS = 15000; // a list older than this is scanned again (in the background) when asked for
 const WALK_CONCURRENCY = 16;
 const STAT_CONCURRENCY = 32;
+const READ_AHEAD = 1024; // folders read past a slow one while the walk waits for it
 const SKIP_DIRS = new Set([
   'node_modules',
   'Library',
@@ -42,18 +43,21 @@ async function scan(root) {
   const files = [];
   // Up to WALK_CONCURRENCY reads run at once, but folders are taken strictly in walk order, so which files make the
   // cap never depends on which read came back first (a different 20,000 each time rewrites the whole card index).
-  const node = (dir, depth) => ({ dir, depth, started: false, names: null, kids: null });
+  const node = (dir, depth) => ({ dir, depth, started: false, inOrder: false, names: null, kids: null });
   const order = [node(root, 0)]; // folders in walk order, as far as it has got
+  order[0].inOrder = true;
   const ahead = []; // every folder found so far: read ahead while the walk waits on a slow folder
   let next = 0; // next folder in `order` to take files from
   let head = 0; // `order` before this has been started
   let aheadHead = 0;
   let found = 0; // .docx files found by every read back, taken or not
+  let early = 0; // folders read ahead that aren't in walk order yet
   let active = 0;
 
   await new Promise((resolve) => {
     const read = (f) => {
       f.started = true;
+      if (!f.inOrder) early++;
       active++;
       fs.readdir(f.dir, { withFileTypes: true }).then((entries) => entries.sort(byName), () => [] /* no access: skip it */).then((entries) => {
         f.names = [];
@@ -81,14 +85,19 @@ async function scan(root) {
       while (next < order.length && order[next].names && files.length < MAX_FILES) {
         const f = order[next++];
         for (let i = 0; i < f.names.length && files.length < MAX_FILES; i++) files.push(path.join(f.dir, f.names[i]));
-        for (let i = 0; i < f.kids.length; i++) order.push(f.kids[i]);
+        for (let i = 0; i < f.kids.length; i++) {
+          const kid = f.kids[i];
+          kid.inOrder = true;
+          if (kid.started) early--;
+          order.push(kid);
+        }
         f.names = f.kids = null;
       }
       while (active < WALK_CONCURRENCY && files.length < MAX_FILES) {
         while (head < order.length && order[head].started) head++;
         while (aheadHead < ahead.length && ahead[aheadHead].started) aheadHead++;
         if (head < order.length) read(order[head]); // what the walk needs next, first
-        else if (found < MAX_FILES && aheadHead < ahead.length) read(ahead[aheadHead]);
+        else if (found < MAX_FILES && early < READ_AHEAD && aheadHead < ahead.length) read(ahead[aheadHead]);
         else break;
       }
       if (active === 0) resolve();
