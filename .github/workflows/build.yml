@@ -21,6 +21,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # a stuck job otherwise holds its runner for 6 hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +33,7 @@ jobs:
   # The card relay (relay/): its Worker under wrangler dev, driven by the app's own client crypto
   relay:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,6 +54,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright
     steps:
@@ -126,21 +129,23 @@ jobs:
         with:
           name: smoke-${{ matrix.os }}
           path: shots/electron-*.png
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 90 }}
       - uses: actions/upload-artifact@v4
         with:
           name: falcon-${{ matrix.os }}
           compression-level: 0 # installers are already compressed
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 90 }} # a PR's is only for trying it out
           path: |
             release/*.dmg
             release/*.exe
           if-no-files-found: error
       # Last, so the installers are kept whatever it finds, and it runs even when the smoke test failed.
-      # The browser download is keyed on the lockfile, which pins the Playwright version
+      # The browser download is keyed on Playwright's own version, so other package updates don't store another 0.3 GB copy
       - uses: actions/cache@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           path: .playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/package.json') }}
       - run: npx playwright install --only-shell chromium # headless is all these scripts launch
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - name: Keyboard and mouse parity with CardMirror
