@@ -46,14 +46,18 @@ await page.keyboard.press(`${MOD}+=`);
 await page.waitForTimeout(500);
 const w1 = await page.locator('.pv-page').first().evaluate((e) => e.offsetWidth);
 f.want(w1 > w0, `zoom in widens the page ${w0} -> ${w1} (${await page.locator('.pv-pct').textContent()})`);
-// a zoom rescales the text of the pages near the window only (it restyled every page's text, most of a second at 500
-// pages); far pages keep theirs, still there for Find, Select All and screen readers, until they scroll near
-const ts = await page.evaluate(() => {
+// a long PDF's zoom rescales the text of the pages near the window at once (it restyled every page's text, most of a
+// second at 500 pages) and the far ones in idle time after; every page's text stays there for Find, Select All and
+// screen readers, and every page ends at the new zoom
+const textAt = () => page.evaluate(() => {
   const want = parseInt(document.querySelector('.pv-pct').textContent) / 100 * 96 / 72, sc = document.querySelector('.pv-scroll').getBoundingClientRect();
   const ps = [...document.querySelectorAll('.pv-page')].map((el) => ({ r: el.getBoundingClientRect(), ok: Math.abs(parseFloat(getComputedStyle(el.querySelector('.textLayer')).getPropertyValue('--total-scale-factor')) - want) < 1e-6 }));
   return { inView: ps.filter((p) => p.r.bottom > sc.top && p.r.top < sc.bottom).every((p) => p.ok), stale: ps.filter((p) => !p.ok).length };
 });
-f.want(ts.inView && (n < 12 || ts.stale > 0), `zoom rescales the text near the window only: every page in view at the new zoom, ${ts.stale} of ${n} pages (the far ones) keep the old one until they come near`);
+const ts = await textAt();
+let settled = ts;
+for (let i = 0; i < 60 && settled.stale; i++) { await page.waitForTimeout(250); settled = await textAt(); }
+f.want(ts.inView && settled.stale === 0, `zoom: every page in view has its text at the new zoom at once (${ts.stale} of ${n} far pages still to come), and every page does once idle (${settled.stale} left)`);
 f.want(await page.locator('.doc-row .doc-nm[aria-label="Untitled"]').count() >= 0, 'editor untouched');
 // the + button up to 300%: the page grows around the window's middle, not off to the right
 for (let i = 0; i < 8 && (await page.locator('.pv-pct').textContent()) !== '300%'; i++) { await page.click('.pv-zoom button[aria-label="Zoom in"]'); await page.waitForTimeout(150); }
