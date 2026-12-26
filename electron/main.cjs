@@ -578,29 +578,59 @@ ipcMain.handle('falcon:save-file', (e, opts) => {
 // each write goes through a temp file so a crash mid-write keeps the last good copy. Empty removes the file.
 // The preload sends it as UTF-8 bytes: a string would arrive as a second two-byte copy (60 MB for a 30 MB
 // backfile) and be encoded again for the write.
+// Between whole copies the page sends only what changed, a line to add to the end (src/ui/recovery.ts diskRecord).
+// A line goes only after the whole copy it names, next in turn, and nothing goes after one that failed: the page
+// is told, and sends a whole copy next.
 // Each window has its own file, named by its slot.
 const recoveryFile = (slot = '') => path.join(app.getPath('userData'), slot ? `recovery-${slot}.json` : 'recovery.json');
-const recoveryQueues = new Map(); // slot -> { next, busy }
-function writeRecovery(slot, text) {
-  const q = recoveryQueues.get(slot) ?? { next: null, busy: null };
+const recoveryQueues = new Map(); // slot -> { ops, busy, page, full: the whole copy lines may follow, seq, size }
+const byteSize = (t) => (typeof t === 'string' ? Buffer.byteLength(t) : Array.isArray(t) ? t.reduce((n, b) => n + b.length, 0) : t.length);
+function writeRecovery(slot, op, page) {
+  const q = recoveryQueues.get(slot) ?? { ops: [], busy: null, page: null, full: null, seq: 0, size: 0 };
   recoveryQueues.set(slot, q);
-  q.next = text;
+  if (page) q.page = page;
+  if (op.line) q.ops.push(op); else q.ops = [op]; // a whole copy makes whatever waits unneeded
   q.busy ??= (async () => {
-    while (q.next !== null) {
-      const t = q.next;
-      q.next = null;
-      const p = recoveryFile(slot), tmp = `${p}.tmp`;
+    await null; // a turn that writes nothing must not finish before `busy` is set
+    while (q.ops.length) {
+      const p = recoveryFile(slot);
+      if (!q.ops[0].line) {
+        const { text: t, id } = q.ops.shift();
+        q.full = null;
+        try {
+          if (!t.length) await fs.rm(p, { force: true });
+          else { const tmp = `${p}.tmp`; await fs.writeFile(tmp, t); await fs.rename(tmp, p); q.full = id ?? null; q.seq = 0; q.size = byteSize(t); }
+        } catch { if (id) failedRecovery(q, false); } // a full disk: the next backup tries again
+        continue;
+      }
+      // lines in a row go in one write, up to one that doesn't follow
+      const lines = [];
+      while (q.ops[0]?.line && q.full !== null && q.ops[0].base === q.full && q.ops[0].seq === q.seq + 1 + lines.length) lines.push(q.ops.shift().line);
+      if (!lines.length) { q.ops.shift(); q.full = null; failedRecovery(q, true); continue; }
+      const bytes = Buffer.concat(lines.flat());
+      let fh;
       try {
-        if (!t.length) await fs.rm(p, { force: true });
-        else { await fs.writeFile(tmp, t); await fs.rename(tmp, p); }
-      } catch { /* a full disk: the next backup tries again */ }
+        fh = await fs.open(p, 'r+'); // never makes a file of lines alone
+        for (let at = 0; at < bytes.length;) at += (await fh.write(bytes, at, bytes.length - at, q.size + at)).bytesWritten;
+        q.size += bytes.length; q.seq += lines.length;
+      } catch { q.full = null; failedRecovery(q, true); } // part of it may be there: a whole copy next
+      await fh?.close().catch(() => {});
     }
     q.busy = null;
   })();
 }
+/** The page's next backup must be a whole copy; `lost`: a line's edits aren't on disk, so it shouldn't wait for the next edit. */
+function failedRecovery(q, lost) {
+  try { if (q.page && !q.page.isDestroyed()) q.page.send('falcon:recovery-failed', lost); } catch { /* the page is gone */ }
+}
 ipcMain.on('falcon:recovery-write', (e, text) => {
+  const id = typeof text?.id === 'string' ? text.id : undefined;
   if (typeof text?.parts === 'number') text = takeParts(e, text.parts); // written one after the other
-  if (Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', text);
+  if (Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', { text, id }, e.sender);
+});
+ipcMain.on('falcon:recovery-line', (e, msg) => {
+  const line = typeof msg?.parts === 'number' ? takeParts(e, msg.parts) : null;
+  if (Array.isArray(line) && typeof msg.base === 'string' && typeof msg.seq === 'number') writeRecovery(windows.get(e.sender)?.slot ?? '', { line, base: msg.base, seq: msg.seq }, e.sender);
 });
 // read once, as the page starts: synchronous, so these docs come back with the rest before the first render
 ipcMain.on('falcon:recovery-read', (e) => {
@@ -957,7 +987,7 @@ function drainBeforeQuit(timeoutMs = QUIT_DRAIN_MS) {
 }
 app.on('will-quit', (e) => {
   if (quitDrained) return;
-  const hasRecovery = [...recoveryQueues.values()].some((q) => q.busy || q.next !== null);
+  const hasRecovery = [...recoveryQueues.values()].some((q) => q.busy || q.ops.length);
   if (!hasRecovery && !historyStore.hasPending()) { quitDrained = true; return; }
   e.preventDefault();
   if (quitDraining) return;
