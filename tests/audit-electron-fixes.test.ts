@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { freshStorage, mountApp, unmountAll } from './app-harness';
 import { docToDocx } from '../src/docx/export';
 import { schema } from '../src/editor/schema';
+import { diskRecord, onDisk, packDisk, unpackList, type Backup } from '../src/ui/recovery';
 import { docKeyForPath, packDocForHistory, quickWordCount } from '../src/editor/version-history';
 import { make } from './helpers';
 
@@ -399,6 +400,67 @@ describe('crash recovery file: lines beside a whole copy', () => {
     t.h.emitIpcEvent('falcon:recovery-orphans', e);
     expect(e.returnValue).toEqual(['[9]\nG1']);
     expect(fs.readdirSync(t.userData).filter((f) => f.startsWith('recovery-'))).toEqual([]);
+  });
+});
+
+describe('crash recovery file: damage in the lines never costs the whole copy', () => {
+  const P = schema.nodes.paragraph;
+  const blocks = Array.from({ length: 30 }, (_, i) => P.create(null, schema.text(`p${i} `.repeat(20))));
+  const at = (bs: typeof blocks): Backup[] => [{ meta: { name: 'Big' }, doc: schema.nodes.doc.create(null, bs), active: true, dirty: true }];
+  const l0 = at(blocks), l1 = at(blocks.map((b, i) => (i === 3 ? P.create(null, schema.text('ONE')) : b)));
+  const l2 = at(l1[0].doc.content.content.map((b, i) => (i === 7 ? P.create(null, schema.text('TWO')) : b)));
+  const whole = packDisk(l0, l0, 'A');
+  const r1 = diskRecord(l1, l1, { ...onDisk(l0, l0, 'A'), size: whole.length })!;
+  const r2 = diskRecord(l2, l2, r1.disk)!;
+  const cat = (...a: Uint8Array[]) => new Uint8Array(Buffer.concat(a));
+  const lines = cat(r1.bytes, r2.bytes);
+  const zeros = (n: number) => new Uint8Array(n);
+  const bad = new Uint8Array([0xff, 0xfe, 0xc3]); // not UTF-8
+  const text = (list: Backup[]) => list[0].doc.textContent;
+  // the lines file as a crash or a failing disk could leave it, and what must come back: the copy, then each good line before the damage
+  const cases: [string, Uint8Array, Backup[]][] = [
+    ['all zero bytes', zeros(lines.length), l0],
+    ['zero bytes at its start', cat(zeros(4096), lines), l0],
+    ['no leading newline', lines.subarray(1), l0],
+    ['empty', zeros(0), l0],
+    ['invalid UTF-8 at its start', cat(bad, lines), l0],
+    ['invalid UTF-8 in its second line', cat(r1.bytes, r2.bytes.subarray(0, 20), bad, r2.bytes.subarray(20)), l1],
+    ['zero bytes after its first line', cat(r1.bytes, zeros(512)), l1],
+    ['intact', lines, l2],
+  ];
+
+  it.each(cases)('the normal read: lines file %s', (_name, damaged, want) => {
+    const userData = makeTmpDir('falcon-recdamage-');
+    const h = loadMainHarness(userData);
+    const file = path.join(userData, 'recovery.json');
+    fs.writeFileSync(file, whole); fs.writeFileSync(`${file}.lines`, damaged);
+    const e = { sender: h.createdWins[0]?.webContents, returnValue: '' as unknown };
+    h.emitIpcEvent('falcon:recovery-read', e);
+    expect(text(unpackList(e.returnValue as string))).toBe(text(want));
+  });
+
+  it.each(cases)('the orphan pickup: lines file %s', async (_name, damaged, want) => {
+    const userData = makeTmpDir('falcon-recdamage-');
+    const h = loadMainHarness(userData);
+    await h.markReady();
+    const orphan = path.join(userData, 'recovery-gone-1.json');
+    fs.writeFileSync(orphan, whole); fs.writeFileSync(`${orphan}.lines`, damaged);
+    const e = { sender: h.createdWins[0].webContents, returnValue: [] as unknown };
+    h.emitIpcEvent('falcon:recovery-orphans', e);
+    const got = e.returnValue as string[];
+    expect(got).toHaveLength(1);
+    expect(text(unpackList(got[0]))).toBe(text(want));
+  });
+
+  it('still reads a copy an older Falcon wrote, and the first layout with its lines inside the copy', () => {
+    const userData = makeTmpDir('falcon-recdamage-');
+    const h = loadMainHarness(userData);
+    const file = path.join(userData, 'recovery.json');
+    const read = () => { const e = { sender: h.createdWins[0]?.webContents, returnValue: '' as unknown }; h.emitIpcEvent('falcon:recovery-read', e); return unpackList(e.returnValue as string); };
+    fs.writeFileSync(file, packDisk(l1, l1)); // an older Falcon: a plain copy, no id, no lines file
+    expect(text(read())).toBe(text(l1));
+    fs.writeFileSync(file, cat(whole, lines)); // the first layout of this change: lines appended to the copy itself
+    expect(text(read())).toBe(text(l2));
   });
 });
 

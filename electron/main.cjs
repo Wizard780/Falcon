@@ -644,7 +644,13 @@ ipcMain.on('falcon:recovery-line', (e, msg) => {
 /** A recovery file and its lines, as one text (src/ui/recovery.ts unpackList); '' when there's no file. */
 function readRecovery(p) {
   const text = fsSync.readFileSync(p, 'utf8');
-  try { return text + fsSync.readFileSync(linesFile(p), 'utf8'); } catch { return text; }
+  let lines;
+  try { lines = fsSync.readFileSync(linesFile(p), 'utf8'); } catch { return text; }
+  // damage in the lines must never cost the copy: no line ever holds a NUL (JSON escapes it), so one ends the good
+  // lines (space written but never filled), and lines that don't open with a newline are not lines at all
+  const nul = lines.indexOf('\0');
+  if (nul >= 0) lines = lines.slice(0, nul);
+  return lines.startsWith('\n') ? text + lines : text;
 }
 ipcMain.on('falcon:recovery-read', (e) => {
   try { e.returnValue = readRecovery(recoveryFile(windows.get(e.sender)?.slot)); } catch { e.returnValue = ''; }
