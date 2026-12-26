@@ -1,5 +1,5 @@
 // Search cards: the main-process index (electron/cards.cjs) and finding a hit in the opened file.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -687,7 +687,11 @@ describe('the changes index', () => {
     const real = { writeSync: fs.writeSync, ftruncateSync: fs.ftruncateSync, fsyncSync: fs.fsyncSync, renameSync: fs.renameSync };
     let calls = 0, bytes = 0, failCall = -1, failByte = -1;
     const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    // (and never outliving this test, even one that times out: test files share workers, and so fs)
+    let over = false;
+    onTestFinished(() => { over = true; Object.assign(fs, real); });
     const stub = () => {
+      if (over) return;
       fs.writeSync = ((fd: number, buf: Uint8Array, off: number, len: number, pos: number) => {
         if (calls++ === failCall) throw enospc();
         if (failByte >= 0 && bytes + len > failByte) { const n = failByte - bytes; if (n > 0) real.writeSync(fd, buf, off, n, pos); bytes = failByte; throw enospc(); }
