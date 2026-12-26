@@ -709,6 +709,7 @@ async function caselistFetch(
     fetchImpl = fetch,
     signal,
     timeoutMs,
+    readBody, // read the body inside the time limit (and Stop), and return what it returns
   } = {}
 ) {
   if (!token) throw new Error('not_logged_in');
@@ -727,39 +728,44 @@ async function caselistFetch(
     : (String(method).toUpperCase() === 'GET' ? FETCH_TIMEOUT_MS : 0);
   const { signal: effectiveSignal, cleanup } = createFetchTimeout(signal, effectiveTimeout);
 
-  let res;
   try {
-    res = await fetchImpl(url, {
+    const res = await fetchImpl(url, {
       method,
       headers: reqHeaders,
       body,
       redirect,
       signal: effectiveSignal,
     });
+    if (!readBody) cleanup();
+
+    updateRateLimitFromHeaders(bucket, res.headers, res.status);
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('login_expired');
+    }
+    if (res.status === 429) {
+      const err = new Error('rate_limited');
+      err.waitMs = bucket === 'search' ? getSearchWaitMs() : 15_000;
+      throw err;
+    }
+
+    return readBody ? await readBody(res) : res;
   } finally {
     cleanup();
   }
-
-  updateRateLimitFromHeaders(bucket, res.headers, res.status);
-
-  if (res.status === 401 || res.status === 403) {
-    throw new Error('login_expired');
-  }
-  if (res.status === 429) {
-    const err = new Error('rate_limited');
-    err.waitMs = bucket === 'search' ? getSearchWaitMs() : 15_000;
-    throw err;
-  }
-
-  return res;
 }
 
 async function caselistJson(token, endpoint, opts = {}) {
-  const res = await caselistFetch(token, endpoint, opts);
-  if (!res.ok) {
-    throw new Error(`caselist_http_${res.status}`);
-  }
-  return res.json();
+  // A reply can stall after its headers: the time limit and Stop stay on until the body has been read
+  return caselistFetch(token, endpoint, {
+    ...opts,
+    readBody: (res) => {
+      if (!res.ok) {
+        throw new Error(`caselist_http_${res.status}`);
+      }
+      return res.json();
+    },
+  });
 }
 
 // ---- Rounds (API + Tabroom HTML Enrichment) ----
@@ -1793,7 +1799,7 @@ function toRemoteShard(name) {
 async function searchWiki(
   token,
   { query, caselists = [], includeLocal = true, forceRefresh = false, onProgress, signal } = {},
-  { store, fetchImpl = fetch } = {}
+  { store, fetchImpl = fetch, timeoutMs } = {}
 ) {
   const rawQuery = String(query || '').trim();
   if (!rawQuery) {
@@ -2023,6 +2029,7 @@ async function searchWiki(
               bucket: 'search',
               fetchImpl,
               signal: controller.signal,
+              timeoutMs,
             });
             rows = Array.isArray(data)
               ? data
@@ -2174,18 +2181,53 @@ function filenameFromDisposition(header, fallbackPath) {
   return base || 'download.docx';
 }
 
-async function downloadOpenSource(token, filePath, { fetchImpl = fetch } = {}) {
+async function downloadOpenSource(token, filePath, { fetchImpl = fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   const cleanPath = validateDownloadPath(filePath);
+  // The time limit covers the wait for the reply, then timeoutMs with no bytes, not the whole download: a 5 MB file takes
+  // 40 s on 1 Mbit/s wifi. Passing a signal makes caselistFetch time the headers only (its timer is cleared when they arrive).
   const res = await caselistFetch(token, `/download?path=${encodeURIComponent(cleanPath)}`, {
     headers: { Accept: 'application/octet-stream, */*' },
     fetchImpl,
+    signal: new AbortController().signal,
+    timeoutMs,
   });
   if (!res.ok) {
     throw new Error(`download_http_${res.status}`);
   }
   const filename = filenameFromDisposition(readHeader(res.headers, 'content-disposition'), cleanPath);
-  const buf = await res.arrayBuffer();
-  return { filename, data: new Uint8Array(buf) };
+  const reader = typeof res.body?.getReader === 'function' ? res.body.getReader() : null;
+  if (!reader) return { filename, data: new Uint8Array(await res.arrayBuffer()) };
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    let timer;
+    const stalled = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, timeoutMs);
+    });
+    let step;
+    try {
+      step = await Promise.race([reader.read(), stalled]);
+    } catch (err) {
+      reader.cancel(err).catch(() => {}); // drops the connection
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (step.done) break;
+    parts.push(step.value);
+    size += step.value.byteLength;
+  }
+  const data = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    data.set(part, at);
+    at += part.byteLength;
+  }
+  return { filename, data };
 }
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.rtf', '.txt']);
