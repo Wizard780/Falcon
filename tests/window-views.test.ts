@@ -709,6 +709,12 @@ describe('far paragraphs are empty placeholders', () => {
       tick(200);
       expect(drawn().at(-1)).toBe(191);
       expect(drawn()[0] % 48).toBe(0);
+      // the page's own small scrolls go on (a zoom's glide): no narrowing under them, only once they stop
+      for (let k = 1; k <= 8; k++) { scrollTo(170 * tall + 1000 + k * 100); tick(50); }
+      expect(drawn()[0] % 48).toBe(0);
+      expect(drawn().length).toBeGreaterThanOrEqual(48);
+      tick(400);
+      expect(drawn().length).toBeLessThan(12);
     } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
 

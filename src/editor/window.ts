@@ -568,15 +568,17 @@ export const windowPlugin = new Plugin<Win>({
       const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
       // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
-      const t = performance.now();
-      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || t < fastUntil) && (held || t - input < FAST_HOLD);
+      const t = performance.now(), was = t < fastUntil;
+      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || was) && (held || t - input < FAST_MS);
       if (fast) fastUntil = Infinity;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
-      if (fast) {
+      // wide until the page has stopped moving, then narrow: not in the middle of a zoom's glide, whose own scrolls
+      // keep its place, which the narrow range's drop (moving the page to keep the text still) would fight
+      if (fast || was) {
         fastUntil = lastT + FAST_HOLD;
         clearTimeout(shrink);
-        shrink = window.setTimeout(measure, FAST_HOLD + 20); // stopped: back to the narrow range
+        shrink = window.setTimeout(measure, FAST_HOLD + 20);
       }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
