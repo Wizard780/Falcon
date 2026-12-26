@@ -203,7 +203,7 @@ describe('the app sends lines between whole copies', () => {
     await app.menu('open', 300);
     const pause = async (t: string) => { await app.type(t); await app.act(() => {}, 1200); };
     await pause('ONE ');
-    expect(unpackList(d.file.split('\n')[0])[0].doc.textContent.startsWith('ONE Card 0')).toBe(true); // it became unsaved: that pause's copy is whole, for older versions
+    expect(unpackList(d.file.split('\n')[0])[0].doc.textContent.startsWith('ONE Card 0')).toBe(true); // the first edit after opening: a whole copy
     await pause('TWO ');
     await pause('THREE ');
     const wholes = d.wholes;
@@ -217,11 +217,17 @@ describe('the app sends lines between whole copies', () => {
     expect(unpackList(d.file)[0].doc.textContent.startsWith('ONE TWO THREE FOUR Card 0')).toBe(true);
     await pause('FIVE ');
     expect(d.file).toContain('\n'); // a line again
+    await app.menu('save', 300);
+    await app.act(() => { dispatchEvent(new Event('pagehide')); }); // a whole copy, of the saved doc
+    const w = d.wholes;
+    await pause('SIX '); // it became unsaved: that pause's copy is whole, so an older version would find the edit
+    expect(d.wholes).toBe(w + 1);
+    expect(unpackList(d.file.split('\n')[0])[0].doc.textContent.startsWith('ONE TWO THREE FOUR FIVE SIX Card 0')).toBe(true);
     await app.act(() => { dispatchEvent(new Event('pagehide')); });
     expect(d.file).not.toContain('\n'); // the page going away leaves a whole copy, which any version reads
     await unmountAll();
     const back = await mountApp(bridge);
-    expect(back.text().startsWith('ONE TWO THREE FOUR FIVE Card 0')).toBe(true);
+    expect(back.text().startsWith('ONE TWO THREE FOUR FIVE SIX Card 0')).toBe(true);
     await unmountAll();
   }, 20000);
 });
