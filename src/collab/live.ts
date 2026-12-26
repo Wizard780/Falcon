@@ -17,7 +17,7 @@
  */
 import { VersionVector } from 'loro-crdt';
 import { b64url, BadEnvelope, newRoom, openFrame, roomKey, sealFrame, unb64url, type Invite } from './crypto';
-import { docOf, newBinding, SCHEMA_ID, seed, type Binding, type Peer } from './live-doc';
+import { docOf, holdsDoc, newBinding, SCHEMA_ID, seed, type Binding, type Peer } from './live-doc';
 import { checkRooms, nextUtcMidnight } from './relay';
 import { TYPING_MS } from './live-store';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -130,16 +130,19 @@ export class LiveSession {
   private pieces = new Map<string, { n: number; got: Uint8Array[]; count: number }>();
   private chain = Promise.resolve();
   private resolveReady!: (d: PMNode) => void;
+  /** `ready` has resolved: the doc a sync builds before then is the one the joiner opens (docOf's keep) */
+  private hasDoc = false;
   private offs: (() => void)[] = [];
 
-  constructor(private o: SessionOpts, binding: Binding) {
+  /** `doc`: what the host just seeded Loro with, so ready doesn't build it again */
+  constructor(private o: SessionOpts, binding: Binding, doc?: PMNode) {
     this.binding = binding;
     this.me = { name: o.name.trim() || 'Someone', color: colorOf(binding.doc.peerIdStr) };
     this.key = roomKey(o.key);
     this.ready = new Promise((r) => { this.resolveReady = r; });
     binding.fixer = () => !this.joined || this.earlier.size === 0;
-    const now = docOf(binding);
-    if (now) this.resolveReady(now);
+    const now = doc ?? docOf(binding);
+    if (now) { this.hasDoc = true; this.resolveReady(now); }
     this.offs.push(binding.doc.subscribeLocalUpdates((u) => { this.pending.push(u); this.kick(); }));
     this.offs.push(binding.presence.subscribe((e) => {
       const mine = binding.doc.peerIdStr;
@@ -367,9 +370,10 @@ export class LiveSession {
   private synced() {
     window.clearTimeout(this.ask.timer);
     this.droppedAt = null;
-    const doc = docOf(this.binding);
-    if (doc) this.resolveReady(doc);
-    this.set(doc ? { kind: 'live' } : { kind: 'waiting' });
+    // once there's a doc, only whether Loro still holds one: building it again cost the host 0.4 s on a big doc, at each reconnect
+    const doc = this.hasDoc ? null : docOf(this.binding, true);
+    if (doc) { this.hasDoc = true; this.resolveReady(doc); }
+    this.set(doc || (this.hasDoc && holdsDoc(this.binding)) ? { kind: 'live' } : { kind: 'waiting' });
     this.kick();
   }
 
@@ -424,7 +428,7 @@ export class LiveSession {
       // they sent what I lacked; now send everyone what they lack (edits made here while away)
       if (version) this.sendSince(VersionVector.decode(version));
       this.synced();
-    } else if (this.status.kind === 'waiting' && docOf(this.binding)) this.synced();
+    } else if (this.status.kind === 'waiting' && docOf(this.binding, !this.hasDoc)) this.synced();
   }
 
   /**
@@ -439,7 +443,7 @@ export class LiveSession {
   private answer(to: number, version: Uint8Array) {
     const theirs = VersionVector.decode(version), doc = this.binding.doc;
     const list: [number, Uint8Array][] = [];
-    if (docOf(this.binding)) list.push([T_UPDATE, theirs.length() ? doc.export({ mode: 'update', from: theirs }) : doc.export({ mode: 'snapshot' })]);
+    if (holdsDoc(this.binding)) list.push([T_UPDATE, theirs.length() ? doc.export({ mode: 'update', from: theirs }) : doc.export({ mode: 'snapshot' })]);
     list.push([T_VERSION, doc.oplogVersion().encode()], this.mePart(), [T_PRESENCE, this.binding.presence.encodeAll()]);
     const target = new Uint8Array(4);
     new DataView(target.buffer).setUint32(0, to);
@@ -505,8 +509,9 @@ export class LiveSession {
 export function host(o: Omit<SessionOpts, 'room' | 'key'>, doc: PMNode): LiveSession {
   const b = newBinding();
   seed(b, doc);
+  void b.undo; // after the seed (see newBinding)
   const { room, key } = newRoom();
-  return new LiveSession({ ...o, room, key, host: true }, b);
+  return new LiveSession({ ...o, room, key, host: true }, b, doc);
 }
 
 /** Join a room from an invite: the doc comes from whoever is in it (`ready`). */
