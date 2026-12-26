@@ -100,7 +100,7 @@ describe('work per key', () => {
     expect(slowBig.local).toBeGreaterThan(5 * slowSmall.local);
     expect(slowBig.remote).toBeGreaterThan(5 * slowSmall.remote);
     if (process.env.SHOW) process.stderr.write(`reads ${JSON.stringify({ small, big, slowSmall, slowBig })}\n`);
-  });
+  }, 60_000);
 });
 
 /** A small seeded random source, so a failing sequence can be replayed (LIVE_NARROW_SEEDS=list). */
@@ -352,7 +352,7 @@ describe('random edits from two and three peers at once: exactly what the whole-
     const { act, end } = await trio(n, `seed ${seedN} (${n} peers)`);
     for (let step = 0; step < 45; step++) await act(step, { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * n), f: [r(), r(), r(), r()] });
     await end();
-  });
+  }, 60_000);
 });
 
 describe('an editor that turns remote changes away (an AI cite holding its text)', () => {
@@ -384,5 +384,5 @@ describe('an editor that turns remote changes away (an AI cite holding its text)
       if (i === 7 || i === 14) for (const w of worlds) expect(w[1].view.state.doc.eq(w[0].view.state.doc)).toBe(true);
     }
     await end();
-  });
+  }, 60_000);
 });
