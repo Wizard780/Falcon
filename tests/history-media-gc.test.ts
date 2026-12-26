@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -178,19 +179,56 @@ describe('version history picture cleanup', () => {
     }
   });
 
+  it('the next snapshot of an open doc keeps a picture whose last version was deleted, though the page sends no data again', async () => {
+    const store = createHistoryStore(dir);
+    const [p] = PICS;
+    await snap(store, 'f_a', [p], 1, 'a1', false); // the page sends p's data once this launch
+    const { versions } = await store.list('f_a');
+    await store.deleteVersion('f_a', versions[0].id); // no version uses p; the open doc still shows it
+    const doc = { type: 'doc', content: [{ type: 'text', text: 'a2' }] };
+    const { version } = await store.snapshot({ docKey: 'f_a', kind: 'auto', ts: 2, words: 1, paras: 1, doc, mediaRefs: [p] }); // no data
+    expect(await mediaOnDisk(dir)).toEqual(new Set([p]));
+    expect(Object.keys((await store.load('f_a', version.id)).media)).toEqual([p]);
+  });
+
+  it('a wrong picture list on disk never deletes a used picture for good: a scan of every version brings it back', async () => {
+    const [p, q] = PICS;
+    let store: Store = createHistoryStore(dir);
+    await snap(store, 'f_a', [p], 1, 'a', false);
+    await snap(store, 'f_b', [q], 2, 'b', false);
+    await store.deleteDoc('u_probe');
+    const { versions } = await store.list('f_a');
+    const body = JSON.stringify({ refs: { [versions[0].hash]: [] } }); // wrong, with a good checksum
+    await fsp.writeFile(path.join(dir, 'media-refs.json'), `${createHash('sha256').update(body).digest('hex')}\n${body}`);
+    store = createHistoryStore(dir);
+    await store.deleteDoc('f_b'); // q's last user goes; the wrong list makes p look unused too
+    expect(await mediaOnDisk(dir)).toEqual(new Set()); // both moved aside, neither deleted
+    expect(Object.keys((await store.load('f_a', versions[0].id)).media)).toEqual([p]); // the version still shows p
+    store = createHistoryStore(dir); // the next launch
+    await store._purgeAside();
+    expect(await mediaOnDisk(dir)).toEqual(new Set([p])); // back where it belongs
+    expect(await fsp.readdir(path.join(dir, 'media-aside'))).toEqual([]); // q, unused, is gone for good
+  });
+
   it('a snapshot that needs a picture the cleanup is removing writes it again', async () => {
     const store = createHistoryStore(dir);
     const [p] = PICS;
     await snap(store, 'f_a', [p], 1, 'a1', false);
     await snap(store, 'f_a', [], 2, 'a2', false);
     const realRm = fsp.rm.bind(fsp);
+    const realRename = fsp.rename.bind(fsp);
     let removing!: () => void;
     const started = new Promise<void>((res) => { removing = res; });
     let release!: () => void;
     const held = new Promise<void>((res) => { release = res; });
+    const isP = (f: unknown) => String(f) === path.join(dir, 'media', `${p}.bin`);
     vi.spyOn(fsp, 'rm').mockImplementation(async (f, o) => {
-      if (String(f).endsWith(`${p}.bin`)) { removing(); await held; }
+      if (isP(f)) { removing(); await held; }
       return realRm(f, o);
+    });
+    vi.spyOn(fsp, 'rename').mockImplementation(async (f, t) => { // the cleanup may move it aside instead
+      if (isP(f)) { removing(); await held; }
+      return realRename(f, t);
     });
     const { versions } = await store.list('f_a');
     const del = store.deleteVersion('f_a', versions[1].id); // the only version using p: the cleanup removes it
