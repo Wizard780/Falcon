@@ -4,9 +4,10 @@ import { EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { referenceNodes, validReferences } from '../src/editor/card-tools/reference';
 import { resetPrefs } from '../src/editor/prefs';
-import { createState, createView } from '../src/editor/editor';
+import { createState, createView, swapState } from '../src/editor/editor';
+import { isReading } from '../src/editor/read';
 import { insertFootnote } from '../src/editor/footnotes';
-import { toggleRole } from '../src/editor/nav/numbering';
+import { numberMarks, toggleRole } from '../src/editor/nav/numbering';
 import { IS_MAC } from '../src/editor/keybinds';
 import { schema } from '../src/editor/schema';
 
@@ -15,6 +16,8 @@ import { schema } from '../src/editor/schema';
 // same doc and selection and draw the same HTML. One thing is normalised: the order of an element's attributes and classes,
 // as ProseMirror adds a decoration's classes after the ones already there when it patches an element in place, the way it
 // does for every edit in a file without links. Nothing else is reset or ignored.
+// Every 25th step switches tabs to another file and back. Once no copy is left, the file is opened again, so a link keeps
+// moving; each run must move a live link 60+ times with the page kept, and every kind of step must change something.
 
 beforeEach(() => { localStorage.clear(); resetPrefs(); });
 
@@ -75,7 +78,11 @@ function step(view: EditorView, op: (typeof OPS)[number], r: number[]) {
   switch (op) {
     case 'type': caretAt(pos); view.dispatch(view.state.tr.insertText('ab')); break;
     case 'enter': caretAt(pos); key(view, 'Enter'); break;
-    case 'backspace': caretAt(pos); key(view, 'Backspace'); break;
+    case 'backspace': { caretAt(pos); const d0 = view.state.doc; key(view, 'Backspace');
+      // a key no handler took is the browser's own deletion, which jsdom doesn't do: delete the character the way it would
+      const $p = view.state.selection.$from;
+      if (view.state.doc === d0 && view.state.selection.empty && $p.parentOffset > 0) view.dispatch(view.state.tr.delete($p.pos - 1, $p.pos));
+      break; }
     case 'paste': { caretAt(pos); const html = '<p>pasted <b>bold</b> and <u>under</u></p><p>second line</p>', ev = new Event('paste') as ClipboardEvent;
       Object.defineProperty(ev, 'clipboardData', { value: { getData: (type: string) => (type === 'text/html' ? html : '') } });
       view.pasteHTML(html, ev); break; }
@@ -125,35 +132,58 @@ function mount(doc: PMNode | EditorState, rebuilds: boolean) {
   return view;
 }
 
+const LINK_OPS = new Set(['deleteCopy', 'editSource', 'editCopy', 'remoteLinks']);
+const positions = (d: PMNode) => JSON.stringify(d.attrs.references);
+
 for (const links of [0, 1, 100]) {
   it(`random edits draw the same page as a full redraw, ${links} links`, () => {
+    const worked = new Map<string, number>();
+    const doc = file(links === 100 ? 100 : 30, links), other = createState(file(10, links ? 1 : 0)), start = createState(doc);
     for (const seed of [7, 31, 977, 1234, 4242, 90210]) {
-      const doc = file(links === 100 ? 100 : 30, links);
-      const fast = mount(doc, false), ref = mount(doc, true), next = rng(seed * 101 + links);
+      const fast = mount(start, false), ref = mount(start, true), next = rng(seed * 101 + links);
       let moved = 0, kept = 0;
-      for (let i = 0; i < 150; i++) {
-        const op = OPS[Math.floor(next() * OPS.length)], r = [next(), next(), next(), next()];
-        const before = fast.state.doc.attrs.references, firstEl = fast.dom.firstChild, last = fast.state.doc.childCount;
-        step(fast, op, r);
-        step(ref, op, r);
-        const where = `seed ${seed} step ${i} ${op}`;
+      const same = (where: string) => {
         expect(fast.state.doc.eq(ref.state.doc), where).toBe(true);
         expect(fast.state.selection.eq(ref.state.selection), where).toBe(true);
         expect(html(fast), where).toBe(html(ref));
-        if (fast.state.doc.attrs.references !== before) {
+      };
+      for (let i = 0; i < 150; i++) {
+        const op = i % 25 === 24 ? 'swap' : OPS[Math.floor(next() * OPS.length)], r = [next(), next(), next(), next()];
+        const where = `seed ${seed} step ${i} ${op}`;
+        const was = fast.state, firstEl = fast.dom.firstChild;
+        if (op === 'swap') {
+          // a tab switch to another file with other links, and back (swapState: ProseMirror's update)
+          const back = [fast.state, ref.state];
+          swapState(fast, other); swapState(ref, other); same(where + ' away');
+          swapState(fast, back[0]); swapState(ref, back[1]);
+          worked.set(op, (worked.get(op) ?? 0) + 1);
+        } else if (op === 'read') {
+          // Read mode refuses edits: compare the page in it, then leave it
+          step(fast, op, r); step(ref, op, r); same(where + ' reading');
+          if (isReading(fast.state) !== isReading(was)) worked.set(op, (worked.get(op) ?? 0) + 1);
+          step(fast, op, r); step(ref, op, r);
+        } else { step(fast, op, r); step(ref, op, r); }
+        same(where);
+        if (op !== 'swap' && op !== 'read' && (fast.state.doc !== was.doc || numberMarks(fast.state) !== numberMarks(was))) worked.set(op, (worked.get(op) ?? 0) + 1);
+        const live = was.doc.attrs.references.length && fast.state.doc.attrs.references.length;
+        if (live && positions(fast.state.doc) !== positions(was.doc)) {
           moved++;
           // the first paragraph's element stays when the edit was below it
-          if (fast.state.doc.child(0) === ref.state.doc.child(0) && last === fast.state.doc.childCount && fast.dom.firstChild === firstEl) kept++;
+          if (fast.state.doc.child(0) === was.doc.child(0) && fast.dom.firstChild === firstEl) kept++;
         }
+        // keep a link to move: once every copy is gone, open the file again (a tab switch)
+        if (links && !fast.state.doc.attrs.references.length) { swapState(fast, start); swapState(ref, start); same(where + ' reopened'); }
       }
       // and a view built fresh from the final state draws the same page too
       const fresh = mount(fast.state, false);
       expect(html(fresh)).toBe(html(fast));
       if (links) {
-        expect(moved, `seed ${seed}: links moved`).toBeGreaterThan(5);
-        expect(kept, `seed ${seed}: kept the page while links moved`).toBeGreaterThan(0);
+        expect(moved, `seed ${seed}: live links moved`).toBeGreaterThanOrEqual(60);
+        expect(kept, `seed ${seed}: kept the page while links moved`).toBeGreaterThanOrEqual(50);
       }
       for (const v of [fast, ref, fresh]) { v.destroy(); v.dom.parentElement?.remove(); }
     }
+    // every kind of step did something at least once (a key that went nowhere would prove nothing)
+    for (const op of [...OPS, 'swap']) if (links || !LINK_OPS.has(op)) expect(worked.get(op), op).toBeGreaterThan(0);
   }, 120_000);
 }
