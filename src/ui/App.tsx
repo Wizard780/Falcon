@@ -96,8 +96,10 @@ const LAUNCH_KEYS = ['falcon.zoom', 'falcon.outline', 'falcon.recents.v1'];
 const shouldAutoStart = () => !navigator.webdriver && !pref(P.tourSeen) && LAUNCH_KEYS.every((k) => localStorage.getItem(k) === null);
 
 // Non-startup dialogs & views load on first open so startup parses/downloads much less JS and CSS.
-// Memoized while closed so typing never re-renders hidden modal wrappers.
-function later<T extends object>(
+// While closed a panel keeps the props it closed with, so typing never re-renders a hidden panel that is memoized (most
+// are). That is done here rather than with memo(): a memo that skips renders leaves its child pointing at the page's
+// render from just before the skips ended, and a few of those, one per open, chain every old page together in memory.
+export function later<T extends object>(
   load: () => Promise<ComponentType<T>>,
   isOpen: (p: T) => boolean = (p) => Boolean((p as { open?: unknown }).open),
 ) {
@@ -105,20 +107,23 @@ function later<T extends object>(
   // a failed load (offline, a newer build's chunk names) is tried again on the next open
   const preload = () => (loading ??= load().then((c) => { C = c; }, (e) => { loading = null; throw e; }));
   /** Mounts the component the first time `isOpen(props)` is true, and keeps it after (its closing animation needs it). */
-  const Later = memo(function Later(props: T) {
-    const ever = useRef(false), [, loaded] = useState(0);
+  function Later(props: T) {
+    const ever = useRef(false), shown = useRef(props), [, loaded] = useState(0);
     if (isOpen(props)) ever.current = true;
-    useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); });
-    return ever.current && C ? <C {...props} /> : null;
-  }, (prev, next) => !isOpen(prev) && !isOpen(next));
+    if (isOpen(props) || isOpen(shown.current)) shown.current = props;
+    // tried on the renders a panel is open or closing in, not on every App render while closed (a failed load waits for the next open)
+    useEffect(() => { if (ever.current && !C) preload().then(() => loaded((n) => n + 1), () => {}); }, [shown.current]);
+    return ever.current && C ? <C {...shown.current} /> : null;
+  }
   return Object.assign(Later, { preload });
 }
 const Settings = later(() => import('./Settings').then((m) => m.Settings));
 const CommandCenter = later(() => import('./CommandCenter').then((m) => m.CommandCenter));
 const Palette = later(() => import('./Palette').then((m) => m.Palette));
 const CardSearch = later(() => import('./CardSearch').then((m) => m.CardSearch));
-const SpeechDrop = later(() => import('./SpeechDrop').then((m) => m.SpeechDrop));
-const PdfView = later(() => import('./PdfView').then((m) => m.PdfView));
+// these two draw their hidden tab while closed: memo() skips that, as nothing changes for them until they're shown again
+const SpeechDrop = later(() => import('./SpeechDrop').then((m) => memo(m.SpeechDrop)));
+const PdfView = later(() => import('./PdfView').then((m) => memo(m.PdfView)));
 const ComparePanel = later(() => import('./ComparePanel').then((m) => m.ComparePanel));
 const QuickCardsManager = later(() => import('./QuickCards').then((m) => m.QuickCardsManager));
 const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCard), (p) => p.req !== null);

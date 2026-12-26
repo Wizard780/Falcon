@@ -493,7 +493,7 @@ const VersionHistoryInner = memo(function VersionHistoryInner(props: VersionHist
     target.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, []);
 
-  const handleSaveNamedSnapshot = useCallback(async () => {
+  const handleSaveNamedSnapshot = async () => {
     const doc = getCurrentDoc();
     if (!doc) return;
     const name = liveNameDraft.trim() || `Snapshot · ${formatTime(Date.now())}`;
@@ -504,9 +504,9 @@ const VersionHistoryInner = memo(function VersionHistoryInner(props: VersionHist
       flash(`Saved version “${name}”`);
       await refreshList(res.version.id);
     }
-  }, [getCurrentDoc, liveNameDraft, docId, docName, docPath, flash, refreshList]);
+  };
 
-  const handleCommitRename = useCallback(async (versionId: string) => {
+  const handleCommitRename = async (versionId: string) => {
     if (!listData) return;
     // Enter then blur commit once; a cancelled (Escape) or already-committed rename doesn't commit on blur
     if (renamingRef.current !== versionId || committingRef.current === versionId) return;
@@ -529,7 +529,7 @@ const VersionHistoryInner = memo(function VersionHistoryInner(props: VersionHist
       );
     }
     await refreshList(selectedId);
-  }, [listData, renameDraft, refreshList, selectedId, setRenamingId]);
+  };
 
   const handleDeleteVersion = useCallback(async (versionId: string) => {
     if (!listData) return;
