@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const req = createRequire(import.meta.url);
-const { scan } = req('../electron/indexer.cjs') as { scan: (root: string) => Promise<{ path: string; mtime: number; size?: number }[]> };
+const { scan, createIndex } = req('../electron/indexer.cjs') as {
+  scan: (root: string) => Promise<{ path: string; mtime: number; size?: number }[]>;
+  createIndex: (store: string) => { add: (p: string[]) => Promise<void>; files: () => Promise<{ path: string; root: string }[]> };
+};
 const nodeFsp = req('node:fs/promises') as { readdir: typeof readdir };
 const realReaddir = nodeFsp.readdir;
 
@@ -146,6 +149,34 @@ describe('folder walk', () => {
     expect(readLog.slice(0, back).filter((l) => l.startsWith('start ')).length).toBe(1 + 3 + 2 * 5 * 2);
   });
 
+  it('the joined list of several folders keeps one order: adding, changing or deleting a file moves nothing else', async () => {
+    const store = join(dir, 'order-folders.json');
+    const roots = [join(dir, 'order-b'), join(dir, 'order-a')];
+    const r = rng(42);
+    for (const root of roots) for (let t = 0; t < 6; t++) for (let i = 0; i < 8; i++) {
+      const at = join(root, `T${Math.floor(r() * 4)}`, r() < 0.3 ? 'Old' : '');
+      await mkdir(at, { recursive: true });
+      await writeFile(join(at, `f${t}-${i}.docx`), '');
+    }
+    await createIndex(store).add(roots);
+    // a new index reads the folders again, as a rescan does
+    const list = async (seed: number) => { shuffleReads(seed); return (await createIndex(store).files()).map((f) => f.path); };
+    const first = await list(1);
+    expect(first.length).toBeGreaterThan(50);
+    expect(first.slice(0, first.findIndex((p) => p.startsWith(roots[1])))).toEqual(await reference(roots[0])); // folders in the order added
+    for (let seed = 2; seed <= 6; seed++) expect(await list(seed)).toEqual(first);
+
+    const fresh = join(roots[1], 'T1', 'a-new.docx');
+    await mkdir(join(roots[1], 'T1'), { recursive: true });
+    await writeFile(fresh, '');
+    expect((await list(7)).filter((p) => p !== fresh)).toEqual(first);
+    await rm(fresh);
+    await writeFile(first[3], 'changed');
+    expect(await list(8)).toEqual(first);
+    await rm(first[10]);
+    expect(await list(9)).toEqual(first.filter((_, i) => i !== 10));
+  });
+
   describe('over the cap', () => {
     // 30 folders of 700 files: the cap lands in the 29th. 'zz' holds 200 folders the walk must never reach.
     let root = '';
@@ -173,14 +204,15 @@ describe('folder walk', () => {
       expect(reads).toBe(32);
     }, 60000);
 
-    it('a file added or deleted near the cap moves only that file in or out', async () => {
-      const before = new Set(await paths(root));
-      await writeFile(join(root, 'd00', 'a-new.docx'), '');
+    it('a file added or deleted near the cap moves only that file in or out, and the rest keep their order', async () => {
+      const before = await paths(root);
+      const fresh = join(root, 'd00', 'a-new.docx');
+      await writeFile(fresh, '');
       const added = await paths(root);
-      expect(added.filter((p) => !before.has(p))).toEqual([join(root, 'd00', 'a-new.docx')]);
-      expect([...before].filter((p) => !added.includes(p))).toHaveLength(1); // the last one falls off the end
-      await rm(join(root, 'd00', 'a-new.docx'));
-      expect(new Set(await paths(root))).toEqual(before);
+      expect(added).toContain(fresh);
+      expect(added.filter((p) => p !== fresh)).toEqual(before.slice(0, -1)); // the last one falls off the end
+      await rm(fresh);
+      expect(await paths(root)).toEqual(before);
     }, 60000);
   });
 });
