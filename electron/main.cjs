@@ -752,23 +752,22 @@ const sdSafe = (f) => async (_e, ...a) => {
   try { return { ok: true, value: await f(_e, ...a) }; } catch (err) { return { ok: false, error: String(err?.message || err) }; }
 };
 // files saved this session, by room and slot: opening one again reuses the copy on disk instead of downloading it again
-const sdSaved = new Map(); // `${room}/${index}` -> { name, ctime, path, size, mtimeMs }
+const sdSaved = new Map(); // `${room}/${index}` -> { name, ctime, path, sha256 of the bytes downloaded }
+const sdHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 /** Download one file the room lists in that slot (never a name the page made up) into the room's folder. */
 async function sdFetch(room, index, name) {
   const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
   if (!entry) throw new Error('gone');
-  // the room still lists the same upload in that slot, and the copy is as it was saved: open it without downloading it again.
-  // An edited, moved or deleted copy downloads again (saveUnique never overwrites an edit)
+  // the room still lists the same upload in that slot, and the copy holds exactly the bytes downloaded: open it without
+  // downloading it again. Any other copy (edited, replaced, moved or deleted) downloads again (saveUnique never overwrites)
   const key = `${room}/${index}`, had = sdSaved.get(key);
   if (had && had.name === entry.name && had.ctime && had.ctime === entry.ctime) {
-    const st = await fs.stat(had.path).catch(() => null);
-    if (st?.isFile() && st.size === had.size && st.mtimeMs === had.mtimeMs) return had.path;
+    const disk = await fs.readFile(had.path).catch(() => null);
+    if (disk && sdHash(disk) === had.sha256) return had.path;
   }
   const bytes = await sd.download({ room, index, name: entry.name });
   const p = await speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
-  const st = await fs.stat(p).catch(() => null);
-  if (st) sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, size: st.size, mtimeMs: st.mtimeMs });
-  else sdSaved.delete(key);
+  sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, sha256: sdHash(bytes) });
   return p;
 }
 ipcMain.handle('falcon:sd-room', sdSafe((_e, room) => sd.room(String(room))));

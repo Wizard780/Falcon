@@ -646,6 +646,25 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
     } finally { await done(); }
   });
 
+  it('a different file put in place of the saved copy, with the same size and modified time, is not opened as the room\'s file', async () => {
+    const { mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('sw1234', 'Round 4', [{ name: 'Case.docx', bytes: 'room copy' }]);
+      await join('sw1234');
+      const p = path.join(downloads, 'sw1234', 'Case.docx');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, 'room copy'); // already there from earlier, with a whole-second time
+      fs.utimesSync(p, 1760000000, 1760000000);
+      expect((await open('sw1234', 0, 'Case.docx')).value.path).toBe(p);
+      fs.writeFileSync(p, 'other one'); // same length, same time
+      fs.utimesSync(p, 1760000000, 1760000000);
+      const again = await open('sw1234', 0, 'Case.docx');
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe('room copy'); // as on main: downloaded again, beside the other file
+      expect(again.value.path).toBe(path.join(path.dirname(p), 'Case (2).docx'));
+      expect(fs.readFileSync(p, 'utf8')).toBe('other one');
+    } finally { await done(); }
+  });
+
   it('Download all fetches up to three files at a time and zips them in the room\'s order, skipping one that fails', async () => {
     const { h, wc, mock, downloads, done } = await sdHarness();
     const realFetch = globalThis.fetch;
