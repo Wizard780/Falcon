@@ -142,7 +142,7 @@ export function useLiveSessions(h: LiveHost) {
   /**
    * A preview that came in while joining, shown read-only where the editor is until the live doc opens (or replacing the one
    * shown: the whole doc after its top). Not a tab and not the editor's doc, so nothing saves, exports, backs up or journals
-   * it. Anything typed or clicked outside it takes it away, and the page as it was comes back.
+   * it. Any key, a click outside the scroller or a dropped file takes it away, and the page as it was comes back.
    */
   const showPreview = (r: Held, doc: PMNode) => {
     if (held.current !== r || r.docId !== null || !r.s.members.length) return;
@@ -164,12 +164,12 @@ export function useLiveSessions(h: LiveHost) {
     try { view = createReadView(mount, doc); } catch { page.remove(); for (const [c, d] of hidden) c.style.display = d; box.scrollTop = scroll; return; }
     const away = (e: Event) => {
       if (e instanceof KeyboardEvent && ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
-      if (e.type === 'mousedown' && page.contains(e.target as Node)) return;
+      if (e.type === 'mousedown' && box.contains(e.target as Node)) return; // the preview, or the scroller's bar and margin
       dropPreview(r);
     };
-    addEventListener('keydown', away, true);
-    addEventListener('mousedown', away, true);
-    r.preview = { box, page, view, hidden, scroll, off: () => { removeEventListener('keydown', away, true); removeEventListener('mousedown', away, true); } };
+    const on = ['keydown', 'mousedown', 'drop'] as const; // a file dropped opens in the editor: the page comes back for it
+    for (const t of on) addEventListener(t, away, true);
+    r.preview = { box, page, view, hidden, scroll, off: () => { for (const t of on) removeEventListener(t, away, true); } };
   };
   /** The preview gone, the page under it back as it was, scrolled where it was. */
   const dropPreview = (r: Held) => {
