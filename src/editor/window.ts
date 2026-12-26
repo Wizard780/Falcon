@@ -13,7 +13,8 @@ import { isReading, readKey, visibleRank } from './read';
  * and re-checks all of them after each layout: ~18 ms a key and a scroll frame on a 15k-paragraph file.
  * Here one scroll handler picks the range.
  *
- * The range is top-level child indices [from, to), snapped to STEP so small scrolls don't redraw.
+ * The range is top-level child indices [from, to), snapped to a step (the children the margins hold, at most STEP) so
+ * small scrolls don't redraw.
  *
  * A skipped one isn't built at all: it is an empty element of its own tag and style (a node view with no
  * content), sized to the height it last drew at, or to an estimate from its text. Building every
@@ -25,7 +26,7 @@ import { isReading, readKey, visibleRank } from './read';
 type Win = { from: number; to: number; first: number; drawn: number[]; decos: DecorationSet };
 export const windowKey = new PluginKey<Win>('window');
 const FIRST = 80; // drawn before the first measure: the top of a just-opened file
-const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (two screens and more; ordinary files never reach it)
+const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (a few screens; ordinary files never reach it)
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
