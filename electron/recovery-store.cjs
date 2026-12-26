@@ -6,8 +6,10 @@
 // copy goes there whole when this run hasn't written one yet, when the docs it holds or their names or unsaved state
 // changed (`shape`), when the last one is ten minutes old, when the page is going away (`final`), and when it doesn't say what it is (an older page).
 // Between those, a copy goes to recovery.json.gz beside it, gzipped and with the plain copy's pictures left out: its
-// first line names the plain copy it was made against (by SHA-256); inside the gzip, where those pictures sit in each. Reading
-// puts them back, and takes the plain copy alone if anything about the side copy is off: no match, cut short (gzip
+// first line names the plain copy it was made against, by SHA-256 and by the file itself (inode and modified time,
+// new with every write, as each goes through a rename): a plain copy written again with the same bytes, as after an
+// undo, is a newer one, and a side copy made against the one before never reads with it. Inside the gzip, where those
+// pictures sit in each. Reading puts them back, and takes the plain copy alone if anything about the side copy is off: no match, cut short (gzip
 // checks its own length and CRC), damaged, or from somewhere else. Each file goes through a temp file and a rename,
 // so a crash mid-write keeps the last good one; only the newest copy waits while one is written.
 const crypto = require('node:crypto');
@@ -18,7 +20,7 @@ const zlib = require('node:zlib');
 const { promisify } = require('node:util');
 
 const gzip = promisify(zlib.gzip);
-const MAGIC = 'falcon-recovery-gz 1';
+const MAGIC = 'falcon-recovery-gz 2';
 // the plain copy is what an older Falcon, or a damaged side copy, comes back to: never let it fall further behind
 const PLAIN_EVERY_MS = 10 * 60_000;
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -35,13 +37,17 @@ function mediaRange(media, length) {
   return Number.isInteger(s) && Number.isInteger(e) && s >= 0 && s <= e && e <= length ? [s, e] : [length, length];
 }
 
+/** Which plain copy this is: its bytes, and the file they were written as. */
+const plainId = (bytes, st) => `${sha(bytes)} ${st.ino}:${st.mtimeNs}`;
 /** The copy in `p` (with its side copy, when that one belongs to it), as text. Throws when there's no file. */
 function readCopy(p) {
-  const plain = fsSync.readFileSync(p);
+  const fd = fsSync.openSync(p, 'r');
+  let plain, st;
+  try { st = fsSync.fstatSync(fd, { bigint: true }); plain = fsSync.readFileSync(fd); } finally { fsSync.closeSync(fd); }
   try {
     const side = fsSync.readFileSync(sideOf(p));
     const nl = side.indexOf(10);
-    if (nl < 0 || side.subarray(0, nl).toString('latin1') !== `${MAGIC} ${sha(plain)}`) return plain.toString('utf8');
+    if (nl < 0 || side.subarray(0, nl).toString('latin1') !== `${MAGIC} ${plainId(plain, st)}`) return plain.toString('utf8');
     const inner = zlib.gunzipSync(side.subarray(nl + 1)); // its own length and CRC checked, the picture places with it
     const nl2 = inner.indexOf(10);
     const [from, to, at, more] = inner.subarray(0, Math.max(nl2, 0)).toString('latin1').split(' ').map(Number);
@@ -68,12 +74,15 @@ function recoveryStore(dir) {
     const age = base ? Date.now() - base.at : 0, fresh = age >= 0 && age < PLAIN_EVERY_MS; // (a clock set back: no telling)
     if (base && fresh && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) {
       const z = await gzip(Buffer.concat([Buffer.from(`${base.from} ${base.to} ${s}\n`, 'latin1'), bytes.subarray(0, s), bytes.subarray(e)]), { level: 1 });
-      await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${base.sha}\n`, 'latin1'), z]));
+      await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${base.id}\n`, 'latin1'), z]));
       return;
     }
+    q.base = null; // until the new plain copy is known to be in place
     await replace(p, bytes);
-    q.base = typeof op.shape === 'string' ? { at: Date.now(), sha: sha(bytes), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
-    await fs.rm(sideOf(p), { force: true }).catch(() => {}); // left behind, it names the copy before and is never read
+    const st = await fs.stat(p, { bigint: true });
+    q.base = typeof op.shape === 'string' ? { at: Date.now(), id: plainId(bytes, st), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
+    // left behind (a crash first, or it can't be removed), it names the file this one replaced, so it's never read with it
+    await fs.rm(sideOf(p), { force: true }).catch(() => {});
   }
 
   return {

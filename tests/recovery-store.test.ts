@@ -3,6 +3,7 @@
 // read back as exactly a copy that was written, and anything off about the side copy must give the plain one.
 import { docxBytes, freshStorage, mountApp, unmountAll } from './app-harness'; // first: it puts the desktop bridge in place
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -195,6 +196,38 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
     expect(store.read('')).toBe('');
     expect(store.orphans('')).toEqual([dec.decode(other.bytes)]); // as main: read, though it can't be removed
     fs.chmodSync(dir, 0o755);
+  });
+
+  describe('a plain copy written again with the same bytes, as after an undo, is never shadowed by the side copy before it', () => {
+    // plain A, then B beside it, then back to A, written plain (the page going away): the answer is A
+    const states = () => { const r = rng(23); return { A: copyOf(r, 1, PICS[0]), B: copyOf(r, 2, PICS[0]) }; };
+    it('killed between writing the plain copy and removing the side copy', async () => {
+      for (const slot of ['', 'w2']) {
+        const dir = tmpDir(), store = recoveryStore(dir), p = store.file(slot), { A, B } = states();
+        await store.write(slot, A.bytes, { shape: 'S', media: A.media });
+        await store.write(slot, B.bytes, { shape: 'S', media: B.media });
+        const side = fs.readFileSync(`${p}.gz`);
+        await store.write(slot, A.bytes, { shape: 'S', media: A.media, final: true });
+        fs.writeFileSync(`${p}.gz`, side); // the kill came before the side copy went
+        const back = slot ? recoveryStore(dir).orphans('') : [recoveryStore(dir).read(slot)];
+        expect(back).toEqual([dec.decode(A.bytes)]);
+      }
+    });
+    it('when removing the side copy fails, again and again (A, B, A, B, A)', async () => {
+      const rm = fsp.rm;
+      fsp.rm = (async (target: fs.PathLike, opts?: fs.RmOptions) => { if (String(target).endsWith('.gz')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return rm(target, opts); }) as typeof fsp.rm;
+      try {
+        const dir = tmpDir(), store = recoveryStore(dir), { A, B } = states();
+        for (let round = 0; round < 3; round++) {
+          await store.write('', A.bytes, { shape: 'S', media: A.media, final: true });
+          expect(store.read('')).toBe(dec.decode(A.bytes));
+          await store.write('', B.bytes, { shape: 'S', media: B.media });
+          expect(store.read('')).toBe(dec.decode(B.bytes));
+        }
+        await store.write('', A.bytes, { shape: 'S', media: A.media, final: true });
+        expect(recoveryStore(dir).read('')).toBe(dec.decode(A.bytes));
+      } finally { fsp.rm = rm; }
+    });
   });
 
   it('only the newest copy waits; the ones it replaced report how it went, and one marked final stays final', async () => {

@@ -1,8 +1,9 @@
 // Real crashes for the desktop recovery files: a child process writes two windows' copies through the shipped code
 // (electron/recovery-store.cjs) and is killed with SIGKILL at random moments. Each relaunch must read back, for every
 // window, exactly a copy that was written, and no older than the newest the store said was on disk. Some runs make
-// the folder read-only partway, damage the side copy after the kill, or put back a stale one beside a newer plain copy;
-// every sixth is killed the moment a temp file shows.
+// the folder read-only partway, damage the side copy after the kill, or put back a stale one beside a newer plain copy,
+// are killed between an undo's plain copy (the same bytes as the one before) and its side copy going, or can't remove
+// side copies at all; every sixth is killed the moment a temp file shows.
 // RECOVERY_KILLS sets the number of kills (default 24); RECOVERY_FULL_DISK=1 adds runs on a nearly full disk image
 // (macOS, hdiutil).
 import { execFileSync, spawn } from 'node:child_process';
@@ -15,15 +16,16 @@ import { describe, expect, it } from 'vitest';
 
 const req = createRequire(import.meta.url);
 const { recoveryStore } = req('../electron/recovery-store.cjs');
-const { copyOf, whichCopy, SLOTS } = req('./recovery-crash-child.cjs') as {
+const { copyOf, undoOf, whichCopy, SLOTS } = req('./recovery-crash-child.cjs') as {
   copyOf: (seed: number, run: number, slot: string, k: number, big?: number) => { bytes: Buffer };
+  undoOf: (k: number) => number;
   whichCopy: (text: string) => { seed: number; run: number; slot: string; k: number } | null;
   SLOTS: string[];
 };
 const CHILD = req.resolve('./recovery-crash-child.cjs');
 const KILLS = Number(process.env.RECOVERY_KILLS) || 24;
-type Mode = 'plain' | 'readonly' | 'damage' | 'stale' | 'midwrite';
-const MODES: Mode[] = ['plain', 'plain', 'readonly', 'damage', 'stale'];
+type Mode = 'plain' | 'readonly' | 'damage' | 'stale' | 'midwrite' | 'between' | 'rmfail';
+const MODES: Mode[] = ['plain', 'plain', 'readonly', 'damage', 'stale', 'between', 'rmfail'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function rng(seed: number) {
   let s = seed >>> 0 || 1;
@@ -37,8 +39,11 @@ function landing(dir: string): string[] {
   for (const slot of SLOTS) {
     const p = fileOf(dir, slot);
     if (!fs.existsSync(`${p}.gz`) || !fs.existsSync(p)) continue;
-    const head = fs.readFileSync(`${p}.gz`).subarray(0, 120).toString('latin1').split('\n')[0];
-    if (!head.endsWith(crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'))) seen.push('stale side copy left');
+    const named = fs.readFileSync(`${p}.gz`).subarray(0, 200).toString('latin1').split('\n')[0].split(' ')[2];
+    const plain = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    if (fs.existsSync(path.join(dir, '..', 'between'))) seen.push('stopped beside a side copy made against the same bytes');
+    else if (named === plain) seen.push('side copy left beside the same bytes written again');
+    else seen.push('stale side copy left');
   }
   return seen.length ? seen : ['between writes'];
 }
@@ -49,7 +54,9 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
   const acks = path.join(base, 'acks'), failures = new Set<string>();
   for (let run = 1; run <= kills; run++) {
     const mode: Mode = run % 6 === 1 ? 'midwrite' : modes[Math.floor(r() * modes.length)]; // every sixth: killed as a temp file shows
-    const child = spawn(process.execPath, [CHILD, dir, String(seed), String(run), String(big)], { stdio: 'ignore' });
+    const between = path.join(base, 'between');
+    fs.rmSync(between, { force: true });
+    const child = spawn(process.execPath, [CHILD, dir, String(seed), String(run), String(big), mode], { stdio: 'ignore' });
     const exited = new Promise((res) => child.once('exit', res));
     const life = 60 + Math.floor(r() * 500);
     let snapshot: Buffer | null = null;
@@ -58,6 +65,9 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
     if (mode === 'midwrite') {
       const until = Date.now() + 10_000;
       while (Date.now() < until && !fs.readdirSync(dir).some((f) => f.endsWith('.tmp'))) await new Promise((res) => setImmediate(res));
+    } else if (mode === 'between' || mode === 'rmfail') { // till it stops beside a side copy made against the same bytes
+      const until = Date.now() + 10_000;
+      while (Date.now() < until && !fs.existsSync(between)) await sleep(1);
     } else await sleep(life * 0.5);
     child.kill('SIGKILL');
     await exited;
@@ -66,17 +76,22 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
     tally[mode] = (tally[mode] ?? 0) + 1;
 
     const acked = new Map<string, number>(), clears = new Map<string, number[]>(SLOTS.map((sl) => [sl, []]));
+    const undos = new Map<string, number[]>(SLOTS.map((sl) => [sl, []]));
     for (const line of fs.existsSync(acks) ? fs.readFileSync(acks, 'utf8').split('\n') : []) {
       const [ackRun, slot, k, failed] = line.split(' ');
       if (Number(ackRun) !== run) continue;
       if (!failed) tally['highest copy acknowledged'] = Math.max(tally['highest copy acknowledged'] ?? 0, Number(k));
       if (failed === 'clearing') clears.get(slot)!.push(Number(k));
+      else if (failed === 'undo') undos.get(slot)!.push(Number(k));
       else if (failed) failures.add(line); else acked.set(slot, Math.max(acked.get(slot) ?? 0, Number(k)));
     }
     const plainOf = (slot: string) => { try { return fs.readFileSync(fileOf(dir, slot), 'utf8'); } catch { return ''; } };
+    // stopped with a plain copy just written beside a side copy made against the same bytes: that plain copy is the newest
+    const stoppedAt = fs.existsSync(between) ? fs.readFileSync(between, 'utf8') : null, newestPlain = stoppedAt === null ? null : plainOf(stoppedAt);
     /** A copy written in this run, at or after the newest on disk, or what was there before if none was. */
     const check = (slot: string, text: string, where: string, newest = acked.get(slot) ?? 0) => {
       const why = `seed ${seed}, run ${run} (${mode}), window "${slot}", ${where}`;
+      if (slot === stoppedAt) expect(text === newestPlain, `${why}: read copy ${whichCopy(text)?.k}, not ${whichCopy(newestPlain!)?.k} just written`).toBe(true);
       if (text === '') { // a clearing sent at or after the newest copy on disk, or nothing yet
         const cleared = clears.get(slot)!.some((k) => k >= newest);
         expect(newest === 0 ? carried.get(slot) === '' || cleared : cleared, `${why}: nothing read, though copy ${newest} was acknowledged (before: ${whichCopy(carried.get(slot)!)?.k ?? 'none'})`).toBe(true);
@@ -86,7 +101,9 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
       expect(c, why).not.toBeNull();
       if (c!.run !== run) { expect(newest, why).toBe(0); expect(text, why).toBe(carried.get(slot)); return; }
       expect([c!.seed, c!.slot], why).toEqual([seed, slot]);
-      expect(c!.k, why).toBeGreaterThanOrEqual(newest);
+      // copy k itself, or an undo back to it sent at or after the newest on disk
+      const undone = undos.get(slot)!.some((u) => u >= newest && undoOf(u) === c!.k);
+      expect(c!.k >= newest || undone, `${why}: copy ${c!.k} read, though copy ${newest} was acknowledged`).toBe(true);
       expect(text === copyOf(seed, run, slot, c!.k, big).bytes.toString('utf8'), `${why}: copy ${c!.k} read back changed`).toBe(true);
     };
 
