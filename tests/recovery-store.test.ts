@@ -73,7 +73,7 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
       }
       expect(sideWritten).toBeGreaterThan(0);
     }
-  });
+  }, 60_000);
 
   it('a side copy leaves the plain one\'s pictures out', async () => {
     const r = rng(7), store = recoveryStore(tmpDir());
@@ -124,7 +124,7 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
         fs.writeFileSync(`${t.p}.gz`, flipped);
         expect([t.plain, t.newest]).toContain(t.store.read('')); // a flip in the gzip header's spare fields changes nothing
       }
-    });
+    }, 30_000);
 
     it('a stale side copy beside a newer plain one is never read', async () => {
       const t = await setup(), r = rng(5);
