@@ -35,6 +35,7 @@ function marks(r: R): readonly Mark[] {
   if (r.chance(0.08)) add(M.bold.create());
   if (r.chance(0.05)) add(M.italic.create());
   if (r.chance(0.04)) add(M.color.create({ color: '#1F3864' }));
+  if (r.chance(0.05)) add(M.link.create({ href: 'https://example.com/' + r.int(3) }));
   return set;
 }
 
@@ -57,10 +58,11 @@ function inline(r: R, n: number): PMNode[] {
   return out;
 }
 
-/** `wide`: now and then a paragraph of 35 or more runs, as long cards have. */
+/** `wide`: now and then a paragraph of 35 or more runs, as long cards have, and the odd huge one. */
 function para(r: R, wide = false): PMNode {
   const style = r.chance(0.7) ? 'normal' : r.pick(PARA_STYLES);
-  return N.paragraph.create({ style }, r.chance(0.06) ? [] : inline(r, wide && r.chance(0.3) ? 35 + r.int(30) : 1 + r.int(9)));
+  const runs = wide && r.chance(0.02) ? 300 + r.int(200) : wide && r.chance(0.3) ? 35 + r.int(30) : 1 + r.int(9);
+  return N.paragraph.create({ style }, r.chance(0.06) ? [] : inline(r, runs));
 }
 
 /** `wide`: long paragraphs, and tables of 33 rows or more, so lookups inside a node with many children are exercised too. */
@@ -84,7 +86,8 @@ function points(doc: PMNode): number[] {
 }
 
 function randomSpans(r: R, doc: PMNode, n: number): Span[] {
-  const pts = points(doc), spans: Span[] = [];
+  const pts = points(doc), spans: Span[] = [], starts: number[] = [];
+  doc.forEach((_, pos) => { starts.push(pos); });
   for (let i = 0; i < n; i++) {
     const k = r.int(pts.length);
     const roll = r.next();
@@ -93,6 +96,8 @@ function randomSpans(r: R, doc: PMNode, n: number): Span[] {
     let from = pts[k], to = pts[Math.min(pts.length - 1, k + len)];
     if (spans.length && r.chance(0.2)) { const last = spans[spans.length - 1]; from = r.chance(0.5) ? last.to : last.to + 1; to = from + 1 + r.int(10); }
     if (r.chance(0.05)) { from = r.int(doc.content.size + 1); to = from + r.int(20); }
+    // from just before a paragraph or table into it, or across it
+    if (r.chance(0.08)) { from = Math.max(0, r.pick(starts) - r.int(3)); to = from + 1 + r.int(80); }
     spans.push({ from: Math.min(from, to), to: Math.min(doc.content.size, Math.max(from, to)) });
   }
   return spans;
@@ -120,7 +125,12 @@ export function runScenario(seed: number, opts: { size?: number; ops?: number; w
   let time = 1e9;
   const log: string[] = [JSON.stringify(settings)];
   const note = (what: string) => log.push(what + ' ' + JSON.stringify({ doc: state.doc.toJSON(), sel: state.selection.toJSON(), stored: state.storedMarks?.map((m) => m.toJSON()) ?? null }));
-  const dispatch = (tr: Transaction) => { state = state.apply(tr.setTime((time += 10000))); };
+  // every transaction, the plugins' appended ones (auto-bridge) included: its steps and how it maps positions
+  const dispatch = (tr: Transaction) => {
+    const { state: next, transactions } = state.applyTransaction(tr.setTime((time += 10000)));
+    for (const t of transactions) log.push('steps ' + JSON.stringify(t.steps.map((st) => st.toJSON())) + ' maps ' + t.mapping.maps.map(String).join(';'));
+    state = next;
+  };
   const runCmd = (name: string, cmd: Command) => {
     let ok: boolean | string;
     try { ok = cmd(state, dispatch); } catch (e) { ok = 'threw ' + (e as Error).message; }
@@ -128,7 +138,7 @@ export function runScenario(seed: number, opts: { size?: number; ops?: number; w
     return ok === true;
   };
   const select = () => {
-    const kind = r.int(6);
+    const kind = r.int(8);
     if (kind === 0) {
       // Select Similar from a caret in some text
       const pts = points(state.doc);
@@ -155,9 +165,13 @@ export function runScenario(seed: number, opts: { size?: number; ops?: number; w
       const [s] = randomSpans(r, state.doc, 1);
       try { dispatch(state.tr.setSelection(TextSelection.create(state.doc, s.from, Math.min(state.doc.content.size, s.to + 40)))); } catch { /* a node position */ }
       runCmd('similar-in', selectSimilar);
-    } else {
+    } else if (kind === 5) {
       dispatch(state.tr.setSelection(MultiSelection.create(state.doc, randomSpans(r, state.doc, 1 + r.int(3)))));
       note('few');
+    } else {
+      // more stretches than an ordinary selection has: past where the lookups go by halves
+      dispatch(state.tr.setSelection(MultiSelection.create(state.doc, randomSpans(r, state.doc, 65 + r.int(250)))));
+      note('many');
     }
   };
   const fakeView = { get state() { return state; }, dispatch };

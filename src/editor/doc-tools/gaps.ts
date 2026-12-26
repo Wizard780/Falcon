@@ -7,7 +7,7 @@ import { spansOf, type Span } from '../multi';
 import { isReading } from '../read';
 import { readSetting, type SettingSpec } from '../tools';
 import { bulkMarks, isMarkStep, markOps, type MarkEdit } from '../bulk-marks';
-import { nodesBetween, resolve, textBetween } from '../locate';
+import { lookupsFor, viaProseMirror, type Lookups } from '../locate';
 
 const M = schema.marks;
 
@@ -31,17 +31,17 @@ const GAP_RE_SPACE = new RegExp(`([${WORD}])([ ]+)(?=[${WORD}])`, 'gu');
 const GAP_RE_BOTH = new RegExp(`([${WORD}])([.,;:?()! ]+)(?=[${WORD}])`, 'gu');
 const isWordChar = (c: string) => WORD_CHAR_RE.test(c);
 const gapChars = () => (readSetting(gapClassSetting) === 'space' ? ' ' : '.,;:?()! ');
-const charAt = (doc: PMNode, pos: number) => textBetween(doc, pos, pos + 1, '\n', '\n');
-const isPunct = (doc: PMNode, pos: number) => { const c = charAt(doc, pos); return !!c && !isWordChar(c) && !/\s/.test(c); };
+const charAt = (doc: PMNode, pos: number, L: Lookups = viaProseMirror) => L.textBetween(doc, pos, pos + 1, '\n', '\n');
+const isPunct = (doc: PMNode, pos: number, L: Lookups) => { const c = charAt(doc, pos, L); return !!c && !isWordChar(c) && !/\s/.test(c); };
 
 /** `inside`: the marks of each run the gap covers. */
 type Gap = { from: number; to: number; left: PMNode; right: PMNode; inside: (readonly Mark[])[] };
 
 /** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). Paragraphs wholly inside `skip` are passed over,
  *  and so is a gap in the middle of one run: it already matches both sides. */
-function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, skip?: Span) {
+function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, skip?: Span, L: Lookups = viaProseMirror) {
   const re = readSetting(gapClassSetting) === 'space' ? GAP_RE_SPACE : GAP_RE_BOTH;
-  nodesBetween(doc, from, to, (para, pos) => {
+  L.nodesBetween(doc, from, to, (para, pos) => {
     if (!para.isTextblock) return true;
     if (para.attrs.style !== 'normal') return false;
     const start = pos + 1;
@@ -63,9 +63,9 @@ function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, sk
 }
 
 const ptOf = (n: PMNode) => M.size.isInSet(n.marks)?.attrs.pt ?? (M.cite.isInSet(n.marks) ? 13 : 11);
-const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType) => {
+const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType, L: Lookups) => {
   let all = to > from;
-  nodesBetween(doc, from, to, (n) => { if (n.isText && !type.isInSet(n.marks)) all = false; return all; });
+  L.nodesBetween(doc, from, to, (n) => { if (n.isText && !type.isInSet(n.marks)) all = false; return all; });
   return all;
 };
 
@@ -77,7 +77,7 @@ const fullyHas = (doc: PMNode, from: number, to: number, type: MarkType) => {
  * `underlined`: where this pass has already underlined a gap, by its start. Two selected words side by side share the
  * gap between them, and the second look has to see what the first one did.
  */
-function fixGap(doc: PMNode, edits: MarkEdit[], g: Gap, o: { auto: boolean; named: boolean; mod?: Span; strip?: Span; underlined?: Map<number, Span> }) {
+function fixGap(doc: PMNode, edits: MarkEdit[], g: Gap, o: { auto: boolean; named: boolean; mod?: Span; strip?: Span; underlined?: Map<number, Span>; L?: Lookups }) {
   const mod = o.mod ?? g, strip = o.strip ?? mod;
   if (mod.from >= mod.to) return;
   const L = g.left.marks, R = g.right.marks;
@@ -90,7 +90,7 @@ function fixGap(doc: PMNode, edits: MarkEdit[], g: Gap, o: { auto: boolean; name
     // Emphasis on both sides keeps a continuous emphasized phrase whole. Otherwise two read words are joined
     // with underline: always when applying a format (the read-aloud join), and for mixed underline/emphasis by hand.
     const before = o.underlined?.get(g.from), over = !!before && before.from < mod.to && before.to > mod.from;
-    if (ee && (!o.auto || (!over && fullyHas(doc, mod.from, mod.to, M.emphasis)))) { add.push(M.emphasis.create()); bridgedNamed = true; }
+    if (ee && (!o.auto || (!over && fullyHas(doc, mod.from, mod.to, M.emphasis, o.L ?? viaProseMirror)))) { add.push(M.emphasis.create()); bridgedNamed = true; }
     else if (lu && ru) { add.push(M.underline.create()); bridgedNamed = true; o.underlined?.set(g.from, mod); }
     else off.push(M.underline, M.emphasis);
     const cite = both(M.cite);
@@ -123,8 +123,8 @@ export const scopeOf = (state: EditorState): Span[] => {
 /** Doc menu: Fix Formatting Gaps, Verbatim's macro widened to every formatting family, over the selection or the whole document. */
 export const fixFormattingGaps: Command = (state, dispatch) => {
   if (isReading(state)) return false;
-  const edits: MarkEdit[] = [];
-  for (const r of scopeOf(state)) eachGap(state.doc, r.from, r.to, (g) => fixGap(state.doc, edits, g, { auto: false, named: true }));
+  const edits: MarkEdit[] = [], scope = scopeOf(state), L = lookupsFor(scope.length);
+  for (const r of scope) eachGap(state.doc, r.from, r.to, (g) => fixGap(state.doc, edits, g, { auto: false, named: true, L }), undefined, L);
   const tr = bulkMarks(state.tr, edits);
   if (!tr.docChanged) return false;
   dispatch?.(tr.setMeta(NO_BRIDGE, true));
@@ -132,11 +132,11 @@ export const fixFormattingGaps: Command = (state, dispatch) => {
 };
 
 /** What a formatting command just acted on: the selection (minus edge spaces, as the commands trim them), else the word at the cursor. */
-function operatingRanges(old: EditorState, tr: Transaction): Span[] {
+function operatingRanges(old: EditorState, tr: Transaction, L: Lookups): Span[] {
   const doc = old.doc;
   const out = spansOf(old.selection).map(({ from, to }) => {
-    while (from < to && /\s/.test(charAt(doc, from) || 'x')) from++;
-    while (to > from && /\s/.test(charAt(doc, to - 1) || 'x')) to--;
+    while (from < to && /\s/.test(charAt(doc, from, L) || 'x')) from++;
+    while (to > from && /\s/.test(charAt(doc, to - 1, L) || 'x')) to--;
     return { from, to };
   }).filter((r) => r.to > r.from);
   if (out.length) return out;
@@ -147,9 +147,9 @@ function operatingRanges(old: EditorState, tr: Transaction): Span[] {
 }
 
 /** Widen r by the gap on each side and the word character past it, inside the paragraph. */
-function withNeighbors(doc: PMNode, r: Span): Span {
-  const gap = gapChars(), isGap = (p: number) => gap.includes(charAt(doc, p) || 'x');
-  const lo = resolve(doc, r.from).start(), hi = resolve(doc, r.to).end();
+function withNeighbors(doc: PMNode, r: Span, L: Lookups): Span {
+  const gap = gapChars(), isGap = (p: number) => gap.includes(charAt(doc, p, L) || 'x');
+  const lo = L.resolve(doc, r.from).start(), hi = L.resolve(doc, r.to).end();
   let from = r.from, to = r.to;
   while (from > lo && isGap(from - 1)) from--;
   if (from > lo) from--;
@@ -162,20 +162,20 @@ function withNeighbors(doc: PMNode, r: Span): Span {
  * Punctuation the user selected with the word keeps what the command gave it ("plan." with its period).
  * A selection that starts with punctuation and runs on into the next word keeps the space after it too.
  */
-function writable(doc: PMNode, g: Gap, r: Span): Span {
+function writable(doc: PMNode, g: Gap, r: Span, L: Lookups): Span {
   const inSel = (p: number) => p >= r.from && p < r.to;
   let from = g.from, to = g.to;
-  while (from < to && inSel(from) && isPunct(doc, from)) from++;
+  while (from < to && inSel(from) && isPunct(doc, from, L)) from++;
   if (from > g.from && from < g.to && g.to <= r.to) from = g.to;
-  while (to > from && inSel(to - 1) && isPunct(doc, to - 1)) to--;
+  while (to > from && inSel(to - 1) && isPunct(doc, to - 1, L)) to--;
   return { from, to };
 }
 
 /** Punctuation stuck to the word outside the selection belongs to that word: a mark the bookends disagree on stays on it. */
-function strippable(doc: PMNode, g: Gap, mod: Span, r: Span): Span {
+function strippable(doc: PMNode, g: Gap, mod: Span, r: Span, L: Lookups): Span {
   let { from, to } = mod;
-  if (g.from - 1 < r.from) { let p = g.from; while (p < g.to && isPunct(doc, p)) p++; from = Math.max(from, p); }
-  if (g.to >= r.to) { let p = g.to; while (p > g.from && isPunct(doc, p - 1)) p--; to = Math.min(to, p); }
+  if (g.from - 1 < r.from) { let p = g.from; while (p < g.to && isPunct(doc, p, L)) p++; from = Math.max(from, p); }
+  if (g.to >= r.to) { let p = g.to; while (p > g.from && isPunct(doc, p - 1, L)) p--; to = Math.min(to, p); }
   return from < to ? { from, to } : { from: mod.from, to: mod.from };
 }
 
@@ -203,16 +203,16 @@ export const autoBridgePlugin = new Plugin({
       }
     }
     if (!bridged) return null;
-    const doc = state.doc, edits: MarkEdit[] = [], underlined = new Map<number, Span>();
-    for (const r of operatingRanges(old, tr)) {
+    const doc = state.doc, edits: MarkEdit[] = [], underlined = new Map<number, Span>(), L = lookupsFor(spansOf(old.selection).length);
+    for (const r of operatingRanges(old, tr, L)) {
       // only spaces or punctuation were picked: that was deliberate, leave it
-      if (!WORD_CHAR_RE.test(textBetween(doc, r.from, r.to, ' ', ' '))) continue;
-      const near = withNeighbors(doc, r);
+      if (!WORD_CHAR_RE.test(L.textBetween(doc, r.from, r.to, ' ', ' '))) continue;
+      const near = withNeighbors(doc, r, L);
       eachGap(doc, near.from, near.to, (g) => {
         if (g.from - 1 >= r.from && g.to < r.to) return;
-        const mod = writable(doc, g, r);
-        fixGap(doc, edits, g, { auto: true, named, mod, strip: strippable(doc, g, mod, r), underlined });
-      }, r);
+        const mod = writable(doc, g, r, L);
+        fixGap(doc, edits, g, { auto: true, named, mod, strip: strippable(doc, g, mod, r, L), underlined, L });
+      }, r, L);
     }
     const out = bulkMarks(state.tr, edits);
     return out.docChanged ? out.setMeta(NO_BRIDGE, true) : null;
