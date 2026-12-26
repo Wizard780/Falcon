@@ -74,11 +74,13 @@ jobs:
           # side by side, each in its own browser; any one failing fails the step
           node scripts/mouse.mjs falcon > "$RUNNER_TEMP/mouse.log" 2>&1 & mouse=$!
           node scripts/paste-word.mjs > "$RUNNER_TEMP/paste.log" 2>&1 & paste=$!
+          node scripts/ime-link.mjs > "$RUNNER_TEMP/ime.log" 2>&1 & ime=$!
           failed=0
           node scripts/probe.mjs falcon | tail -40 || failed=1
           wait "$mouse" || failed=1
           wait "$paste" || failed=1
-          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log"
+          wait "$ime" || failed=1
+          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log" "$RUNNER_TEMP/ime.log"
           exit "$failed"
 
   package:
