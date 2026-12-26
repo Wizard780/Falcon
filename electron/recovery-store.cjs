@@ -101,7 +101,7 @@ function recoveryStore(dir) {
     /** The slot's copy as text, '' when there's none. */
     read(slot) {
       const p = file(slot);
-      if (!fsSync.existsSync(p)) { fsSync.rmSync(sideOf(p), { force: true }); return ''; } // an older version cleared it
+      if (!fsSync.existsSync(p)) { try { fsSync.rmSync(sideOf(p), { force: true }); } catch { /* a folder that can't be written */ } return ''; } // an older version cleared it
       try { return readCopy(p); } catch { return ''; }
     },
     /** What closed or crashed windows left, read and then removed; side copies whose plain copy is gone go too. */
@@ -111,7 +111,7 @@ function recoveryStore(dir) {
       try { names = fsSync.readdirSync(dir); } catch { return out; }
       for (const f of names) {
         const p = path.join(dir, f);
-        if (/^recovery-.+\.json\.gz$/.test(f) && f !== `${ownName}.gz` && !names.includes(f.slice(0, -3))) { fsSync.rmSync(p, { force: true }); continue; }
+        if (/^recovery-.+\.json\.gz$/.test(f) && f !== `${ownName}.gz` && !names.includes(f.slice(0, -3))) { try { fsSync.rmSync(p, { force: true }); } catch { /* can't: it's never read */ } continue; }
         if (!/^recovery-.+\.json$/.test(f) || f === ownName) continue;
         try {
           out.push(readCopy(p));

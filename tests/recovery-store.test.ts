@@ -159,7 +159,7 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
     const e = copyOf(r, 5, PICS[0]); // the old pictures again: a side copy against the plain one still on disk
     expect(await store.write('', e.bytes, { shape: 'A', media: e.media })).toBe(true);
     expect(store.read('')).toBe(dec.decode(e.bytes));
-    if (process.getuid?.() !== 0) { // a folder that can't be written
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) { // a folder that can't be written (not on Windows, nor as root)
       fs.chmodSync(dir, 0o555);
       const f = copyOf(r, 6, PICS[2]);
       expect(await store.write('', f.bytes, { shape: 'B', media: f.media })).toBe(false);
@@ -168,6 +168,18 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
       expect(await store.write('', f.bytes, { shape: 'B', media: f.media })).toBe(true);
       expect(store.read('')).toBe(dec.decode(f.bytes));
     }
+  });
+
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('in a folder that can\'t be written, reading and the orphan pickup still answer', async () => {
+    const r = rng(19), dir = tmpDir(), store = recoveryStore(dir);
+    const other = copyOf(r, 1, PICS[0]);
+    await store.write('w2', other.bytes, { shape: 'A', media: other.media });
+    fs.writeFileSync(path.join(dir, 'recovery.json.gz'), 'its plain copy cleared by an older version');
+    fs.writeFileSync(path.join(dir, 'recovery-gone.json.gz'), 'likewise');
+    fs.chmodSync(dir, 0o555);
+    expect(store.read('')).toBe('');
+    expect(store.orphans('')).toEqual([dec.decode(other.bytes)]); // as main: read, though it can't be removed
+    fs.chmodSync(dir, 0o755);
   });
 
   it('only the newest copy waits; the ones it replaced report how it went, and one marked final stays final', async () => {
@@ -261,6 +273,18 @@ describe('the app keeps its copies through the desktop files', () => {
     };
     return { store, bridge, settled: async () => { await Promise.all(writes); await store.drain(); } };
   };
+
+  it('as scripts/electron-recovery.mjs checks it: a word typed into a file just opened is in the plain copy itself', async () => {
+    await freshStorage();
+    const dir = tmpDir(), { store, bridge, settled } = desktop(await docxBytes(...BIG), dir);
+    const app = await mountApp(bridge);
+    await app.menu('open', 300);
+    await app.type('CRASHPROOF ');
+    await app.act(() => {}, 2000);
+    await settled();
+    expect(fs.readFileSync(store.file(''), 'utf8')).toContain('CRASHPROOF');
+    await unmountAll();
+  }, 30000);
 
   it('typing pauses go beside the plain copy; saving or the page going away writes it plain; a crash brings it back', async () => {
     await freshStorage();
