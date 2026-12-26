@@ -109,6 +109,61 @@ describe('wiki search when openCaselist stalls after the headers', () => {
     expect((r as { v: { stopped: boolean } }).v.stopped).toBe(true);
   });
 
+  it('a reply that keeps trickling in for far longer than the limit still works', async () => {
+    const body = JSON.stringify(ROWS);
+    const pieces = 20;
+    const step = Math.ceil(body.length / pieces);
+    handler = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      let at = 0;
+      const tick = () => {
+        if (res.destroyed) return;
+        res.write(body.slice(at, at + step));
+        at += step;
+        if (at < body.length) setTimeout(tick, LIMIT_MS / 4);
+        else res.end();
+      };
+      tick();
+    }; // 20 pieces, one every quarter limit: about 5 limits in all
+    const t0 = Date.now();
+    const r = await search();
+    expect(Date.now() - t0).toBeGreaterThan(LIMIT_MS * 3);
+    expect(r.hits).toHaveLength(ROWS.length);
+    expect(r.hits[ROWS.length - 1].path).toBe(ROWS[ROWS.length - 1].download_path);
+  });
+
+  it('a reply that goes silent after several pieces fails about one limit after its last byte', async () => {
+    const body = JSON.stringify(ROWS);
+    let lastByte = 0;
+    handler = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      let n = 0;
+      const tick = () => {
+        if (res.destroyed) return;
+        res.write(body.slice(n * 50, n * 50 + 50));
+        lastByte = Date.now();
+        if (++n < 8) setTimeout(tick, LIMIT_MS / 3); // 8 pieces over more than 2 limits, then silence
+      };
+      tick();
+    };
+    const r = await within(search(), LIMIT_MS * 10);
+    expect(r).not.toBe('still waiting');
+    const after = Date.now() - lastByte;
+    expect(after).toBeGreaterThanOrEqual(LIMIT_MS - 20);
+    expect(after).toBeLessThan(LIMIT_MS * 2);
+    expect(formatError((r as { e: Error }).e).error).toBe('request_failed');
+  });
+
+  it('a search that never gets a reply fails at the limit', async () => {
+    handler = () => {}; // never answers
+    const t0 = Date.now();
+    const r = await within(search(), LIMIT_MS * 6);
+    expect(r).not.toBe('still waiting');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(LIMIT_MS - 20);
+    expect(Date.now() - t0).toBeLessThan(LIMIT_MS * 2);
+    expect(formatError((r as { e: Error }).e).error).toBe('request_failed');
+  });
+
   it('a reply that arrives slowly but within the limit still works', async () => {
     handler = (_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
