@@ -200,6 +200,7 @@ function newStep(b: Binding) {
 const isHistory = (p: Plugin) => (p as unknown as { key: string }).key.startsWith('history$');
 const isLive = (p: Plugin) => LIVE_KEYS.some((k) => (p as unknown as { key: string }).key.startsWith(k));
 const LIVE_KEYS = ['loro-sync$', 'loro-undo$', 'loro-ephemeral-cursor$', 'falcon-live$', 'falcon-live-settle$', 'falcon-live-step$'];
+const CARETS = 'loro-ephemeral-cursor$'; // the carets plugin's key (the binding doesn't export it)
 const SETTLE = new PluginKey('falcon-live-settle'), ATTACHED = new PluginKey('falcon-live'), NEW_STEP = new PluginKey('falcon-live-step');
 
 /** A remote caret: a thin bar in their color, their name on hover. No label riding along the text. */
@@ -393,8 +394,9 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
         quick = null;
         attach();
         b.shown?.(true, null);
-        // what the binding's attach also did by dispatching: the carets plugin hears of it and sends this peer's caret again
-        setTimeout(() => { if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta(ATTACHED, true)); }, 0);
+        // the others' carets drawn again (they moved, or left, while the tab was away: the plugin wasn't listening), and
+        // this peer's own sent again, as the binding's attach did by dispatching
+        setTimeout(() => { if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta(CARETS, { presenceUpdated: true })); }, 0);
       }
       return {
         update: () => {
@@ -459,7 +461,9 @@ function listen(view: EditorView, b: Binding, synced: (state: EditorState) => vo
     const tr = remoteTr(view.state, b, event);
     if (!tr) return;
     repaired = false;
+    const before = view.state;
     view.dispatch(tr);
+    if (view.state === before) return; // turned away (a span an AI cite holds): the doc isn't Loro's, nothing to write back
     wroteBack(view.state, b);
     // the doc is Loro's now, repairs included; not after an undo, when the binding writes back nothing (a clash settled)
     if (!loroUndoPluginKey.getState(view.state)?.isUndoing.current) synced(view.state);

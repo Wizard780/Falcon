@@ -2,7 +2,7 @@
 // are kept (no rebuild from Loro); otherwise the binding rebuilds as before. Either way both peers, both Loro docs and
 // a fresh rebuild from Loro (what the full rebuild would show) end up the same.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextSelection, type EditorState } from 'prosemirror-state';
+import { Plugin, TextSelection, type EditorState } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { Fragment, type Node as PMNode } from 'prosemirror-model';
 import { LoroDoc, LoroMap, LoroText } from 'loro-crdt';
@@ -11,7 +11,7 @@ import { insertIntoSpeech } from '../src/editor/speech';
 import { createState, createView, swapState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
 import { redo, undo } from '../src/editor/live-hooks';
-import { applyRemote, docOf, liveState, localState, newBinding, seed, type Binding } from '../src/collab/live-doc';
+import { applyRemote, docOf, liveState, localState, newBinding, peerHeading, seed, type Binding } from '../src/collab/live-doc';
 
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -36,12 +36,13 @@ type Side = { b: Binding; view: EditorView; out: Uint8Array[]; stored: EditorSta
 const views: EditorView[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const v of views.splice(0)) if (!v.isDestroyed) v.destroy(); document.body.innerHTML = ''; });
 
-function mount(b: Binding, doc: PMNode, name: string, follow: boolean): Side {
+function mount(b: Binding, doc: PMNode, name: string, follow: boolean, extra: Plugin[] = []): Side {
   const out: Uint8Array[] = [];
   b.doc.subscribeLocalUpdates((u) => out.push(u));
   const el = document.createElement('div');
   document.body.append(el);
-  const view = createView(el, () => {}, liveState(createState(doc), b, { name, color: '#3b82f6' }));
+  const base = createState(doc);
+  const view = createView(el, () => {}, liveState(base.reconfigure({ plugins: [...base.plugins, ...extra] }), b, { name, color: '#3b82f6' }));
   views.push(view);
   const s: Side = { b, view, out, stored: null, off: null, other: createState(schema.node('doc', null, [P('tag', 'Another file')])) };
   if (follow) b.shown = (shown, last) => { // ui/Live.tsx follow
@@ -52,10 +53,10 @@ function mount(b: Binding, doc: PMNode, name: string, follow: boolean): Side {
   };
   return s;
 }
-async function pair(doc: PMNode, follow = true) {
+async function pair(doc: PMNode, follow = true, extra: Plugin[] = []) {
   const hb = newBinding(); hb.doc.setPeerId(1n); seed(hb, doc);
   const jb = newBinding(); jb.doc.setPeerId(2n); jb.doc.import(hb.doc.export({ mode: 'snapshot' }));
-  const A = mount(hb, doc, 'Avery', false), B = mount(jb, docOf(jb)!, 'Blake', follow);
+  const A = mount(hb, doc, 'Avery', false), B = mount(jb, docOf(jb)!, 'Blake', follow, extra);
   await tick();
   await flush(A, B);
   return { A, B };
@@ -176,6 +177,45 @@ describe('a live doc shown again', () => {
     await flush(A, B);
     same(A, B);
     expect(JSON.stringify(B.b.doc.toJSON())).not.toContain('"nodeName":42');
+  });
+
+  it("a remote change the editor turns away (as an AI cite's held span does) isn't taken as synced: back, it's rebuilt", async () => {
+    let hold = false;
+    const holder = new Plugin({ filterTransaction: (tr) => !hold || !tr.docChanged });
+    const { A, B } = await pair(doc0(10), true, [holder]);
+    hold = true;
+    A.view.dispatch(A.view.state.tr.insertText('held off ', 3));
+    await flush(A, B);
+    expect(B.view.state.doc.textContent).not.toContain('held off'); // turned away while the span is held
+    hold = false;
+    away(B);
+    back(B);
+    await tick();
+    await flush(A, B);
+    same(A, B);
+    expect(B.view.state.doc.textContent).toContain('held off');
+  });
+
+  it("others' carets that moved, or went, while the tab was away are drawn where they are now", async () => {
+    const { A, B } = await pair(doc0(12));
+    A.view.hasFocus = () => true; // the binding sends a caret only from a focused editor, and jsdom's never is
+    const avery = () => Object.keys(A.b.presence.getAll())[0];
+    const put = (para: number) => { let p = 0; for (let k = 0; k < para; k++) p += A.view.state.doc.child(k).nodeSize; A.view.dispatch(A.view.state.tr.setSelection(TextSelection.create(A.view.state.doc, p + 3))); B.b.presence.apply(A.b.presence.encodeAll()); };
+    put(1);
+    await tick();
+    expect(peerHeading(B.view.state, avery())).toMatch(/^Paragraph 0 /);
+    away(B);
+    put(9);
+    back(B);
+    await tick();
+    expect(peerHeading(B.view.state, avery())).toMatch(/^Paragraph 8 /);
+    const carets = () => (B.view.state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!.getState(B.view.state) as { find(): unknown[] }).find().length;
+    expect(carets()).toBeGreaterThan(0);
+    away(B);
+    B.b.presence.delete(avery() as `${number}`); // Avery left
+    back(B);
+    await tick();
+    expect(carets()).toBe(0);
   });
 
   it('an older state of the doc shown again (not the one Loro matched) takes the rebuild', async () => {
