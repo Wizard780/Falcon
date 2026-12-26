@@ -94,7 +94,7 @@ describe('a preview shows only the session’s doc', { timeout: 20_000 }, () => 
 });
 
 /** A: own doc with PRIVATE TEXT selected; a session hosted outside the App with a PUBLIC CARD; the App joins it and shows the preview */
-async function previewShowing(bridge: Record<string, unknown> = {}) {
+async function previewShowing(bridge: Record<string, unknown> = {}, before?: (app: Awaited<ReturnType<typeof mountApp>>) => Promise<void>) {
   relay = fakeRooms();
   const collab = await import('../src/collab/service');
   const { liveActions } = await import('../src/collab/live-store');
@@ -114,13 +114,34 @@ async function previewShowing(bridge: Record<string, unknown> = {}) {
   o.answerNow = (...a) => { setTimeout(() => now(...a), 1500); }; // the live doc comes a moment after the preview
   vi.spyOn(collab, 'starred').mockReturnValue({ name: 'Mock recipient', code: 'mock', starred: true } as never);
   vi.spyOn(collab, 'current').mockReturnValue({ ...collab.current(), status: 'ready' });
+  await before?.(app);
   await app.act(() => liveActions.join!({ invite: s.invite(), id: 'x' } as never), 300);
   const preview = () => document.querySelector('.f-live-preview');
-  expect(preview()?.textContent).toContain('PUBLIC CARD');
+  if (!before) expect(preview()?.textContent).toContain('PUBLIC CARD');
   const hidden = v.state.doc;
   const sentText = () => sent.mock.calls.map((c) => { const f = c[1] as unknown as { size: number; textBetween: (a: number, b: number) => string }; return f.textBetween(0, f.size); });
   return { app, v, hidden, preview, sentText, sc };
 }
+
+describe('no preview goes up over something that has their keys and clicks', { timeout: 20_000 }, () => {
+  it('joined from the Sharing dialog, which stays open: no preview, and its Close works on the first click', async () => {
+    const { app, preview } = await previewShowing({}, async (a) => { await a.click(document.querySelector('.share-b') as HTMLElement); });
+    const close = () => [...document.querySelectorAll('button')].find((x) => x.textContent?.trim() === 'Close' && x.closest('.cf-back'));
+    expect(close()).toBeTruthy();
+    await tick(400);
+    expect(preview()).toBeNull();
+    await app.click(close()!);
+    expect(close()).toBeUndefined();
+  });
+
+  it('a field outside the editor has the keys (a search box): no preview, so nothing typed there is held', async () => {
+    let field: HTMLInputElement | undefined;
+    const { preview } = await previewShowing({}, async () => { field = document.createElement('input'); document.body.append(field); field.focus(); });
+    await tick(400);
+    expect(preview()).toBeNull();
+    field!.remove();
+  });
+});
 
 describe('while a preview shows, nothing reaches the doc hidden under it', { timeout: 20_000 }, () => {
   it('the starred-recipient shortcut sends nothing, and only takes the preview away', async () => {

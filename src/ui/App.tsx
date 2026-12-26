@@ -1863,10 +1863,12 @@ export function App() {
     openPanel: () => setShareTab('live'),
     busy: () => !!locked(),
     // the main editor's scroller, for a joiner's preview to show in while the live doc comes in; null when something else
-    // shows there (Home, SpeechDrop, files joined side by side)
+    // shows there (Home, SpeechDrop, files joined side by side), or something else has their keys and clicks: a dialog (the
+    // Sharing one they joined from too) or a field (the preview holds every key and click while it shows)
     previewBox: () => {
-      const sc = mainScroll.current;
-      return sc?.isConnected && !homeRef.current && !sdOnRef.current && !panes.current.size && scrollRef.current === sc && sc.getBoundingClientRect().width > 0 ? sc : null;
+      const sc = mainScroll.current, at = document.activeElement;
+      const field = at instanceof HTMLElement && !sc?.contains(at) && (at.isContentEditable || at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement);
+      return sc?.isConnected && !homeRef.current && !sdOnRef.current && !panes.current.size && scrollRef.current === sc && sc.getBoundingClientRect().width > 0 && !locked() && !field ? sc : null;
     },
   });
   liveClosed.current = live.closed;
