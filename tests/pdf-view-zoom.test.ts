@@ -33,7 +33,7 @@ const colHeight = () => pagesEls().reduce((y, p) => y + parseFloat(p.style.heigh
 const rect = (top: number, h: number, w = W) => ({ top, bottom: top + h, left: 0, right: w, width: w, height: h, x: 0, y: top, toJSON() {} }) as DOMRect;
 beforeAll(() => {
   const proto = HTMLElement.prototype;
-  Object.defineProperty(proto, 'scrollTop', { configurable: true, get() { return scrolls.get(this) ?? 0; }, set(v: number) { scrolls.set(this, Math.max(0, v)); } });
+  Object.defineProperty(proto, 'scrollTop', { configurable: true, get() { return scrolls.get(this) ?? 0; }, set(v: number) { const was = scrolls.get(this) ?? 0; scrolls.set(this, Math.max(0, v)); if (scrolls.get(this) !== was) setTimeout(() => this.dispatchEvent(new Event('scroll')), 0); } }); // as a browser fires scroll, before the next frame
   Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return this.classList.contains('pv-scroll') ? H : 0; } });
   Object.defineProperty(proto, 'clientWidth', { configurable: true, get() { return this.classList.contains('pv-scroll') ? W : 0; } });
   Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return this.classList.contains('pv-scroll') ? colHeight() : 0; } });
@@ -79,7 +79,7 @@ describe('PdfView zoom', () => {
     return {
       act, sc,
       click: (label: string) => act(async () => { document.querySelector<HTMLElement>(`.pv-bar [aria-label="${label}"]`)!.click(); await tick(); }),
-      scrollTo: (n: number) => act(async () => { sc.scrollTop = pageTop(pagesEls()[n - 1]); sc.dispatchEvent(new Event('scroll')); await tick(); }),
+      scrollTo: (n: number) => act(async () => { sc.scrollTop = pageTop(pagesEls()[n - 1]); await tick(); }),
       scales: () => pagesEls().map(textScale),
       pct: () => parseInt(document.querySelector('.pv-pct')!.textContent!),
     };
@@ -110,6 +110,41 @@ describe('PdfView zoom', () => {
     expect(v.scales().filter((s) => s === z2).length).toBeLessThanOrEqual(4);
     expect(near(v.scales()).every(([, s]) => s === z2)).toBe(true);
   });
+
+  it('random zooms, scrolls and Finds: page boxes always at the zoom showing, as before; text too, near the window', async () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+    for (let run = 0; run < 8; run++) {
+      const v = await mount();
+      await v.click('Find');
+      const input = document.querySelector<HTMLInputElement>('.pv-find input')!;
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      for (let step = 0; step < 14; step++) {
+        const k = rnd(6);
+        let found = 0;
+        if (k === 0 || k === 1) await v.click('Zoom in');
+        else if (k === 2) await v.click('Zoom out');
+        else if (k === 3) await v.act(async () => { document.querySelector<HTMLElement>('.pv-pct')!.click(); await tick(); });
+        else if (k === 4) await v.scrollTo(1 + rnd(N));
+        else { found = 1 + rnd(N); await v.act(async () => { setValue.call(input, `marker-${found}-end`); input.dispatchEvent(new Event('input', { bubbles: true })); await tick(5); }); }
+        await v.act(async () => { await tick(5); }); // the next frame: the scroll event a jump queued has fired
+        const z = v.pct(), what = `run ${run} step ${step} (action ${k}) at ${z}%`;
+        // the page boxes: every one sized for the zoom showing, as the old code did
+        expect(pagesEls().every((p) => Math.abs(parseFloat(p.style.width) - 612 * z / 100 * 96 / 72) < 0.01), what).toBe(true);
+        // the text: every page in or within a window of the window at the zoom showing
+        const s = v.scales();
+        const stale = pagesEls().map((p, i) => [p.getBoundingClientRect(), s[i], i + 1] as const).filter(([r, sc]) => r.bottom > TOP - H && r.top < TOP + 2 * H && sc !== z);
+        expect(stale.map(([, , n]) => n), what).toEqual([]);
+        if (found) {
+          expect(s[found - 1], what).toBe(z);
+          const r = pagesEls()[found - 1].getBoundingClientRect();
+          expect(r.bottom > TOP && r.top < TOP + H, what).toBe(true);
+        }
+      }
+      await cleanup();
+      cleanup = async () => {};
+    }
+  }, 30000);
 
   it('Find measures a far hit at the zoom showing', async () => {
     const v = await mount();
