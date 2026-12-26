@@ -56,7 +56,7 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
     if (mode === 'readonly') { await sleep(Math.floor(life * r())); fs.chmodSync(dir, 0o555); }
     if (mode === 'stale') { await sleep(Math.floor(life * 0.6)); try { snapshot = fs.readFileSync(`${fileOf(dir, '')}.gz`); } catch { /* none yet */ } }
     if (mode === 'midwrite') {
-      const until = Date.now() + 2_000;
+      const until = Date.now() + 10_000;
       while (Date.now() < until && !fs.readdirSync(dir).some((f) => f.endsWith('.tmp'))) await new Promise((res) => setImmediate(res));
     } else await sleep(life * 0.5);
     child.kill('SIGKILL');
@@ -69,6 +69,7 @@ async function crashRuns(base: string, dir: string, kills: number, seed: number,
     for (const line of fs.existsSync(acks) ? fs.readFileSync(acks, 'utf8').split('\n') : []) {
       const [ackRun, slot, k, failed] = line.split(' ');
       if (Number(ackRun) !== run) continue;
+      if (!failed) tally['highest copy acknowledged'] = Math.max(tally['highest copy acknowledged'] ?? 0, Number(k));
       if (failed === 'clearing') clears.get(slot)!.push(Number(k));
       else if (failed) failures.add(line); else acked.set(slot, Math.max(acked.get(slot) ?? 0, Number(k)));
     }

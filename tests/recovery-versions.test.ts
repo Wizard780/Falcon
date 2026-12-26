@@ -1,6 +1,6 @@
 // The recovery files between this version and the one on main, each read by the other's own code: main's main-process
 // recovery handlers (its electron/main.cjs, run as written) and its page-side reader (its src/ui/recovery.ts). Needs
-// origin/main in the checkout, so it's skipped in CI's shallow one.
+// that commit in the checkout, so it's skipped in CI's shallow one.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -16,7 +16,9 @@ import { diskPieces, diskShape, packDisk, unpackList, type Backup } from '../src
 const req = createRequire(import.meta.url);
 const { recoveryStore } = req('../electron/recovery-store.cjs');
 const root = path.resolve(__dirname, '..');
-const fromMain = (file: string) => { try { return execFileSync('git', ['show', `origin/main:${file}`], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString(); } catch { return null; } };
+// main as it was before this change (08df3012), not origin/main, which holds this code once it's merged
+const MAIN = '08df301298bf78b3fcc3e1698d821006450be0f1';
+const fromMain = (file: string) => { try { return execFileSync('git', ['show', `${MAIN}:${file}`], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString(); } catch { return null; } };
 const mainCjs = fromMain('electron/main.cjs'), mainRecoveryTs = fromMain('src/ui/recovery.ts');
 
 /** Main's crash-recovery handlers, cut from its main.cjs as written, against `dir`. */
