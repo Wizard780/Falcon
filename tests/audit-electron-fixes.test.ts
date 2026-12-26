@@ -295,7 +295,7 @@ describe('EC-3: drain recovery + history queues on will-quit & recover orphan jo
   });
 });
 
-describe('crash recovery file: lines after a whole copy', () => {
+describe('crash recovery file: lines beside a whole copy', () => {
   const setup = async () => {
     const userData = makeTmpDir('falcon-reclines-');
     const h = loadMainHarness(userData);
@@ -303,38 +303,68 @@ describe('crash recovery file: lines after a whole copy', () => {
     const page = h.createdWins[0].webContents;
     let id = 100;
     const send = (channel: string, text: string, extra: Record<string, unknown>) => { const n = ++id; h.emitIpc('falcon:part', page, n, u8(text)); h.emitIpc(channel, page, { parts: n, ...extra }); };
-    const file = path.join(userData, 'recovery.json');
+    const file = path.join(userData, 'recovery.json'), lines = `${file}.lines`;
     const settle = () => new Promise((r) => setTimeout(r, 300));
     const failed = () => page.sent.filter((m) => m.channel === 'falcon:recovery-failed').map((m) => m.args[0]);
-    return { h, page, file, settle, failed, whole: (t: string, wid: string) => send('falcon:recovery-write', t, { id: wid }), line: (t: string, base: string, seq: number) => send('falcon:recovery-line', t, { base, seq }) };
+    /** What an older version reads (the copy alone), and what this one reads (copy, then lines). */
+    const copy = () => fs.readFileSync(file, 'utf8');
+    const read = () => { const e = { sender: page, returnValue: '' as unknown }; h.emitIpcEvent('falcon:recovery-read', e); return e.returnValue; };
+    return { h, page, file, lines, settle, failed, copy, read, userData, whole: (t: string, wid: string) => send('falcon:recovery-write', t, { id: wid }), line: (t: string, base: string, seq: number) => send('falcon:recovery-line', t, { base, seq }) };
   };
 
-  it('adds each line after the whole copy it names, in turn, and refuses one out of turn until the next whole copy', async () => {
+  it('adds each line after the whole copy it names, in turn, beside the copy, and refuses one out of turn until the next whole copy', async () => {
     const t = await setup();
     t.whole('[1]', 'A'); t.line('\nL1', 'A', 1); t.line('\nL2', 'A', 2);
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[1]\nL1\nL2');
+    expect(t.copy()).toBe('[1]'); // still the plain JSON an older version reads
+    expect(t.read()).toBe('[1]\nL1\nL2');
     t.line('\nL4', 'A', 4); t.line('\nL5', 'A', 5); // one was lost on the way: nothing more may follow
-    t.line('\nX', 'B', 1); // names a copy the file doesn't hold
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[1]\nL1\nL2');
+    expect(t.read()).toBe('[1]\nL1\nL2');
     expect(t.failed().length).toBeGreaterThan(0);
     expect(t.failed().every((lost) => lost === true)).toBe(true);
     t.whole('[2]', 'C'); t.line('\nM1', 'C', 1);
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[2]\nM1');
+    expect(t.read()).toBe('[2]\nM1');
   });
 
-  it('a whole copy makes the lines still waiting unneeded, and a line never makes a file of its own', async () => {
+  it('refuses a line made against a whole copy that never landed, even where its number would fit', async () => {
+    const t = await setup();
+    t.whole('[1]', 'A'); // no lines yet: a line numbered 1 would fit
+    await t.settle();
+    t.line('\nB1', 'B', 1); // made against copy B, which never got here
+    await t.settle();
+    expect(t.read()).toBe('[1]');
+    expect(fs.existsSync(t.lines)).toBe(false);
+    expect(t.failed()).toEqual([true]);
+  });
+
+  it('a whole copy makes the lines still waiting unneeded; lines gone underneath mean a whole copy next', async () => {
     const t = await setup();
     t.whole('[1]', 'A'); t.line('\nL1', 'A', 1); t.whole('[2]', 'B'); t.line('\nN1', 'B', 1);
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[2]\nN1');
-    fs.rmSync(t.file); // gone underneath (another window took it as an orphan)
+    expect(t.read()).toBe('[2]\nN1');
+    fs.rmSync(t.lines); // gone underneath
     t.line('\nN2', 'B', 2);
     await t.settle();
-    expect(fs.existsSync(t.file)).toBe(false);
+    expect(fs.existsSync(t.lines)).toBe(false);
     expect(t.failed()).toEqual([true]);
+  });
+
+  it('a new whole copy clears the old lines, and the first line after it starts the file afresh', async () => {
+    const t = await setup();
+    t.whole('[1]', 'A'); t.line('\nL1', 'A', 1); t.line('\nL2', 'A', 2);
+    await t.settle();
+    t.whole('[2]', 'B');
+    await t.settle();
+    expect(fs.existsSync(t.lines)).toBe(false);
+    fs.writeFileSync(t.lines, '\nSTALE1\nSTALE2'); // a kill after the rename, before the old lines went
+    t.line('\nN1', 'B', 1);
+    await t.settle();
+    expect(t.read()).toBe('[2]\nN1');
+    t.h.emitIpc('falcon:recovery-write', t.page, new Uint8Array()); // emptied (clearDisk): both go
+    await t.settle();
+    expect(fs.existsSync(t.file) || fs.existsSync(t.lines)).toBe(false);
   });
 
   it('a whole copy that fails to write keeps the last good file and its lines, and says so', async () => {
@@ -344,22 +374,31 @@ describe('crash recovery file: lines after a whole copy', () => {
     fs.mkdirSync(`${t.file}.tmp`); // the temp file can't be written: like a full disk
     t.whole('[2]', 'B'); t.line('\nN1', 'B', 1);
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[1]\nL1');
+    expect(t.read()).toBe('[1]\nL1');
     expect(t.failed()).toEqual([false, true]);
     fs.rmdirSync(`${t.file}.tmp`);
     t.whole('[3]', 'C');
     await t.settle();
-    expect(fs.readFileSync(t.file, 'utf8')).toBe('[3]');
+    expect(t.read()).toBe('[3]');
   });
 
-  it('a whole copy cut short in its temp file leaves the file with its lines for the next launch', async () => {
+  it('a whole copy cut short in its temp file leaves the copy and its lines for the next launch', async () => {
     const t = await setup();
     t.whole('[1]', 'A'); t.line('\nL1', 'A', 1);
     await t.settle();
     fs.writeFileSync(`${t.file}.tmp`, '[2,'); // the crash came mid-copy
-    const e = { sender: t.page, returnValue: '' as unknown };
-    t.h.emitIpcEvent('falcon:recovery-read', e);
-    expect(e.returnValue).toBe('[1]\nL1');
+    expect(t.read()).toBe('[1]\nL1');
+  });
+
+  it('the orphan pickup takes another window\'s copy with its lines, and clears lines whose copy is gone', async () => {
+    const t = await setup();
+    fs.writeFileSync(path.join(t.userData, 'recovery-gone-1.json'), '[9]');
+    fs.writeFileSync(path.join(t.userData, 'recovery-gone-1.json.lines'), '\nG1');
+    fs.writeFileSync(path.join(t.userData, 'recovery-lost-2.json.lines'), '\nX1'); // an older version took its copy
+    const e = { sender: t.page, returnValue: [] as unknown };
+    t.h.emitIpcEvent('falcon:recovery-orphans', e);
+    expect(e.returnValue).toEqual(['[9]\nG1']);
+    expect(fs.readdirSync(t.userData).filter((f) => f.startsWith('recovery-'))).toEqual([]);
   });
 });
 

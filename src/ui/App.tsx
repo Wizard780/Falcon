@@ -29,7 +29,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionRead, selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { diskPieces, diskRecord, mediaSize, onDisk, packDisk, packList, unpackList, type Backup, type OnDisk } from './recovery';
+import { diskPieces, diskRecord, diskShape, mediaSize, onDisk, packDisk, packList, unpackList, type Backup, type OnDisk } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -198,22 +198,25 @@ let heldTurn = 0; // counts the desktop app's reports that a copy didn't make it
 let wholeNext = false; // the page is going away: leave a whole copy, which any version of Falcon can read
 let retryBackup = () => {};
 let heard: unknown = null; // the bridge whose word on failed copies is heard
-function* diskCopyPieces(disk: Backup[], list: Backup[]): Pieces {
+let pausing = false; // the backup at a pause in typing is being taken
+/** `pause`: taken at a pause in typing. If a doc's header changed since the whole copy (it became unsaved, say), that
+ *  one is whole: an older version, which reads the whole copy alone, then finds every unsaved doc with its edits so far. */
+function* diskCopyPieces(disk: Backup[], list: Backup[], pause: boolean): Pieces {
   const turn = heldTurn, line = bridge.recovery!.line;
-  const record = line && held && !wholeNext ? diskRecord(disk, list, held) : null;
+  const record = line && held && !wholeNext && !(pause && diskShape(disk, list) !== held.shape) ? diskRecord(disk, list, held) : null;
   if (record) {
     landing = (parts) => { if (turn === heldTurn) held = record.disk; line!({ ...parts, base: record.disk.id, seq: record.disk.seq }); };
     yield record.bytes;
     return;
   }
   wholeNext = false;
-  const next = onDisk(disk, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  const next = onDisk(disk, list, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
   landing = (parts) => { held = next; bridge.recovery!.write({ ...parts, id: next.id }); };
-  for (const piece of diskPieces(disk, list)) { if (piece) next.size += piece.length; yield piece; }
+  for (const piece of diskPieces(disk, list, next.id)) { if (piece) next.size += piece.length; yield piece; }
 }
 function writeDisk(disk: Backup[], list: Backup[]) {
   if (heard !== bridge.recovery) { heard = bridge.recovery; bridge.recovery!.onFailed?.((lost) => { heldTurn++; held = null; if (lost) retryBackup(); }); }
-  if (bridge.sendPart) diskCopy.send(diskCopyPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
+  if (bridge.sendPart) diskCopy.send(diskCopyPieces(disk, list, pausing)); else bridge.recovery!.write(packDisk(disk, list));
   diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
@@ -667,7 +670,7 @@ export function App() {
       }
       return `${style}|${mk}|${sz}|${brushK}|${rd}|${back}|${paraIdx}|${fSig}`;
     };
-    backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { if (!backup()) warnBig(); }), 800); };
+    backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { pausing = true; try { if (!backup()) warnBig(); } finally { pausing = false; } }), 800); };
     retryBackup = () => backupSoon.current();
     // an editor changed: `id` is the doc it holds. Only re-render App when toolbar/selection/find/outline-row state actually changed
     viewChanged.current = (v, id) => {

@@ -578,13 +578,16 @@ ipcMain.handle('falcon:save-file', (e, opts) => {
 // each write goes through a temp file so a crash mid-write keeps the last good copy. Empty removes the file.
 // The preload sends it as UTF-8 bytes: a string would arrive as a second two-byte copy (60 MB for a 30 MB
 // backfile) and be encoded again for the write.
-// Between whole copies the page sends only what changed, a line to add to the end (src/ui/recovery.ts diskRecord).
-// A line goes only after the whole copy it names, next in turn, and nothing goes after one that failed: the page
-// is told, and sends a whole copy next.
+// Between whole copies the page sends only what changed, a line (src/ui/recovery.ts diskRecord), kept in a file of
+// its own beside the copy (recovery.json.lines), so the copy stays the plain JSON older versions read and their
+// orphan pickup (recovery-*.json) leaves the lines alone. A line goes only after the whole copy it names, next in
+// turn, and nothing goes after one that failed: the page is told, and sends a whole copy next. A new copy takes
+// the old lines' place only once it's renamed in, and the first line after it starts the file afresh; a line
+// left from an older copy names that copy, so reading skips it.
 // Each window has its own file, named by its slot.
 const recoveryFile = (slot = '') => path.join(app.getPath('userData'), slot ? `recovery-${slot}.json` : 'recovery.json');
-const recoveryQueues = new Map(); // slot -> { ops, busy, page, full: the whole copy lines may follow, seq, size }
-const byteSize = (t) => (typeof t === 'string' ? Buffer.byteLength(t) : Array.isArray(t) ? t.reduce((n, b) => n + b.length, 0) : t.length);
+const linesFile = (p) => `${p}.lines`;
+const recoveryQueues = new Map(); // slot -> { ops, busy, page, full: the whole copy lines may follow, seq, size: of its lines }
 function writeRecovery(slot, op, page) {
   const q = recoveryQueues.get(slot) ?? { ops: [], busy: null, page: null, full: null, seq: 0, size: 0 };
   recoveryQueues.set(slot, q);
@@ -598,8 +601,13 @@ function writeRecovery(slot, op, page) {
         const { text: t, id } = q.ops.shift();
         q.full = null;
         try {
-          if (!t.length) await fs.rm(p, { force: true });
-          else { const tmp = `${p}.tmp`; await fs.writeFile(tmp, t); await fs.rename(tmp, p); q.full = id ?? null; q.seq = 0; q.size = byteSize(t); }
+          if (!t.length) { await fs.rm(p, { force: true }); await fs.rm(linesFile(p), { force: true }); }
+          else {
+            const tmp = `${p}.tmp`;
+            await fs.writeFile(tmp, t); await fs.rename(tmp, p);
+            q.full = id ?? null; q.seq = 0; q.size = 0;
+            await fs.rm(linesFile(p), { force: true }).catch(() => {}); // left behind, they name the old copy
+          }
         } catch { if (id) failedRecovery(q, false); } // a full disk: the next backup tries again
         continue;
       }
@@ -610,7 +618,7 @@ function writeRecovery(slot, op, page) {
       const bytes = Buffer.concat(lines.flat());
       let fh;
       try {
-        fh = await fs.open(p, 'r+'); // never makes a file of lines alone
+        fh = await fs.open(linesFile(p), q.size ? 'r+' : 'w'); // the first line starts the file; one gone underneath means a whole copy next
         for (let at = 0; at < bytes.length;) at += (await fh.write(bytes, at, bytes.length - at, q.size + at)).bytesWritten;
         q.size += bytes.length; q.seq += lines.length;
       } catch { q.full = null; failedRecovery(q, true); } // part of it may be there: a whole copy next
@@ -633,8 +641,13 @@ ipcMain.on('falcon:recovery-line', (e, msg) => {
   if (Array.isArray(line) && typeof msg.base === 'string' && typeof msg.seq === 'number') writeRecovery(windows.get(e.sender)?.slot ?? '', { line, base: msg.base, seq: msg.seq }, e.sender);
 });
 // read once, as the page starts: synchronous, so these docs come back with the rest before the first render
+/** A recovery file and its lines, as one text (src/ui/recovery.ts unpackList); '' when there's no file. */
+function readRecovery(p) {
+  const text = fsSync.readFileSync(p, 'utf8');
+  try { return text + fsSync.readFileSync(linesFile(p), 'utf8'); } catch { return text; }
+}
 ipcMain.on('falcon:recovery-read', (e) => {
-  try { e.returnValue = fsSync.readFileSync(recoveryFile(windows.get(e.sender)?.slot), 'utf8'); } catch { e.returnValue = ''; }
+  try { e.returnValue = readRecovery(recoveryFile(windows.get(e.sender)?.slot)); } catch { e.returnValue = ''; }
 });
 // The only window left picks up what closed or crashed windows left in their files. The files go as they're read:
 // the page's next backup holds whatever it keeps.
@@ -642,8 +655,10 @@ ipcMain.on('falcon:recovery-orphans', (e) => {
   const dir = app.getPath('userData'), out = [], own = path.basename(recoveryFile(windows.get(e.sender)?.slot));
   try {
     for (const f of fsSync.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      if (/^recovery-.+\.json\.lines$/.test(f) && f !== `${own}.lines` && !fsSync.existsSync(p.slice(0, -6))) fsSync.rmSync(p, { force: true }); // lines whose copy is gone
       if (!/^recovery-.+\.json$/.test(f) || f === own) continue;
-      try { out.push(fsSync.readFileSync(path.join(dir, f), 'utf8')); fsSync.rmSync(path.join(dir, f), { force: true }); } catch { /* unreadable: skip it */ }
+      try { out.push(readRecovery(p)); fsSync.rmSync(p, { force: true }); fsSync.rmSync(linesFile(p), { force: true }); } catch { /* unreadable: skip it */ }
     }
   } catch { /* no folder yet */ }
   e.returnValue = out;

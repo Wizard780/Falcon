@@ -74,7 +74,7 @@ function run(seed: number, steps: number) {
     const list = items.map((i) => ({ ...i })) as Backup[];
     const record: ReturnType<typeof diskRecord> = held ? diskRecord(list, list, held) : null;
     if (record) { file = cat(file, record.bytes); held = record.disk; lines++; }
-    else { file = packDisk(list, list); held = { ...onDisk(list, `id${s}`), size: file.length }; wholes++; }
+    else { file = packDisk(list, list, `id${s}`); held = { ...onDisk(list, list, `id${s}`), size: file.length }; wholes++; }
     const want = same(unpackList(packList(list, list)));
     expect(same(unpackList(dec.decode(file))), `seed ${seed} step ${s}`).toEqual(want);
     seen.push({ file, end: file.length, want });
@@ -115,8 +115,8 @@ describe('crash recovery file that grows by a line per backup', () => {
     const blocks = Array.from({ length: 4000 }, (_, i) => paragraph.create({ style: i % 9 ? 'normal' : 'tag' }, schema.text(`Card ${i} ${'warrant '.repeat(40)}`)));
     let d = doc.create(null, blocks);
     const list = (): Backup[] => [{ meta: { name: 'AT Neg', path: '/x/AT Neg.docx' }, doc: d, active: true, dirty: true }];
-    const whole = packDisk(list(), list());
-    let held: OnDisk = { ...onDisk(list(), 'a'), size: whole.length }, added = 0, file: Uint8Array = whole;
+    const whole = packDisk(list(), list(), 'a');
+    let held: OnDisk = { ...onDisk(list(), list(), 'a'), size: whole.length }, added = 0, file: Uint8Array = whole;
     for (let i = 0; i < 60; i++) {
       d = new Transform(d).insert(1 + 2000 * 330 + i * 5, schema.text('word ')).doc;
       const l = list(), record = diskRecord(l, l, held);
@@ -132,13 +132,43 @@ describe('crash recovery file that grows by a line per backup', () => {
   it('sends a whole copy when a line would not be exact or would grow too long', () => {
     const a = doc.create(null, Array.from({ length: 50 }, (_, i) => paragraph.create(null, schema.text(`p${i} `.repeat(30)))));
     const list = (d: PMNode, more: Partial<Backup> = {}): Backup[] => [{ meta: { name: 'A' }, doc: d, active: true, ...more }];
-    const held = { ...onDisk(list(a), 'a'), size: packDisk(list(a), list(a)).length };
+    const held = { ...onDisk(list(a), list(a), 'a'), size: packDisk(list(a), list(a), 'a').length };
     const swap = (k: number, b: PMNode) => doc.create(null, a.content.content.map((x, i) => (i === k ? b : x)));
     expect(diskRecord(list(swap(3, paragraph.create(null, schema.text('typed')))), list(a), held)).not.toBeNull();
     expect(diskRecord(list(swap(3, paragraph.create(null, [schema.text('p'), image.create({ src: 'data:image/png;base64,AAAA' })]))), list(a), held)).toBeNull(); // a picture
     expect(diskRecord(list(swap(3, table.create(null, table_row.create(null, table_cell.create(null, paragraph.create()))))), list(a), held)).toBeNull(); // a table
     expect(diskRecord([...list(a), ...list(a)], list(a), held)).toBeNull(); // a doc opened
     expect(diskRecord(list(doc.create(null, a.content.content.map((b) => schema.nodeFromJSON(b.toJSON())))), list(a), held)).toBeNull(); // every block new: over an eighth of the copy
+  });
+});
+
+describe('lines that must not be applied', () => {
+  const blocks = Array.from({ length: 40 }, (_, i) => paragraph.create(null, schema.text(`p${i} `.repeat(30))));
+  const at = (d: PMNode): Backup[] => [{ meta: { name: 'A' }, doc: d, active: true, dirty: true }];
+  /** A backup the way the app takes it: a line when diskRecord gives one, a whole copy otherwise. */
+  const back = (file: Uint8Array, held: OnDisk, l: Backup[], id: string) => {
+    const record = diskRecord(l, l, held);
+    return record ? { file: cat(file, record.bytes), held: record.disk } : { file: packDisk(l, l, id), held: { ...onDisk(l, l, id), size: packDisk(l, l, id).length } };
+  };
+
+  it('a change only to the doc\'s references survives a crash', () => {
+    const a = doc.create(null, blocks), l0 = at(a);
+    const whole = packDisk(l0, l0, 'A');
+    const cited = doc.create({ references: [{ id: 'r1', text: 'Smith 24' }] }, blocks); // the same blocks: only the attribute moved
+    const { file } = back(whole, { ...onDisk(l0, l0, 'A'), size: whole.length }, at(cited), 'B');
+    expect(unpackList(dec.decode(file))[0].doc.attrs.references).toEqual([{ id: 'r1', text: 'Smith 24' }]);
+  });
+
+  it('lines left from an older whole copy are skipped, the first one too', () => {
+    const a = doc.create(null, blocks), l0 = at(a);
+    const typed = doc.create(null, blocks.map((b, i) => (i === 5 ? paragraph.create(null, schema.text('TYPED')) : b)));
+    const record = diskRecord(at(typed), at(typed), { ...onDisk(l0, l0, 'A'), size: 100_000 })!;
+    // a kill after the new copy B was renamed in, before A's lines were cleared: they still sit beside it
+    const newer = packDisk(l0, l0, 'B');
+    expect(unpackList(dec.decode(cat(newer, record.bytes)))[0].doc.eq(a)).toBe(true);
+    // and a copy an older version wrote has no id: nothing follows it
+    expect(unpackList(dec.decode(cat(packDisk(l0, l0), record.bytes)))[0].doc.eq(a)).toBe(true);
+    expect(unpackList(dec.decode(cat(packDisk(l0, l0, 'A'), record.bytes)))[0].doc.eq(typed)).toBe(true); // its own copy: applied
   });
 });
 
@@ -173,6 +203,7 @@ describe('the app sends lines between whole copies', () => {
     await app.menu('open', 300);
     const pause = async (t: string) => { await app.type(t); await app.act(() => {}, 1200); };
     await pause('ONE ');
+    expect(unpackList(d.file.split('\n')[0])[0].doc.textContent.startsWith('ONE Card 0')).toBe(true); // it became unsaved: that pause's copy is whole, for older versions
     await pause('TWO ');
     await pause('THREE ');
     const wholes = d.wholes;

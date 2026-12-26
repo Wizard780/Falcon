@@ -48,21 +48,21 @@ export function packList(list: Backup[], all: Backup[]): string {
   const docs = list.map((b) => ({ ...header(b, all), doc: packDoc(b.doc, media, index) }));
   return JSON.stringify(media.length ? docs.map((d, i) => (i === 0 ? { ...d, media } : d)) : docs);
 }
-type Packed = { meta: DocMeta; doc: Json; active: boolean; dirty?: boolean; speech?: boolean; at?: number; media?: string[] };
-/** A backup, or the desktop file: a whole copy, then the lines diskRecord added to it since. */
+type Packed = { meta: DocMeta; doc: Json; active: boolean; dirty?: boolean; speech?: boolean; at?: number; media?: string[]; rid?: string };
+/** A backup, or the desktop file: a whole copy, then the lines diskRecord added to it since (kept beside it, in its .lines file). */
 export function unpackList(text: string): Backup[] {
   const nl = text.indexOf('\n');
   const list = JSON.parse(nl < 0 ? text : text.slice(0, nl)) as Packed[];
   if (nl >= 0) replay(list, text.slice(nl + 1).split('\n'));
   const media = list[0]?.media;
-  return list.map(({ media: _m, ...b }) => ({ ...b, doc: PMNode.fromJSON(schema, unpackDoc(b.doc, media)) }));
+  return list.map(({ media: _m, rid: _r, ...b }) => ({ ...b, doc: PMNode.fromJSON(schema, unpackDoc(b.doc, media)) }));
 }
 
 /**
  * The desktop file: the same JSON as packList, encoded once per unchanged paragraph. Picture indices are local to a
  * single backup, so a table or a paragraph with pictures is always packed again.
  */
-export function* diskPieces(list: Backup[], all: Backup[]): Pieces {
+export function* diskPieces(list: Backup[], all: Backup[], id?: string): Pieces {
   const media: string[] = [], index = new Map<string, number>();
   // all of the docs first: every one's pictures go on the first entry
   const bodies: Uint8Array[][] = [];
@@ -80,14 +80,15 @@ export function* diskPieces(list: Backup[], all: Backup[]): Pieces {
       if (j) yield COMMA;
       yield bodies[i][j];
     }
-    yield utf8.encode(']}' + (!i && media.length ? ',"media":' + JSON.stringify(media) : '') + '}');
+    // `rid` names the copy, for the lines that follow it: older versions keep the key and never read it
+    yield utf8.encode(']}' + (!i && media.length ? ',"media":' + JSON.stringify(media) : '') + (!i && id ? ',"rid":' + JSON.stringify(id) : '') + '}');
   }
   yield utf8.encode(']');
 }
 
 /** diskPieces in one go. */
-export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
-  const chunks = [...diskPieces(list, all)].filter((b) => b !== null);
+export function packDisk(list: Backup[], all: Backup[], id?: string): Uint8Array {
+  const chunks = [...diskPieces(list, all, id)].filter((b) => b !== null);
   const out = new Uint8Array(chunks.reduce((n, b) => n + b.length, 0));
   let at = 0;
   for (const bytes of chunks) { out.set(bytes, at); at += bytes.length; }
@@ -95,9 +96,11 @@ export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
 }
 
 /**
- * The desktop file grows by a line per backup instead of being written whole (a big file is 14 MB of it, every
- * typing pause): each line holds every doc's header and the blocks that changed since the copy before, and a
- * checksum. Reading stops at the first line that is cut short or doesn't fit, leaving the copy as of the line before.
+ * The desktop file gets a line per backup instead of being written whole (a big file is 14 MB of it, every typing
+ * pause): each line holds every doc's header and the blocks that changed since the copy before, the copy it follows
+ * (`rid`), and a checksum. Reading stops at the first line that is cut short, doesn't fit or follows another copy,
+ * leaving the copy as of the line before. The lines go in a file of their own beside the whole copy, which stays
+ * the JSON older versions read: they find every doc, without the lines' last edits.
  */
 const LINES_MAX = 256 * 1024;
 export type OnDisk = {
@@ -106,9 +109,13 @@ export type OnDisk = {
   /** bytes of the whole copy, and of the lines after it */
   size: number; tail: number;
   docs: { blocks: readonly PMNode[]; attrs: string }[];
+  /** the whole copy's headers (diskShape) */
+  shape: string;
 };
+/** Which docs a copy holds and how each stands (name, unsaved, open, speech, place in the rail). */
+export const diskShape = (list: Backup[], all: Backup[]) => JSON.stringify(list.map((b) => header(b, all)));
 /** The OnDisk for a whole copy of `list` (its size is counted as it's sent). */
-export const onDisk = (list: Backup[], id: string): OnDisk => ({ id, seq: 0, size: 0, tail: 0, docs: list.map((b) => ({ blocks: b.doc.content.content, attrs: JSON.stringify(b.doc.attrs) })) });
+export const onDisk = (list: Backup[], all: Backup[], id: string): OnDisk => ({ id, seq: 0, size: 0, tail: 0, shape: diskShape(list, all), docs: list.map((b) => ({ blocks: b.doc.content.content, attrs: JSON.stringify(b.doc.attrs) })) });
 
 /**
  * The line that takes the file from `disk` to `list`, or null when only a whole copy will do: a doc came, went or
@@ -158,14 +165,16 @@ export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes
 
 /** Applies the lines after a whole copy, in order, up to the first that is cut short, damaged or doesn't follow. */
 function replay(list: Packed[], lines: string[]) {
-  let seq = 0, base: unknown;
+  const rid = list[0]?.rid;
+  if (rid === undefined) return; // a copy no line can follow (an older version wrote it)
+  let seq = 0;
   for (const line of lines) {
     if (line.length < 10 || line[line.length - 9] !== ' ') return;
     const json = line.slice(0, -9);
     if (crc32([utf8.encode(json)]).toString(16).padStart(8, '0') !== line.slice(-8)) return;
     let r: { seq?: unknown; base?: unknown; docs?: { meta: DocMeta; active: boolean; dirty?: boolean; speech?: boolean; at?: number; n: number; from?: number; to?: number; blocks?: Json[] }[] };
     try { r = JSON.parse(json); } catch { return; }
-    if (r.seq !== seq + 1 || (seq && r.base !== base) || !Array.isArray(r.docs) || r.docs.length !== list.length) return;
+    if (r.seq !== seq + 1 || r.base !== rid || !Array.isArray(r.docs) || r.docs.length !== list.length) return;
     // all of a line or none of it
     const fits = r.docs.every((d, i) => {
       const n = list[i].doc.content?.length ?? 0;
@@ -179,7 +188,7 @@ function replay(list: Packed[], lines: string[]) {
       Object.assign(e, { meta: d.meta, active: d.active, dirty: d.dirty, speech: d.speech, at: d.at });
       if (d.blocks) (e.doc.content ??= []).splice(d.from!, d.to! - d.from!, ...d.blocks);
     });
-    seq = r.seq as number; base = r.base;
+    seq = r.seq as number;
   }
 }
 
