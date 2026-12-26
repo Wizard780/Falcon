@@ -53,14 +53,15 @@ beforeAll(() => {
   g.requestIdleCallback = (cb: (d: IdleDeadline) => void) => idle.push(cb);
   g.cancelIdleCallback = (id: number) => { idle[id - 1] = null; };
 });
-/** Run up to `slices` queued idle slices, each told it has `room` ms. */
-const runIdle = (slices = Infinity, room = 50) => {
+/** Run up to `slices` queued idle slices, each told it has `room` ms for its first `asks` questions, then none. */
+const runIdle = (slices = Infinity, room = 50, asks = Infinity) => {
   for (let i = 0; i < slices; i++) {
     const k = idle.findIndex(Boolean);
     if (k < 0) return i;
     const f = idle[k]!;
     idle[k] = null;
-    f({ didTimeout: false, timeRemaining: () => room });
+    let asked = 0;
+    f({ didTimeout: false, timeRemaining: () => (asked++ < asks ? room : 0) });
   }
   return slices;
 };
@@ -187,10 +188,14 @@ describe('PdfView zoom', () => {
     const z = v.pct();
     const done = () => v.scales().filter((s) => s === z).length;
     const first = done();
-    // a slice with no time to spare still does one page, so it always gets there
-    await v.act(async () => { runIdle(1, 0); });
+    // an idle period with room for one page does one page
+    await v.act(async () => { runIdle(1, 50, 1); });
     expect(done()).toBe(first + 1);
-    await v.act(async () => { runIdle(10, 0); });
+    // a busy window (no time to spare) does none, and the catch-up waits for the next idle period
+    await v.act(async () => { runIdle(5, 0); });
+    expect(done()).toBe(first + 1);
+    expect(idle.filter(Boolean)).toHaveLength(1);
+    await v.act(async () => { runIdle(10, 50, 1); });
     expect(done()).toBe(first + 11);
     const caught = v.scales().map((s, i) => (s === z ? i + 1 : 0)).filter(Boolean);
     expect(Math.max(...caught) - Math.min(...caught) + 1).toBe(caught.length); // one run of pages
@@ -204,10 +209,10 @@ describe('PdfView zoom', () => {
   it('zooming again before the catch-up is done: every page ends at the last zoom', async () => {
     const v = await mount();
     await v.click('Zoom in');
-    await v.act(async () => { runIdle(2, 0); });
+    await v.act(async () => { runIdle(2, 50, 1); });
     await v.click('Zoom in');
     await v.click('Zoom out');
-    await v.act(async () => { runIdle(1, 0); });
+    await v.act(async () => { runIdle(1, 50, 1); });
     await v.click('Zoom in');
     const z = v.pct();
     await v.act(async () => { runIdle(); });

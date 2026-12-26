@@ -192,31 +192,34 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     if (!lazy.current) return;
     try { f(); } catch (e) { console.error('PDF text rescale, back to the old way:', e); unlazy(); }
   };
-  // the far pages, a slice at a time while the window is idle (or every 100 ms at the most), nearest first; each laid
-  // out in its slice rather than in the next frame. A slice is one page, or more while there's time.
+  // the far pages, nearest first, only while the window is idle (never in a busy frame: everything that needs a far
+  // page's text rescales that page itself first); each laid out in its slice rather than in the next frame. A page is
+  // started only when the idle period has room for what the last one took, or is a long one (the window has nothing on).
   const later = useRef<{ stop: () => void } | null>(null);
   const shown = useRef(0); // the page you're on, from 0
   const stopCatchUp = () => { later.current?.stop(); later.current = null; };
   const catchUp = () => {
     stopCatchUp();
-    let timer = 0, idle = 0, stopped = false;
+    let timer = 0, idle = 0, stopped = false, cost = 0;
     const run = (d?: IdleDeadline) => guarded(() => {
       if (stopped) return;
-      const ps = pages.current, s = scaleRef.current, c = Math.min(ps.length - 1, shown.current), until = performance.now() + 8;
+      const ps = pages.current, s = scaleRef.current, c = Math.min(ps.length - 1, shown.current);
       let n = 0, left = false;
       for (let k = 0; k < ps.length * 2; k++) {
         const p = ps[c + (k % 2 ? (k + 1) / 2 : -k / 2)]; // c, c+1, c-1, c+2, ...
         if (!p || p.textScale === s) continue;
-        if (n && (performance.now() > until || (d && !d.didTimeout && d.timeRemaining() < 2))) { left = true; break; }
+        if (d ? d.timeRemaining() < Math.min(cost, 40) : n) { left = true; break; } // no idle callback: a page a turn
+        const t = performance.now();
         textFit(p);
         p.layer.textDivs[0]?.getBoundingClientRect();
+        cost = performance.now() - t;
         n++;
       }
       if (left) next();
       else later.current = null;
     });
     const next = () => {
-      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(run, { timeout: 100 });
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(run);
       else timer = window.setTimeout(run, 0);
     };
     later.current = { stop: () => { stopped = true; if (idle) cancelIdleCallback(idle); clearTimeout(timer); } };
