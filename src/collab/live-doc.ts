@@ -425,7 +425,8 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
       apply: (tr, value, old, state) => {
         const undoing = !!loroUndoPluginKey.getState(old)?.isUndoing.current;
         if ((tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined)?.type === 'doc-changed' && !undoing) { pending = false; record(state); }
-        else if (undoing && tr.docChanged && !tr.getMeta(loroSyncPluginKey)) pending = true; // not the undo's own change
+        // an edit made then (a key typed in the undo's tick); not the undo's own change, nor what a plugin appends to it
+        else if (undoing && tr.docChanged && !tr.getMeta(loroSyncPluginKey) && !tr.getMeta('appendedTransaction')) pending = true;
         return value;
       },
     },
