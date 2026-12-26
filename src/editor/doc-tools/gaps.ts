@@ -37,6 +37,23 @@ const isPunct = (doc: PMNode, pos: number, L: Lookups) => { const c = charAt(doc
 /** `inside`: the marks of each run the gap covers. */
 type Gap = { from: number; to: number; left: PMNode; right: PMNode; inside: (readonly Mark[])[] };
 
+/**
+ * `para.childAfter` for offsets that never go down, as a paragraph's gaps come: one walk over its runs, where
+ * childAfter scans from the first run every time (gaps × runs over a long card). Any other offset gets childAfter's
+ * own answer. An object so tests can check every lookup against childAfter.
+ */
+export const runWalk = {
+  over(para: PMNode) {
+    let index = 0, offset = 0, node: PMNode | null = null;
+    return (off: number): { node: PMNode | null; index: number; offset: number } => {
+      if (off < offset || off >= para.content.size) return para.childAfter(off);
+      node ??= para.child(0);
+      while (offset + node.nodeSize <= off) { offset += node.nodeSize; node = para.child(++index); }
+      return { node, index, offset };
+    };
+  },
+};
+
 /** Every word-to-word gap whose bookends both lie in [from, to], in body paragraphs only (headings, tags, analytics and undertags never bridge). Paragraphs wholly inside `skip` are passed over,
  *  and so is a gap in the middle of one run: it already matches both sides. */
 function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, skip?: Span, L: Lookups = viaProseMirror) {
@@ -50,9 +67,10 @@ function eachGap(doc: PMNode, from: number, to: number, fn: (g: Gap) => void, sk
     // a line break is one position and one '\n', so string offsets stay document offsets
     const text = para.textBetween(a - start, b - start, undefined, '\n');
     re.lastIndex = 0;
+    const childAfter = runWalk.over(para);
     for (const m of text.matchAll(re)) {
       const gf = a + m.index! + m[1].length, gt = gf + m[2].length;
-      const left = para.childAfter(gf - 1 - start), right = para.childAfter(gt - start);
+      const left = childAfter(gf - 1 - start), right = childAfter(gt - start);
       if (left.index === right.index) continue;
       const inside: Gap['inside'] = [];
       for (let i = left.offset + left.node!.nodeSize > gf - start ? left.index : left.index + 1; i <= right.index; i++) if (i < right.index || right.offset < gt - start) inside.push(para.child(i).marks);
