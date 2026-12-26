@@ -267,6 +267,42 @@ describe('update download on bad networks', () => {
     expect(next).toBe(5120);
   });
 
+  it('Falcon quitting while a proxy hangs on the Range request still counts as a try: the third launch asks plainly', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    process.env.FALCON_UPDATE_IDLE_MS = '60000'; // no try ends before Falcon quits
+    let hung: () => void;
+    serve.onRange = () => hung();
+    for (let i = 0; i < 2; i++) {
+      load();
+      const asked = new Promise<void>((r) => { hung = r; });
+      await handlers['falcon:update-check']();
+      await asked; // and Falcon quits here: the next load() is a new launch
+    }
+    load();
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, `bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('quitting partway through a 200 to a Range request: the next launch asks plainly', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    process.env.FALCON_UPDATE_IDLE_MS = '60000';
+    load();
+    serve.onRange = (res) => { res.writeHead(200, { 'content-length': SIZE }); res.write(serve.blob.subarray(0, SIZE / 4)); };
+    await handlers['falcon:update-check']();
+    await vi.waitFor(() => expect(fs.statSync(part()).size).toBe(SIZE / 4), { timeout: 5000 });
+    load();
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('a note that cannot be updated: no resume, a plain download', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    fs.chmodSync(part() + '.json', 0o444);
+    serve.onRange = (res) => { res.destroy(); };
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined]);
+  });
+
   // Whatever a proxy does to Range requests, plain requests that work finish the update within a few checks, as on main.
   const KINDS = ['206 drop', '206 nothing', '200 drop', '416', '500', 'bad range', 'silence'] as const;
   const rand = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);

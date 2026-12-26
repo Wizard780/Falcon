@@ -71,9 +71,9 @@ async function json(url) {
 // an installer. Only silence past both limits ends it. A test feed may shorten them.
 const IDLE = (TEST_FEED && Number(process.env.FALCON_UPDATE_IDLE_MS)) || 60_000;
 const WHOLE = TEST_FEED && process.env.FALCON_UPDATE_WHOLE_MS !== undefined ? Number(process.env.FALCON_UPDATE_WHOLE_MS) : 20 * 60_000;
-// a partial is continued this many times at most, then downloaded whole: a connection that breaks every resume can't hold
-// an update back more than a few checks longer than main's plain requests would
-const MAX_RESUMES = 4;
+// a partial is continued this many times at most, and twice at most from the same byte, then downloaded whole: a connection
+// that breaks every resume can't hold an update back more than a few checks longer than plain requests would
+const MAX_RESUMES = 4, MAX_STUCK = 2;
 // an ETag If-Range can use: a strong one, and nothing a damaged note could slip into a header
 const strong = (tag) => typeof tag === 'string' && /^"[\x21\x23-\x7e]{1,200}"$/.test(tag);
 /** Throw a partial download away, with the note saying which release it is. */
@@ -87,9 +87,13 @@ async function download(url, part, want, size, onBytes) {
   const saved = await fsp.readFile(part + '.json', 'utf8').then(JSON.parse).catch(() => null);
   const have = await fsp.stat(part).then((s) => s.size, () => 0);
   const ok = size > 0 && saved?.sha === want && saved.size === size && have > 0 && have <= size;
-  if (!ok) await discard(part); // none, from another release, from an older Falcon, or longer than the file
-  else if (have === size) return true;
-  const from = ok ? have : 0;
+  if (ok && have === size) return true;
+  // The note counts each resume before it's sent: Falcon may quit before the resume gets anywhere. Out of tries, or a note
+  // that can't be written: a plain download
+  const resumes = (saved?.resumes || 0) + 1, stuck = (saved?.at === have ? saved.stuck || 0 : 0) + 1;
+  const from = ok && resumes <= MAX_RESUMES && stuck <= MAX_STUCK
+    && await fsp.writeFile(part + '.json', JSON.stringify({ ...saved, resumes, stuck, at: have })).then(() => true, () => false) ? have : 0;
+  if (!from) await discard(part); // also none, from another release, from an older Falcon, or longer than the file
   // retry: a Range request the server refuses (416, any HTTP error, or a Content-Range that doesn't line up) starts over
   // at once with a plain request, which is all main ever sends
   const bad = (msg) => Object.assign(new Error(msg), { drop: true, retry: from > 0 });
@@ -106,7 +110,7 @@ async function download(url, part, want, size, onBytes) {
     idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), Math.max(IDLE, end - Date.now()));
     idle.unref?.();
   };
-  // at: bytes in the partial now. A 200 starts it again at 0, so only bytes past `from` are progress
+  // at: bytes in the partial now. A 200 starts it again at 0
   let disk = false, at = from, append = false, restarted = false;
   wait(); // covers the wait for the headers too
   try {
@@ -121,7 +125,8 @@ async function download(url, part, want, size, onBytes) {
       at = 0;
       restarted = from > 0;
       const etag = r.headers.get('etag');
-      const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}) });
+      // a 200 to a Range request: this connection can't resume, so the next try is plain
+      const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}), ...(restarted ? { resumes: MAX_RESUMES } : {}) });
       if (size) await fsp.writeFile(part + '.json', note).catch(() => {}); // without it the next try just can't resume
     }
     // pipeline passes a network error on to the file too: only an error the file raised first is the disk's
@@ -142,14 +147,8 @@ async function download(url, part, want, size, onBytes) {
     return append; // only bytes kept from an earlier try make it a resume
   } catch (e) {
     // A dropped or silent connection keeps its bytes for the next try. The next check asks for the whole file, as main
-    // does, when resuming can't work here: a 200 to a Range request (this connection can't resume), a second resume in a
-    // row that got nothing (some networks kill every Range request), or a partial already resumed MAX_RESUMES times
-    const gained = at > from, resumes = (saved?.resumes || 0) + 1;
-    if (e.drop || disk || restarted || (from && ((!gained && saved.missed) || resumes >= MAX_RESUMES))) await discard(part);
-    else if (from) {
-      const { missed: _, ...rest } = saved;
-      await fsp.writeFile(part + '.json', JSON.stringify({ ...rest, resumes, ...(gained ? {} : { missed: true }) })).catch(() => {});
-    }
+    // does, when resuming can't work here: a 200 to a Range request, or a partial already resumed MAX_RESUMES times
+    if (e.drop || disk || restarted || (from && resumes >= MAX_RESUMES)) await discard(part);
     throw e;
   } finally { clearTimeout(idle); }
 }
