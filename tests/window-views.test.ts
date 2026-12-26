@@ -659,8 +659,7 @@ describe('far paragraphs are empty placeholders', () => {
       expect(drawn()).toEqual([99, 100, 101, 102, 103, 104]);
       // then a scrollbar drag or a fling, a few screens each event: main's 48-snapped range, built ahead of the compositor
       scrollTo(110 * tall + 1000);
-      // (ahead to the next multiple of 48, as main; the near edge behind is kept)
-      expect(drawn()).toEqual(Array.from({ length: 144 - 99 }, (_, i) => 99 + i));
+      expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
       // stopped: back to the few around the screen
       await new Promise((r) => setTimeout(r, 400));
       expect(drawn()).toEqual([108, 109, 110, 111, 112, 113]);

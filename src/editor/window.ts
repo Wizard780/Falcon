@@ -433,7 +433,9 @@ function nearRange(view: EditorView, sc: HTMLElement, fast = false) {
   // scrolling fast, outside Read: 48 then, as before, since the compositor moves the page before the scroll event comes
   const cur = windowKey.getState(view.state)!;
   const step = fast && !visible ? STEP : Math.min(STEP, Math.max(1, end - a));
-  const keep = (slack: number) => slack >= 0 && slack < 2 * step;
+  // a narrow range from before the fast scroll isn't kept: it would leave the next step undrawn. Once 48-snapped, as main
+  const snapped = !(fast && !visible) || (cur.from % STEP === 0 && (cur.to % STEP === 0 || cur.to >= n));
+  const keep = (slack: number) => snapped && slack >= 0 && slack < 2 * step;
   const left = keep(a - cur.first), right = keep(cur.first + cur.drawn.length - b);
   if (left && right) return null;
   const from = left ? cur.from : block(Math.floor(a / step) * step);
