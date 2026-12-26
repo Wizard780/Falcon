@@ -3145,10 +3145,11 @@ async function resolveTeamDecisionsFromTabroom(
       if (err && err.message === 'rate_limited') {
         break;
       }
-      // Timeout or dropped connection: the next tournaments would fail the same way, so stop and keep what we have.
+      // Timeout or dropped connection: say so, but go on. The cool-down makes every later uncached request fail
+      // at once, while tournaments whose pages are saved still resolve from the cache.
       if (isNetworkError(err)) {
         unreachable = true;
-        break;
+        continue;
       }
       // Missing tournament or an error page is non-fatal; leave those rounds unresolved (N/A)
     }

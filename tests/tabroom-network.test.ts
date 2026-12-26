@@ -53,6 +53,7 @@ let base = '';
 let sockets: Set<Socket>;
 let requests: string[];
 let modeFor: (url: string) => Mode;
+let pageImpl: (url: string) => string;
 
 beforeEach(async () => {
   resetTabroomQueue();
@@ -60,6 +61,7 @@ beforeEach(async () => {
   requests = [];
   sockets = new Set();
   modeFor = () => 'ok';
+  pageImpl = pageFor;
   server = http.createServer((req, res) => {
     const url = req.url || '';
     requests.push(url);
@@ -76,7 +78,7 @@ beforeEach(async () => {
     }
     const send = () => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end(`<html><body>${pageFor(url)}</body></html>`);
+      res.end(`<html><body>${pageImpl(url)}</body></html>`);
     };
     if (typeof mode === 'object') setTimeout(send, mode.slowMs);
     else send();
@@ -242,6 +244,72 @@ describe('Tabroom lookups when Tabroom does not answer', () => {
     expect(res.tabroomChecked).toBe(true);
     expect(res.tabroomUnreachable).toBe(false);
     expect(requests.some((u) => isSearch(u, 'Minneapple'))).toBe(true);
+  });
+});
+
+describe('saved Tabroom results when Tabroom stops answering', () => {
+  // Four tournaments, each with its own pages, so each can be cached or not on its own.
+  const TOURNS = ['Glenbrooks', 'Harvard', 'Blake', 'Minneapple'];
+  const idOf = (name: string) => 41001 + TOURNS.indexOf(name);
+  function multiPage(url: string): string {
+    const q = new URL(url, 'http://x').searchParams;
+    if (url.includes('/index/search.mhtml')) {
+      const name = TOURNS.find((t) => (q.get('search') || '').startsWith(t)) || '';
+      return `<table><tr><td>Tournament</td><td><a href="/index/tourn/main.mhtml?tourn_id=${idOf(name)}">${name} Invitational</a></td><td>IL</td><td>11/22/2025</td></tr></table>`;
+    }
+    const id = q.get('tourn_id') || '';
+    if (url.includes('/results/index.mhtml')) return `<select name="event_id"><option value="1002">Varsity Public Forum</option></select>`;
+    if (url.includes('ranked_list.mhtml')) {
+      return `<table><thead><tr><th>Wins</th><th>Name</th><th>Code</th><th>School</th></tr></thead><tbody><tr><td>5</td>
+        <td><a href="/index/tourn/postings/entry_record.mhtml?tourn_id=${id}&entry_id=7">Fong &amp; Zhou</a></td>
+        <td><a href="/index/tourn/postings/entry_record.mhtml?tourn_id=${id}&entry_id=7">Cranbrook FZ</a></td><td>Cranbrook</td></tr></tbody></table>`;
+    }
+    if (url.includes('entry_record.mhtml')) {
+      const n = Number(id) - 41000;
+      return `<h4>Results</h4><table><tr class="yellowrow"><td colspan="10"></td></tr>
+        <tr class="row"><td rowspan="1">Round 1</td><td rowspan="1">Aff</td><td rowspan="1">vs Opp ${n}</td><td>Judge, A</td><td>${n % 2 ? 'W' : 'L'}</td></tr></table>`;
+    }
+    return '<html></html>';
+  }
+  const roundIn = (t: string) => ({ id: t, tournament: t, round: '1', side: 'A', opponent: `Opp ${TOURNS.indexOf(t) + 1}`, judge: 'A Judge' });
+  function memStore() {
+    const mem = new Map<string, unknown>();
+    return {
+      getCache: async (b: string, k: string) => (mem.has(`${b}:${k}`) ? mem.get(`${b}:${k}`) : null),
+      setCache: async (b: string, k: string, v: unknown) => void mem.set(`${b}:${k}`, v),
+    };
+  }
+  const q4 = { caselist: 'hspf26', school: 'Cranbrook', team: 'FoZh', debaters: ['Fong', 'Zhou'] };
+
+  it('cached, dead, cached, uncached: uses every saved result, waits for only the one dead request', async () => {
+    pageImpl = multiPage;
+    const store = memStore();
+    // Glenbrooks and Blake were looked up earlier, so their pages are saved.
+    const warm = await resolveTeamDecisionsFromTabroom({ ...q4, rounds: [roundIn('Glenbrooks'), roundIn('Blake')] }, { ...opts(), store });
+    expect(warm.decisions).toEqual({
+      Glenbrooks: expect.objectContaining({ outcome: 'W' }),
+      Blake: expect.objectContaining({ outcome: 'W' }),
+    });
+    expect(warm.tabroomChecked).toBe(true);
+
+    // Now Tabroom never answers.
+    modeFor = () => 'blackhole';
+    requests = [];
+    const t0 = Date.now();
+    const res = await resolveTeamDecisionsFromTabroom({ ...q4, rounds: TOURNS.map(roundIn) }, { ...opts(), store });
+    const ms = Date.now() - t0;
+    // Same decisions main finds offline: both saved wins, nothing for the two that need Tabroom.
+    expect(res.decisions).toEqual({
+      Glenbrooks: expect.objectContaining({ outcome: 'W' }),
+      Harvard: null,
+      Blake: expect.objectContaining({ outcome: 'W' }),
+      Minneapple: null,
+    });
+    expect(res.tabroomUnreachable).toBe(true);
+    expect(res.tabroomChecked).toBe(false);
+    // One dead request (Harvard); Minneapple fails at once without a request of its own.
+    expect(requests).toHaveLength(1);
+    expect(ms).toBeLessThan(LIMIT_MS * 2);
   });
 });
 
