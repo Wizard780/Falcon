@@ -527,8 +527,13 @@ export const windowPlugin = new Plugin<Win>({
     let sc: HTMLElement | null = null;
     // fast scrolling (a scrollbar drag, a fling: steps of a screen or more, past the margin each measure leaves): the
     // compositor scrolls the page before the scroll event comes, so each step must already be drawn. Draw the wide
-    // range of 48 children while it lasts
-    let lastY = 0, lastT = -Infinity, fastUntil = 0, shrink = 0;
+    // range of 48 children while it lasts. Only for the user's own scrolling (wheel, touch, a pointer held on the
+    // scroller: its scrollbar): the page's own scrolls (zoom, Find, the outline) are drawn in their frame anyway, and
+    // a zoom's steps, a few screens each, would swap the range back and forth under the text
+    let lastY = 0, lastT = -Infinity, fastUntil = 0, shrink = 0, input = -Infinity, held = false;
+    const onInput = () => { input = performance.now(); };
+    const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
+    const onUp = () => { held = false; };
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -564,7 +569,7 @@ export const windowPlugin = new Plugin<Win>({
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
       // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
       const t = performance.now();
-      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || t < fastUntil);
+      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || t < fastUntil) && (held || t - input < FAST_HOLD);
       if (fast) fastUntil = Infinity;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
@@ -575,6 +580,8 @@ export const windowPlugin = new Plugin<Win>({
       }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    const inputs = [['wheel', onInput], ['touchmove', onInput], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onUp]] as const;
+    for (const [type, f] of inputs) document.addEventListener(type, f, { capture: true, passive: true });
     // the page changed height (typing, zoom, a new window width, another doc swapped in)
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon);
     ro?.observe(view.dom);
@@ -586,7 +593,9 @@ export const windowPlugin = new Plugin<Win>({
         groupPlaceholders(v, prev);
         if (readKey.getState(v.state) !== readKey.getState(prev) || (v.state.doc !== prev.doc && (!ro || v.state.doc.childCount !== prev.doc.childCount))) soon();
       },
-      destroy() { cancelAnimationFrame(raf); clearTimeout(shrink); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true }); },
+      destroy() { cancelAnimationFrame(raf); clearTimeout(shrink); ro?.disconnect(); dirty.delete(view); measures.delete(view); document.removeEventListener('scroll', onScroll, { capture: true });
+        for (const [type, f] of inputs) document.removeEventListener(type, f, { capture: true });
+      },
     };
   },
 });

@@ -657,7 +657,12 @@ describe('far paragraphs are empty placeholders', () => {
       // one jump (an outline click, a find): the few around it, as before
       scrollTo(100 * tall + 1000);
       expect(drawn()).toEqual([99, 100, 101, 102, 103, 104]);
-      // then a scrollbar drag or a fling, a few screens each event: main's 48-snapped range, built ahead of the compositor
+      // the page's own scrolls a few screens apart (a zoom keeping its place, Find): still the few, drawn in their frame
+      scrollTo(102 * tall + 1000);
+      scrollTo(104 * tall + 1000);
+      expect(drawn()).toEqual(Array.from({ length: 9 }, (_, i) => 99 + i)); // the near edge kept, not 48
+      // then a fling, a few screens each event: main's 48-snapped range, built ahead of the compositor
+      sc.dispatchEvent(new Event('wheel', { bubbles: true }));
       scrollTo(110 * tall + 1000);
       expect(drawn()).toEqual(Array.from({ length: 48 }, (_, i) => 96 + i));
       // stopped: back to the few around the screen
@@ -689,6 +694,7 @@ describe('far paragraphs are empty placeholders', () => {
     const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); clock += 30; };
     try {
       scrollTo(100 * tall + 1000);
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true })); // the scrollbar's thumb, held
       scrollTo(110 * tall + 1000); // fast: wide
       expect(drawn().at(-1)).toBe(143);
       // the next step comes 30 ms after that slow measure ended: still fast, so drawn ahead to the next 48 as main
