@@ -255,7 +255,10 @@ function createHistoryStore(rootDir) {
   }
 
   const REFS_KEY = Buffer.from(',"mediaRefs":');
-  /** The mediaRefs of a blob's JSON, from its end when both writers' `...,"mediaRefs":[...]}` is there: parsing a big doc's 14 MB would hold the main process. */
+  /**
+   * The mediaRefs of a blob's JSON, from its end when both writers' `...,"mediaRefs":[...]}` is there: parsing a big doc's 14 MB
+   * would hold the main process. It doesn't check the doc before it: gzip's checksum covers the bytes, and the refs are the blob's own.
+   */
   function blobRefs(buf) {
     const at = buf.lastIndexOf(REFS_KEY);
     if (at > 0 && buf[0] === 0x7b && buf[buf.length - 1] === 0x7d) {

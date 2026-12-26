@@ -186,5 +186,13 @@ describe('version history picture cleanup', () => {
     }
     expect(store._blobRefs(Buffer.from(`{"doc":{},"x":{"mediaRefs":["${PICS[1]}"]}}`))).toEqual([]);
     expect(() => store._blobRefs(Buffer.from('{"doc":'))).toThrow();
+    for (const odd of [
+      `{"doc":{},"mediaRefs":null}`, `{"doc":{},"mediaRefs":"${PICS[0]}"}`, `{"doc":{},"mediaRefs" : ["${PICS[0]}"]}`,
+      `{"doc":{},"mediaRefs":["${PICS[0]}"] }`, `{"mediaRefs":["${PICS[0]}"],"doc":{},"mediaRefs":["${PICS[1]}"]}`,
+      `{"doc":{},"mediaRefs":["${PICS[0]}",3,"zz"]}`, `{"doc":[{"mediaRefs":["${PICS[0]}"]}]}`,
+    ]) {
+      const whole = JSON.parse(odd).mediaRefs;
+      expect(store._blobRefs(Buffer.from(odd)), odd).toEqual(Array.isArray(whole) ? whole.filter((h: unknown) => typeof h === 'string' && /^[a-f0-9]{16,64}$/.test(h)) : []);
+    }
   });
 });
