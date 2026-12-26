@@ -71,7 +71,7 @@ if (require.main === module) {
     return rm(p, o);
   };
   const { recoveryStore } = require('../electron/recovery-store.cjs');
-  const store = recoveryStore(dir), acks = path.join(dir, '..', 'acks'), r = rng(+seed * 1000 + +run);
+  const store = recoveryStore(dir, { big: 0 }), acks = path.join(dir, '..', 'acks'), r = rng(+seed * 1000 + +run);
   let stopped = null;
   (async () => {
     for (let k = 1; ; k++) {

@@ -14,9 +14,9 @@ import { schema } from '../src/editor/schema';
 import { diskPieces, diskShape, packDisk, packList, unpackList, type Backup } from '../src/ui/recovery';
 
 const req = createRequire(import.meta.url);
-const { recoveryStore, MAGIC } = req('../electron/recovery-store.cjs') as {
+const { recoveryStore: realStore, MAGIC } = req('../electron/recovery-store.cjs') as {
   MAGIC: string;
-  recoveryStore: (dir: string) => {
+  recoveryStore: (dir: string, opts?: { big?: number }) => {
     file: (slot?: string) => string;
     write: (slot: string, bytes: Uint8Array | Uint8Array[] | string, opts?: { shape?: string; final?: boolean; media?: [number, number] }) => Promise<boolean>;
     read: (slot: string) => string;
@@ -25,6 +25,9 @@ const { recoveryStore, MAGIC } = req('../electron/recovery-store.cjs') as {
     drain: () => Promise<void>;
   };
 };
+// The side copy's own workings, on copies of any size; what decides between it and main's plain copy is tested below
+// with the store as it ships (side copies only for big copies, with room to spare).
+const recoveryStore = (dir: string, opts: { big?: number } = { big: 0 }) => realStore(dir, opts);
 const dec = new TextDecoder();
 const dirs: string[] = [];
 const tmpDir = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-recstore-')); dirs.push(d); return d; };
@@ -162,18 +165,20 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
     const r = rng(9), dir = tmpDir(), store = recoveryStore(dir), p = store.file('');
     const a = copyOf(r, 1, PICS[0]), b = copyOf(r, 2, PICS[0]), c = copyOf(r, 3, PICS[0]), d = copyOf(r, 4, PICS[1]);
     expect(await store.write('', a.bytes, { shape: 'A', media: a.media })).toBe(true);
-    fs.mkdirSync(`${p}.gz.tmp`); // the side copy can't be written
-    expect(await store.write('', b.bytes, { shape: 'A', media: b.media })).toBe(false);
-    expect(store.read('')).toBe(dec.decode(a.bytes));
+    fs.mkdirSync(`${p}.gz.tmp`); // the side copy can't be written: plain at once, as main
+    expect(await store.write('', b.bytes, { shape: 'A', media: b.media })).toBe(true);
+    expect(fs.readFileSync(p, 'utf8')).toBe(dec.decode(b.bytes));
     fs.rmdirSync(`${p}.gz.tmp`);
     expect(await store.write('', c.bytes, { shape: 'A', media: c.media })).toBe(true);
+    expect(fs.existsSync(`${p}.gz`)).toBe(true);
     expect(store.read('')).toBe(dec.decode(c.bytes));
     fs.mkdirSync(`${p}.tmp`); // nor a plain one
     expect(await store.write('', d.bytes, { shape: 'A', media: d.media })).toBe(false);
     expect(store.read('')).toBe(dec.decode(c.bytes)); // the plain copy and the side copy that names it, both still there
     fs.rmdirSync(`${p}.tmp`);
-    const e = copyOf(r, 5, PICS[0]); // the old pictures again: a side copy against the plain one still on disk
+    const e = copyOf(r, 5, PICS[0]); // after a failed write, the next copy is plain, as main
     expect(await store.write('', e.bytes, { shape: 'A', media: e.media })).toBe(true);
+    expect(fs.readFileSync(p, 'utf8')).toBe(dec.decode(e.bytes));
     expect(store.read('')).toBe(dec.decode(e.bytes));
     if (process.platform !== 'win32' && process.getuid?.() !== 0) { // a folder that can't be written (not on Windows, nor as root)
       fs.chmodSync(dir, 0o555);
@@ -230,7 +235,7 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
     });
   });
 
-  describe('a nearly full disk (the room main needs, not more: the whole run is in recovery-versions.test.ts)', () => {
+  describe('main\'s plain copy unless a side copy is clearly safe (the store as it ships)', () => {
     /** fs.promises.writeFile failing with ENOSPC in `dir` for anything `fails` says, and statfs saying `free`. */
     const fullDisk = (dir: string, fails: (p: string, size: number) => boolean, free: number) => {
       const { writeFile, statfs } = fsp;
@@ -241,34 +246,80 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
       fsp.statfs = (async () => ({ bsize: 4096, bavail: Math.floor(free / 4096) })) as unknown as typeof fsp.statfs;
       return () => Object.assign(fsp, { writeFile, statfs });
     };
-    const longer = (c: { bytes: Uint8Array; media: [number, number] }, extra: string) => {
-      const t = dec.decode(c.bytes), at = t.indexOf('"doc":"') + 7, add = Buffer.byteLength(extra);
-      return { bytes: new Uint8Array(Buffer.from(t.slice(0, at) + extra + t.slice(at))), media: [c.media[0] + add, c.media[1] + add] as [number, number] };
+    /** A copy of about `n` bytes, its pictures (`pic`) where the page says. */
+    const sized = (k: number, n: number, pic = PICS[0]) => {
+      const head = `[{"k":${k},"doc":"${'w'.repeat(Math.max(0, n - 100 - pic.length))}"}`, bytes = new Uint8Array(Buffer.from(head + pic + '}]'));
+      return { bytes, media: [head.length, head.length + pic.length] as [number, number] };
+    };
+    const MB = 1024 * 1024;
+    const wentPlain = async (store: ReturnType<typeof realStore>, c: { bytes: Uint8Array; media: [number, number] }, opts = {}) => {
+      expect(await store.write('', c.bytes, { shape: 'S', media: c.media, ...opts })).toBe(true);
+      expect(store.read('')).toBe(dec.decode(c.bytes));
+      return fs.readFileSync(store.file(''), 'utf8') === dec.decode(c.bytes);
     };
 
-    it('when the plain copy can\'t be written, the copy goes beside the one on disk, its pictures still left out', async () => {
-      const r = rng(31), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
-      await store.write('', A.bytes, { shape: 'S', media: A.media });
-      const undo = fullDisk(dir, (f) => f === `${p}.tmp`, 0); // no room for a second plain copy
-      try {
-        expect(await store.write('', B.bytes, { shape: 'S', media: B.media, final: true })).toBe(true);
-      } finally { undo(); }
-      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
-      expect(fs.readFileSync(p, 'utf8')).toBe(dec.decode(A.bytes));
-      const side = fs.readFileSync(`${p}.gz`), inner = gunzipSync(side.subarray(side.indexOf(10) + 1));
-      expect(inner.subarray(0, inner.indexOf(10)).toString()).toBe(`${A.media[0]} ${A.media[1]} ${B.media[0]}`);
+    it('small copies always go plain; big ones go beside it with room to spare', async () => {
+      const small = realStore(tmpDir()), big = realStore(tmpDir());
+      expect([await wentPlain(small, sized(1, MB)), await wentPlain(small, sized(2, MB)), await wentPlain(small, sized(3, 4 * MB - 1000))]).toEqual([true, true, true]);
+      expect([await wentPlain(big, sized(1, 5 * MB)), await wentPlain(big, sized(2, 5 * MB))]).toEqual([true, false]);
     });
 
-    it('when taking the side copy away to make room doesn\'t help after all, it goes back', async () => {
-      const r = rng(37), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
-      await store.write('', A.bytes, { shape: 'S', media: A.media });
-      await store.write('', B.bytes, { shape: 'S', media: B.media });
-      const held = fs.statSync(`${p}.gz`).size, C = longer(copyOf(r, 3, PICS[0]), 'typed '.repeat(20_000));
-      const undo = fullDisk(dir, (_f, size) => size > held, 1e9); // statfs says there's room; only the side copy's size fits
+    it('without ten times the room every window\'s copies need, as main: plain', async () => {
+      const dir = tmpDir(), store = realStore(dir);
+      await wentPlain(store, sized(1, 5 * MB));
+      const undo = fullDisk(dir, () => false, 99 * MB); // under 10 x (5 MB + its temp file)
+      try { expect(await wentPlain(store, sized(2, 5 * MB))).toBe(true); } finally { undo(); }
+      expect(await wentPlain(store, sized(3, 5 * MB))).toBe(false); // room again
+    });
+
+    it('a copy that shrank to under half the plain one goes plain, and never keeps the big one', async () => {
+      const store = realStore(tmpDir());
+      await wentPlain(store, sized(1, 12 * MB));
+      expect(await wentPlain(store, sized(2, 5 * MB))).toBe(true);
+    });
+
+    it('a plain copy gone or replaced since: plain', async () => {
+      const dir = tmpDir(), store = realStore(dir), p = store.file('');
+      await wentPlain(store, sized(1, 5 * MB));
+      fs.rmSync(p);
+      expect(await wentPlain(store, sized(2, 5 * MB))).toBe(true);
+      fs.writeFileSync(p, fs.readFileSync(p)); // the same bytes, written by something else
+      expect(await wentPlain(store, sized(3, 5 * MB))).toBe(true);
+    });
+
+    it('a side copy that can\'t be written, for any reason: plain at once', async () => {
+      const dir = tmpDir(), store = realStore(dir), p = store.file('');
+      await wentPlain(store, sized(1, 5 * MB));
+      const undo = fullDisk(dir, (f) => f.endsWith('.gz.tmp'), 1e12);
+      try { expect(await wentPlain(store, sized(2, 5 * MB))).toBe(true); } finally { undo(); }
+      expect(fs.existsSync(`${p}.gz`)).toBe(false);
+    });
+
+    it('the newest copy is never removed before the next is in place: a plain copy that fails keeps the side copy', async () => {
+      const dir = tmpDir(), store = realStore(dir), p = store.file(''), b = sized(2, 5 * MB);
+      await wentPlain(store, sized(1, 5 * MB));
+      expect(await wentPlain(store, b)).toBe(false);
+      const rm = fsp.rm, removed: string[] = [];
+      fsp.rm = (async (t: fs.PathLike, o?: fs.RmOptions) => { removed.push(String(t)); return rm(t, o); }) as typeof fsp.rm;
+      const undo = fullDisk(dir, (f) => f === `${p}.tmp`, 0);
       try {
-        expect(await store.write('', C.bytes, { shape: 'S', media: C.media, final: true })).toBe(false);
-      } finally { undo(); }
-      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
+        const c = sized(3, 5 * MB);
+        expect(await store.write('', c.bytes, { shape: 'S', media: c.media, final: true })).toBe(false);
+      } finally { undo(); fsp.rm = rm; }
+      expect(removed).not.toContain(`${p}.gz`);
+      expect(realStore(dir).read('')).toBe(dec.decode(b.bytes));
+    });
+
+    it('a side copy there but unreadable: the orphan pickup leaves both files for a later try', async () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return; // file modes
+      const dir = tmpDir(), store = recoveryStore(dir), p = store.file('w2');
+      await store.write('w2', 'A', { shape: 's' });
+      await store.write('w2', 'B', { shape: 's' });
+      fs.chmodSync(`${p}.gz`, 0);
+      expect(recoveryStore(dir).orphans('')).toEqual([]);
+      expect(fs.readdirSync(dir).sort()).toEqual(['recovery-w2.json', 'recovery-w2.json.gz']);
+      fs.chmodSync(`${p}.gz`, 0o644);
+      expect(recoveryStore(dir).orphans('')).toEqual(['B']);
     });
 
     it('a side copy\'s temp file a killed window left takes no room once the last window picks it up', async () => {
@@ -277,20 +328,6 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
       fs.writeFileSync(path.join(dir, 'recovery-w2.json.gz.tmp'), 'x'.repeat(10_000)); // the kill came mid-write
       expect(recoveryStore(dir).orphans('')).toEqual(['[{"w":2}]']);
       expect(fs.readdirSync(dir).filter((f) => f.includes('.gz'))).toEqual([]);
-    });
-
-    it('and when it wouldn\'t make room, the side copy stays where it is', async () => {
-      const r = rng(41), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
-      await store.write('', A.bytes, { shape: 'S', media: A.media });
-      await store.write('', B.bytes, { shape: 'S', media: B.media });
-      const C = longer(copyOf(r, 3, PICS[0]), 'typed '.repeat(20_000)), rm = fsp.rm, removed: string[] = [];
-      fsp.rm = (async (t: fs.PathLike, o?: fs.RmOptions) => { removed.push(String(t)); return rm(t, o); }) as typeof fsp.rm;
-      const undo = fullDisk(dir, () => true, 0);
-      try {
-        expect(await store.write('', C.bytes, { shape: 'S', media: C.media, final: true })).toBe(false);
-      } finally { undo(); fsp.rm = rm; }
-      expect(removed).not.toContain(`${p}.gz`);
-      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
     });
   });
 

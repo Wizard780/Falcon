@@ -60,7 +60,7 @@ describe.runIf(mainCjs && mainRecoveryTs)('recovery files between this version a
   });
 
   it('downgrade: main reads what this version wrote, missing at most the edits since the last plain copy, and its orphan pickup leaves nothing that misleads this one', async () => {
-    const dir = tmp(), store = recoveryStore(dir), main = await mainReader();
+    const dir = tmp(), store = recoveryStore(dir, { big: 0 }), main = await mainReader();
     let d = doc.create(null, blocks);
     await sendNew(store, list(d)); // the doc became unsaved: plain
     const atPlain = d;
@@ -87,7 +87,7 @@ describe.runIf(mainCjs && mainRecoveryTs)('recovery files between this version a
   });
 
   it('downgrade then main writes: this version reads main\'s copy, not its own stale side copy', async () => {
-    const dir = tmp(), store = recoveryStore(dir), main = await mainReader();
+    const dir = tmp(), store = recoveryStore(dir, { big: 0 }), main = await mainReader();
     let d = doc.create(null, blocks);
     await sendNew(store, list(d));
     d = new Transform(d).insert(3, schema.text('SIDE ')).doc;

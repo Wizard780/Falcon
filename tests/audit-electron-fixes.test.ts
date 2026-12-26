@@ -312,7 +312,7 @@ describe('crash recovery through main.cjs: a gzipped copy beside the plain one',
       h.emitIpc('falcon:part', page, n, u8(text.slice(7)));
       h.emitIpc('falcon:recovery-write', page, { parts: n, media: at < 0 ? undefined : [Buffer.byteLength(text.slice(0, at)), Buffer.byteLength(text.slice(0, at + pics.length))], ...extra });
     };
-    const copy = (k: number) => `[{"k":${k},"doc":"${'typed '.repeat(2000)}${k}"${pics}}]`;
+    const copy = (k: number) => `[{"k":${k},"doc":"${'typed '.repeat(700_000)}${k}"${pics}}]`; // big: side copies are for those
     const settle = () => new Promise((r) => setTimeout(r, 200));
     const read = () => { const e = { sender: page, returnValue: '' as unknown }; h.emitIpcEvent('falcon:recovery-read', e); return e.returnValue; };
     const file = path.join(userData, 'recovery.json');
@@ -321,7 +321,7 @@ describe('crash recovery through main.cjs: a gzipped copy beside the plain one',
     send(copy(2), { shape: 'A' });
     await settle();
     expect(fs.readFileSync(file, 'utf8')).toBe(copy(1)); // plain, what an older version reads
-    expect(fs.statSync(`${file}.gz`).size).toBeLessThan(5_000); // beside it: small, the pictures left out
+    expect(fs.statSync(`${file}.gz`).size).toBeLessThan(copy(2).length / 100); // beside it: small, the pictures left out
     expect(read()).toBe(copy(2));
     send(copy(3), { shape: 'A', final: true }); // the page going away: plain
     await settle();

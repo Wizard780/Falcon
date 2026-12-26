@@ -2,16 +2,18 @@
 // Crash-recovery files for docs too big for the page's localStorage (main.cjs hands the page's copies here). No
 // Electron in this file, so tests run this exact code, killed at random moments.
 //
-// recovery.json (recovery-<slot>.json for other windows) is the plain JSON copy every version of Falcon reads. A
-// copy goes there whole when this run hasn't written one yet, when the docs it holds or their names or unsaved state
-// changed (`shape`), when the last one is ten minutes old, when the page is going away (`final`), and when it doesn't say what it is (an older page).
-// Between those, a copy goes to recovery.json.gz beside it, gzipped and with the plain copy's pictures left out: its
-// first line names the plain copy it was made against, by SHA-256 and by the file itself (inode and modified time,
-// new with every write, as each goes through a rename): a plain copy written again with the same bytes, as after an
-// undo, is a newer one, and a side copy made against the one before never reads with it. Inside the gzip, where those
-// pictures sit in each. Reading puts them back, and takes the plain copy alone if anything about the side copy is off: no match, cut short (gzip
-// checks its own length and CRC), damaged, or from somewhere else. Each file goes through a temp file and a rename,
-// so a crash mid-write keeps the last good one; only the newest copy waits while one is written.
+// recovery.json (recovery-<slot>.json for other windows) is the plain JSON copy every version of Falcon reads, written
+// whole through a temp file and a rename, exactly as main does. That is what happens unless every one of these holds,
+// when the copy goes to recovery.json.gz beside it instead, gzipped and with the plain copy's pictures left out:
+// the copy is big (BIG), this run wrote the plain copy and it is still the file on disk, the docs and their pictures
+// are the same as in it, it is under ten minutes old, the page isn't going away (`final`), the copy hasn't shrunk to
+// under half of it, and the disk has many times (ROOM) the room every window's plain copy and its temp file need.
+// A side copy that can't be written for any reason means the plain copy is written at once. The side copy's first
+// line names the plain copy it was made against, by SHA-256 and by the file itself (inode and modified time, new with
+// every write, as each goes through a rename), so a later plain copy, even with the same bytes, never reads with an
+// old one. Inside the gzip, where the pictures sit in each. Reading puts them back, and takes the plain copy alone if
+// anything about the side copy is off: no match, cut short (gzip checks its own length and CRC), damaged, or from
+// somewhere else. Only the newest copy waits while one is written.
 const crypto = require('node:crypto');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
@@ -36,7 +38,8 @@ async function replace(p, data) {
     throw err;
   }
 }
-const noRoom = (err) => err?.code === 'ENOSPC' || err?.code === 'EDQUOT';
+// a side copy only for copies this big, and only with this many times the room the plain copies need
+const BIG = 4 * 1024 * 1024, ROOM = 10;
 /** The byte range the page says its pictures take, or none: a wrong one only costs size, as both copies are compared. */
 function mediaRange(media, length) {
   const [s, e] = Array.isArray(media) ? media : [];
@@ -45,23 +48,25 @@ function mediaRange(media, length) {
 
 /** Which plain copy this is: its bytes, and the file they were written as. */
 const plainId = (bytes, st) => `${sha(bytes)} ${st.ino}:${st.mtimeNs}`;
-/** The identity of the plain copy at `p` as it is on disk now. Throws when there's none. */
-async function diskId(p) {
-  const fh = await fs.open(p, 'r');
-  try { const st = await fh.stat({ bigint: true }); return plainId(await fh.readFile(), st); } finally { await fh.close(); }
-}
 /** The side copy for `bytes` against the plain copy `id`, its pictures [from, to) and this copy's [s, e) left out. */
 async function writeSide(p, id, from, to, bytes, s, e) {
   const z = await gzip(Buffer.concat([Buffer.from(`${from} ${to} ${s}\n`, 'latin1'), bytes.subarray(0, s), bytes.subarray(e)]), { level: 1 });
   await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${id}\n`, 'latin1'), z]));
 }
-/** The copy in `p` (with its side copy, when that one belongs to it), as text. Throws when there's no file. */
-function readCopy(p) {
+/**
+ * The copy in `p` (with its side copy, when that one belongs to it), as text. Throws when there's no file, and with
+ * `strict` when there is a side copy that can't be read (rather than none, or one that doesn't belong).
+ */
+function readCopy(p, strict = false) {
   const fd = fsSync.openSync(p, 'r');
   let plain, st;
   try { st = fsSync.fstatSync(fd, { bigint: true }); plain = fsSync.readFileSync(fd); } finally { fsSync.closeSync(fd); }
+  let side;
+  try { side = fsSync.readFileSync(sideOf(p)); } catch (err) {
+    if (strict && err.code !== 'ENOENT') throw err;
+    return plain.toString('utf8');
+  }
   try {
-    const side = fsSync.readFileSync(sideOf(p));
     const nl = side.indexOf(10);
     if (nl < 0 || side.subarray(0, nl).toString('latin1') !== `${MAGIC} ${plainId(plain, st)}`) return plain.toString('utf8');
     const inner = zlib.gunzipSync(side.subarray(nl + 1)); // its own length and CRC checked, the picture places with it
@@ -75,57 +80,47 @@ function readCopy(p) {
   }
 }
 
-function recoveryStore(dir) {
+/** `big`: the smallest copy that may go beside the plain one (tests lower it). */
+function recoveryStore(dir, { big = BIG } = {}) {
   const file = (slot = '') => path.join(dir, slot ? `recovery-${slot}.json` : 'recovery.json');
-  const queues = new Map(); // slot -> { next, busy, base: the plain copy this run put on disk, or null }
+  const queues = new Map(); // slot -> { next, busy, base: the plain copy this run put on disk, or null; size: its last copy's }
   const queue = (slot) => {
-    if (!queues.has(slot)) queues.set(slot, { next: null, busy: null, base: null });
+    if (!queues.has(slot)) queues.set(slot, { next: null, busy: null, base: null, size: 0 });
     return queues.get(slot);
   };
 
+  /** Whether this copy can go beside the plain copy rather than replace it (see the top of this file). */
+  async function sideOk(p, q, op, bytes, media) {
+    const base = q.base, age = base ? Date.now() - base.at : -1; // (a clock set back: no telling)
+    if (!base || op.final || typeof op.shape !== 'string' || op.shape !== base.shape || !(age >= 0 && age < PLAIN_EVERY_MS)) return false;
+    if (bytes.length < big || bytes.length * 2 < base.size || sha(media) !== base.media) return false;
+    try {
+      const st = await fs.stat(p, { bigint: true });
+      if (`${st.ino}:${st.mtimeNs}` !== base.file) return false; // gone, or not the one this run wrote
+      const { bavail, bsize } = await fs.statfs(dir);
+      const need = [...queues.values()].reduce((t, x) => t + 2 * (x === q ? Math.max(x.size, bytes.length) : x.size), 0);
+      return Number(bavail) * Number(bsize) >= ROOM * need;
+    } catch {
+      return false;
+    }
+  }
+
   async function land(p, q, op) {
     const bytes = op.bytes;
-    if (!bytes.length) { q.base = null; await fs.rm(p, { force: true }); await fs.rm(sideOf(p), { force: true }); return; }
+    if (!bytes.length) { q.base = null; q.size = 0; await fs.rm(p, { force: true }); await fs.rm(sideOf(p), { force: true }); return; }
     const [s, e] = mediaRange(op.media, bytes.length), media = bytes.subarray(s, e), base = q.base;
-    const age = base ? Date.now() - base.at : 0, fresh = age >= 0 && age < PLAIN_EVERY_MS; // (a clock set back: no telling)
-    // temp files a kill left take room main's one temp file (written over each time) doesn't
-    await Promise.all([`${p}.tmp`, `${sideOf(p)}.tmp`].map((t) => fs.rm(t, { force: true }).catch(() => {})));
-    const plain = async () => {
-      q.base = null; // until the new plain copy is known to be in place
-      await replace(p, bytes);
-      const st = await fs.stat(p, { bigint: true });
-      q.base = typeof op.shape === 'string' ? { at: Date.now(), id: plainId(bytes, st), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
-      // left behind (a crash first, or it can't be removed), it names the file this one replaced, so it's never read with it
-      await fs.rm(sideOf(p), { force: true }).catch(() => {});
-    };
-    let full;
-    try {
-      if (base && fresh && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) await writeSide(p, base.id, base.from, base.to, bytes, s, e);
-      else await plain();
-      return;
-    } catch (err) {
-      if (!noRoom(err)) throw err;
-      full = err;
+    if (await sideOk(p, q, op, bytes, media)) {
+      try { await writeSide(p, base.id, base.from, base.to, bytes, s, e); return; } catch { /* any trouble: plain, as main */ }
     }
-    // Nearly full: main's two copies (the old one and its temp file) fit, but not those plus the side copy. The plain
-    // copy on disk still stands, so this copy goes beside it, its pictures left out if they're that copy's, or whole.
-    let id = null;
-    try { id = await diskId(p); } catch { /* none */ }
-    if (id) {
-      const b = (q.base = base?.id === id ? base : null), same = b && media.equals(b.media);
-      try { await writeSide(p, id, same ? b.from : 0, same ? b.to : 0, bytes, same ? s : 0, same ? e : 0); return; } catch (err) { if (!noRoom(err)) throw err; }
-    }
-    // Not even that: when taking the side copy away makes room for a plain one (so main's would fit), do that and
-    // write it plain, as main does. A crash before that lands reads the plain copy, older; if it doesn't land, the
-    // side copy goes back. When it wouldn't make room, nothing changes, as with main.
-    let held = null;
-    try { held = await fs.readFile(sideOf(p)); } catch { /* none */ }
-    try {
-      const { bavail, bsize } = await fs.statfs(dir), block = (n) => Math.ceil(n / bsize) * bsize;
-      if (bavail * bsize + block(held?.length ?? 0) < block(bytes.length)) throw full;
-    } catch (err) { if (err === full) throw err; /* can't tell: try */ }
-    await fs.rm(sideOf(p), { force: true });
-    try { await plain(); } catch (err) { if (held) await replace(sideOf(p), held).catch(() => {}); throw err; }
+    // as main: the copy whole, through a temp file and a rename
+    q.base = null; // until the new plain copy is known to be in place
+    await fs.rm(`${sideOf(p)}.tmp`, { force: true }).catch(() => {}); // one a kill left takes room main's doesn't
+    await replace(p, bytes);
+    q.size = bytes.length;
+    const st = await fs.stat(p, { bigint: true });
+    q.base = typeof op.shape === 'string' ? { at: Date.now(), id: plainId(bytes, st), file: `${st.ino}:${st.mtimeNs}`, size: bytes.length, shape: op.shape, media: sha(media), from: s, to: e } : null;
+    // left behind (a crash first, or it can't be removed), it names the file this one replaced, so it's never read with it
+    await fs.rm(sideOf(p), { force: true }).catch(() => {});
   }
 
   return {
@@ -171,11 +166,12 @@ function recoveryStore(dir) {
         if (/^recovery-.+\.json\.gz$/.test(f) && f !== `${ownName}.gz` && !names.includes(f.slice(0, -3))) { try { fsSync.rmSync(p, { force: true }); } catch { /* can't: it's never read */ } continue; }
         if (!/^recovery-.+\.json$/.test(f) || f === ownName) continue;
         try {
-          out.push(readCopy(p));
+          const text = readCopy(p, true); // a side copy there but unreadable: both stay for a later try
+          const q = queues.get(f.slice('recovery-'.length, -'.json'.length));
+          if (q) { q.base = null; q.size = 0; } // that slot's next copy, if it's used again, is plain
+          out.push(text);
           fsSync.rmSync(p, { force: true });
           fsSync.rmSync(sideOf(p), { force: true });
-          const q = queues.get(f.slice('recovery-'.length, -'.json'.length));
-          if (q) q.base = null; // that slot's next copy, if it's used again, is plain
         } catch { /* unreadable: skip it */ }
       }
       return out;
