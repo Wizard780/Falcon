@@ -166,7 +166,8 @@ async function previewShowing(bridge: Record<string, unknown> = {}, before?: (ap
   const sc = v.dom.closest('.f-scroll') as HTMLElement;
   sc.getBoundingClientRect = () => ({ width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600 }) as DOMRect;
   const o = s as unknown as { answerNow: (...a: unknown[]) => void }, now = o.answerNow.bind(s);
-  o.answerNow = (...a) => { setTimeout(() => now(...a), 1500); }; // the live doc comes a moment after the preview
+  let lost = false; // answers due now are lost with the connection (a dropped link)
+  o.answerNow = (...a) => { setTimeout(() => { if (!lost) now(...a); }, 1500); }; // the live doc comes a moment after the preview
   vi.spyOn(collab, 'starred').mockReturnValue({ name: 'Mock recipient', code: 'mock', starred: true } as never);
   vi.spyOn(collab, 'current').mockReturnValue({ ...collab.current(), status: 'ready' });
   await before?.(app);
@@ -175,13 +176,13 @@ async function previewShowing(bridge: Record<string, unknown> = {}, before?: (ap
   if (!before) expect(preview()?.textContent).toContain('PUBLIC CARD');
   const hidden = v.state.doc;
   const sentText = () => sent.mock.calls.map((c) => { const f = c[1] as unknown as { size: number; textBetween: (a: number, b: number) => string }; return f.textBetween(0, f.size); });
-  return { app, v, hidden, preview, sentText, sc };
+  return { app, v, hidden, preview, sentText, sc, loseAnswers: () => { lost = true; } };
 }
 
 describe('a dropped connection while the preview shows', { timeout: 20_000 }, () => {
   it('the preview goes while the link is down, and shows again once it is back (they had not taken it away)', async () => {
     let mine: { drop: () => void } | undefined;
-    const { app, preview } = await previewShowing({}, async () => {
+    const { app, preview, loseAnswers } = await previewShowing({}, async () => {
       // the joiner's socket: the one that asks (the host outside the App never does); the relay's own WebSocket by now
       const send = WebSocket.prototype.send;
       WebSocket.prototype.send = function (this: WebSocket, data: never) { if (typeof data !== 'string' && (data as Uint8Array)[0] === 2) mine = this as never; send.call(this, data); };
@@ -189,6 +190,10 @@ describe('a dropped connection while the preview shows', { timeout: 20_000 }, ()
     });
     expect(preview()?.textContent).toContain('PUBLIC CARD');
     expect(mine).toBeTruthy();
+    // the host's answer to the first ask goes with the link (the relay may give the joiner its old slot back, and an answer
+    // landing after that would open the live doc first, which is fine but not what this checks); the new ask's previews
+    // come in before the live doc, as they always do
+    loseAnswers();
     await app.act(() => mine!.drop(), 300);
     expect(preview()).toBeNull();
     const end = Date.now() + 5000;
