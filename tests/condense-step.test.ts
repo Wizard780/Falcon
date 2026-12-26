@@ -404,14 +404,16 @@ describe('Condense on a big card', () => {
 
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
     it(`${mode}: three steps for the spaces, not one per edit (the joins stay the old command's own)`, () => {
-      let s = createState(bigCard(2000));
+      // the joins still take a step each, slow on a very big card: a smaller one counts the same
+      const lines = mode === 'integrity' ? 2000 : 600;
+      let s = createState(bigCard(lines));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
       const n = trOf(s, condense(mode))!, o = trOf(s, oldCondense(mode))!;
       const spaces = trOf(s, oldCondense('integrity'))!.steps.length, joins = o.steps.length - spaces;
-      expect(spaces).toBeGreaterThan(7000);
+      expect(spaces).toBeGreaterThan(3.5 * lines);
       expect(n.steps.length).toBe(3 + joins);
       const s1 = step(s, condense(mode));
-      expect(s1.doc.childCount).toBe(mode === 'integrity' ? 2002 : 4);
+      expect(s1.doc.childCount).toBe(mode === 'integrity' ? lines + 2 : 4);
       same(s1.doc, step(s, oldCondense(mode)).doc);
       const s2 = step(s1, undo);
       same(s2.doc, s.doc);
