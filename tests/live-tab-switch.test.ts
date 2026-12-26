@@ -206,19 +206,37 @@ describe('a live doc shown again', () => {
     same(A, B);
   });
 
-  it('marks on a picture, which never reach Loro, are no reason to rebuild: back the fast way, the mark still shown', async () => {
-    const { A, B } = await pair(doc0(20));
-    B.view.dispatch(B.view.state.tr.insert(B.view.state.doc.content.size, schema.node('paragraph', null, [schema.nodes.image.create({ src: PIC })])));
-    await flush(A, B);
-    const end = B.view.state.doc.content.size;
-    B.view.dispatch(B.view.state.tr.addMark(end - 2, end - 1, schema.marks.underline.create()));
+  // Loro keeps marks on text only, so a highlight across a footnote reference (or a picture, or a line break) is on that
+  // node in the editor but not in Loro: main's rebuild on return drops it there, and so does this
+  for (const [name, leaf] of [['footnote reference', () => schema.nodes.footnote.create({ content: [{ type: 'text', text: 'Note' }] })],
+    ['picture', () => schema.nodes.image.create({ src: PIC })], ['line break', () => schema.nodes.hard_break.create()]] as const)
+    it(`a highlight across a ${name}, then away and back: rebuilt as on main, the mark gone from it and kept on the text`, async () => {
+      const { A, B } = await pair(doc0(20));
+      B.view.dispatch(B.view.state.tr.insert(B.view.state.doc.content.size, schema.node('paragraph', null, [schema.text('before '), leaf(), schema.text(' after')])));
+      await flush(A, B);
+      const end = B.view.state.doc.content.size;
+      B.view.dispatch(B.view.state.tr.addMark(end - 15, end - 1, schema.marks.highlight.create())); // all of the paragraph
+      await flush(A, B);
+      const kids = () => B.view.state.doc.lastChild!.content.content;
+      expect(kids().map((n) => n.marks.length)).toEqual([1, 1, 1]);
+      const map = mapping(B);
+      away(B);
+      back(B); await tick();
+      expect(mapping(B)).not.toBe(map);
+      expect(kids().map((n) => n.marks.length)).toEqual([1, 0, 1]);
+      expect(B.view.state.doc.eq(rebuilt(B))).toBe(true);
+    });
+
+  it('a file with footnotes, pictures and line breaks but no marks on them: back the fast way', async () => {
+    const { A, B } = await pair(schema.node('doc', null, [...doc0(20).content.content, schema.node('paragraph', null, [schema.text('a', [schema.marks.highlight.create()]),
+      schema.nodes.footnote.create({ content: [{ type: 'text', text: 'Note' }] }), schema.nodes.hard_break.create(), schema.nodes.image.create({ src: PIC })])]));
+    B.view.dispatch(B.view.state.tr.insertText('mine ', 30));
     await flush(A, B);
     const map = mapping(B);
     away(B);
-    await tick(300);
     back(B); await tick();
     expect(mapping(B)).toBe(map);
-    expect(B.view.state.doc.lastChild!.firstChild!.marks).toHaveLength(1);
+    expect(B.view.state.doc.eq(rebuilt(B))).toBe(true);
   });
 
   it('the slow way still runs, and reads Loro, when the tab was away with nobody keeping it up to date', async () => {
