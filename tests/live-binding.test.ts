@@ -766,3 +766,20 @@ it('syncs linked excerpts and their positions across edits and Loro undo', async
   await flush(A, B);
   expect(A.view.state.doc.lastChild?.textContent).toBe('Trips rose?');
 });
+
+it('typing above a link in a live session keeps the other paragraphs drawn on both sides', async () => {
+  const tag = P('tag', 'Transit'), cite = P('normal', 'Smith'), body = P('normal', 'Trips rose');
+  const from = tag.nodeSize + cite.nodeSize + 1, to = from + body.content.size;
+  const start = to + 1, end = start + body.nodeSize;
+  const references = [{ from, to, start, end, by: 0, hl: 'keep', heading: false }];
+  const { A, B } = await pair(schema.node('doc', { references }, [tag, cite, body, P('normal', 'Trips rose')]));
+  const kept = [A, B].map((s) => s.view.nodeDOM(start));
+  caret(B, 'Transit');
+  type(B, 'New ');
+  await flush(A, B);
+  for (const [i, s] of [A, B].entries()) {
+    expect(s.view.state.doc.attrs.references[0].start).toBe(start + 4);
+    expect(s.view.nodeDOM(start + 4)).toBe(kept[i]);
+    expect(s.view.dom.textContent).toBe('New TransitSmithTrips roseTrips rose');
+  }
+});
