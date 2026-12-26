@@ -690,6 +690,7 @@ async function writeChanges(base, old, files) {
     buf.set(hide, o); o += align(base.F);
     Buffer.from(U32.from(before).buffer).copy(buf, o); o += align(4 * FD);
     Buffer.from(gmap.buffer).copy(buf, o);
+    buf.writeDoubleLE(sumOf(buf), 72);
     close(dx);
     const fd = fs.openSync(tmp, 'r+');
     try { writeAll(fd, buf, buf.length, at); fs.ftruncateSync(fd, at + buf.length); } finally { fs.closeSync(fd); }
@@ -729,24 +730,31 @@ async function sameGroups(base, dx) {
   return gmap;
 }
 
+/** A hash of a changes index's trailer (`t`, from its name on) but for the last number of its header, where it goes:
+ *  a trailer damaged in place, at the right size, isn't taken for one. */
+const sumOf = (t) => hash(t.toString('latin1', 16, 72) + t.toString('latin1', 80))[0];
+
 /** `base` with its changes index beside it, for searching both as one (see query), or null when there isn't one, or
  *  it's damaged, or it was made for another big index file. */
 function openChanges(base) {
   const dx = open(changesFile(base.file), true);
   if (!dx) return null;
   try {
-    const FB = base.F, size = dx.size - dx.end, pre = Buffer.alloc(Math.min(size, 80));
-    readAll(dx.fd, pre, pre.length, dx.end);
-    if (pre.length < 80 || pre.toString('latin1', 0, CHANGES.length) !== CHANGES) throw new Error('not one');
-    const h = new F64(pre.buffer.slice(pre.byteOffset + 16, pre.byteOffset + 80));
+    const FB = base.F, size = dx.size - dx.end;
+    if (size < 80 || size > 80 + align(FB) + align(4 * dx.F) + align(4 * dx.G)) throw new Error('size');
+    const t = Buffer.alloc(size);
+    readAll(dx.fd, t, size, dx.end);
+    if (t.toString('latin1', 0, CHANGES.length) !== CHANGES) throw new Error('not one');
+    const h = new F64(t.buffer.slice(t.byteOffset + 16, t.byteOffset + 80));
     if (h[0] !== base.size || h[1] !== base.mtimeMs || h[2] !== base.sum[0] || h[3] !== base.sum[1]) throw new Error('another index');
     const FD = dx.F, GD = dx.G;
     if (h[4] !== FB || h[5] !== FD || h[6] !== GD || size !== 80 + align(FB) + align(4 * FD) + align(4 * GD)) throw new Error('size');
+    if (h[7] !== sumOf(t)) throw new Error('damaged');
     const gone = new U8(FB + FD), before = new U32(FD), gmap = new Int32Array(GD);
-    let o = dx.end + 80;
-    readAll(dx.fd, gone, FB, o); o += align(FB);
-    readAll(dx.fd, before, 4 * FD, o); o += align(4 * FD);
-    readAll(dx.fd, gmap, 4 * GD, o);
+    let o = 80;
+    t.copy(gone, 0, o, o + FB); o += align(FB);
+    t.copy(Buffer.from(before.buffer), 0, o, o + 4 * FD); o += align(4 * FD);
+    t.copy(Buffer.from(gmap.buffer), 0, o, o + 4 * GD);
     let files = FD, cards = dx.N;
     for (let f = 0; f < FB; f++) { if (gone[f] > 1) throw new Error('range'); if (!gone[f]) { files++; cards += base.fileFirst[f + 1] - base.fileFirst[f]; } }
     for (let k = 0; k < FD; k++) if (before[k] > FB || (k && before[k] < before[k - 1])) throw new Error('range');

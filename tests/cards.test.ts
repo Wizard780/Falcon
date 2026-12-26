@@ -500,12 +500,15 @@ describe('the changes index', () => {
     fs.rmSync(dir, { recursive: true });
   }, 120000);
 
-  it('a missing, cut-off or foreign changes index is no changes index: the big one answers, and a scan reads those files again', async () => {
+  it('a missing, cut-off, damaged or foreign changes index is no changes index: the big one answers, and a scan reads those files again', async () => {
     const cases: [string, (changes: string, store: string, good: Buffer) => void][] = [
       ['missing', (c) => fs.rmSync(c)],
       ['cut off', (c, _s, g) => fs.writeFileSync(c, g.subarray(0, g.length - 9))],
       ['cut off in its own index', (c, _s, g) => fs.writeFileSync(c, g.subarray(0, 4000))],
       ['not one', (c) => fs.writeFileSync(c, 'hello')],
+      // damaged in place, at the right size: its trailer zeroed past its header (which hid B's old copy), or one byte of it
+      ['trailer zeroed', (c, _s, g) => { const t = g.lastIndexOf('FALCONCHANGES1'); fs.writeFileSync(c, Buffer.concat([g.subarray(0, t + 80), Buffer.alloc(g.length - t - 80)])); }],
+      ['trailer byte changed', (c, _s, g) => { const t = Buffer.from(g); t[g.lastIndexOf('FALCONCHANGES1') + 81] ^= 1; fs.writeFileSync(c, t); }],
       // the big index file is another one than it was made for (an older Falcon wrote it again; here, only its time)
       ['for another big index', (_c, st) => fs.utimesSync(st, 5000, 5000)],
     ];
