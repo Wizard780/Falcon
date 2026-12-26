@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { Transform } from 'prosemirror-transform';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { schema } from '../src/editor/schema';
 import { diskPieces, diskShape, packDisk, packList, unpackList, type Backup } from '../src/ui/recovery';
 
@@ -45,6 +45,21 @@ function copyOf(r: ReturnType<typeof rng>, k: number, pic: string) {
 }
 
 describe('recovery files: a plain copy, and a small one beside it', () => {
+  it('the plain copy is never more than ten minutes behind, however long nothing but text changes', async () => {
+    const r = rng(9), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), clock = vi.spyOn(Date, 'now');
+    try {
+      const at = async (min: number, k: number) => {
+        clock.mockReturnValue(1e12 + min * 60_000);
+        const { bytes, media } = copyOf(r, k, PICS[0]);
+        expect(await store.write('', bytes, { shape: 'A', media })).toBe(true);
+        expect(store.read('')).toBe(dec.decode(bytes));
+        return fs.readFileSync(p, 'utf8') === dec.decode(bytes); // went plain
+      };
+      expect([await at(0, 1), await at(5, 2), await at(9.9, 3), await at(10, 4), await at(15, 5), await at(20, 6)]).toEqual([true, false, false, true, false, true]);
+      expect(await at(3, 7)).toBe(true); // the clock went back: no telling how old the plain one is
+    } finally { clock.mockRestore(); }
+  });
+
   it('every copy reads back byte for byte, plain or beside it, and older versions read the last plain one', async () => {
     for (let seed = 1; seed <= 60; seed++) {
       const r = rng(seed), dir = tmpDir(), store = recoveryStore(dir), p = store.file('');

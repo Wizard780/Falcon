@@ -4,7 +4,7 @@
 //
 // recovery.json (recovery-<slot>.json for other windows) is the plain JSON copy every version of Falcon reads. A
 // copy goes there whole when this run hasn't written one yet, when the docs it holds or their names or unsaved state
-// changed (`shape`), when the page is going away (`final`), and when it doesn't say what it is (an older page).
+// changed (`shape`), when the last one is ten minutes old, when the page is going away (`final`), and when it doesn't say what it is (an older page).
 // Between those, a copy goes to recovery.json.gz beside it, gzipped and with the plain copy's pictures left out: its
 // first line names the plain copy it was made against (by SHA-256); inside the gzip, where those pictures sit in each. Reading
 // puts them back, and takes the plain copy alone if anything about the side copy is off: no match, cut short (gzip
@@ -19,6 +19,8 @@ const { promisify } = require('node:util');
 
 const gzip = promisify(zlib.gzip);
 const MAGIC = 'falcon-recovery-gz 1';
+// the plain copy is what an older Falcon, or a damaged side copy, comes back to: never let it fall further behind
+const PLAIN_EVERY_MS = 10 * 60_000;
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const sideOf = (p) => `${p}.gz`;
 const asBuffer = (t) => (typeof t === 'string' ? Buffer.from(t, 'utf8') : Array.isArray(t) ? Buffer.concat(t) : Buffer.from(t.buffer, t.byteOffset, t.byteLength));
@@ -63,13 +65,14 @@ function recoveryStore(dir) {
     const bytes = op.bytes;
     if (!bytes.length) { q.base = null; await fs.rm(p, { force: true }); await fs.rm(sideOf(p), { force: true }); return; }
     const [s, e] = mediaRange(op.media, bytes.length), media = bytes.subarray(s, e), base = q.base;
-    if (base && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) {
+    const age = base ? Date.now() - base.at : 0, fresh = age >= 0 && age < PLAIN_EVERY_MS; // (a clock set back: no telling)
+    if (base && fresh && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) {
       const z = await gzip(Buffer.concat([Buffer.from(`${base.from} ${base.to} ${s}\n`, 'latin1'), bytes.subarray(0, s), bytes.subarray(e)]), { level: 1 });
       await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${base.sha}\n`, 'latin1'), z]));
       return;
     }
     await replace(p, bytes);
-    q.base = typeof op.shape === 'string' ? { sha: sha(bytes), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
+    q.base = typeof op.shape === 'string' ? { at: Date.now(), sha: sha(bytes), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
     await fs.rm(sideOf(p), { force: true }).catch(() => {}); // left behind, it names the copy before and is never read
   }
 
