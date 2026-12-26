@@ -121,8 +121,9 @@ const Settings = later(() => import('./Settings').then((m) => m.Settings));
 const CommandCenter = later(() => import('./CommandCenter').then((m) => m.CommandCenter));
 const Palette = later(() => import('./Palette').then((m) => m.Palette));
 const CardSearch = later(() => import('./CardSearch').then((m) => m.CardSearch));
-const SpeechDrop = later(() => import('./SpeechDrop').then((m) => m.SpeechDrop));
-const PdfView = later(() => import('./PdfView').then((m) => m.PdfView));
+// these two draw their hidden tab while closed: memo() skips that, as nothing changes for them until they're shown again
+const SpeechDrop = later(() => import('./SpeechDrop').then((m) => memo(m.SpeechDrop)));
+const PdfView = later(() => import('./PdfView').then((m) => memo(m.PdfView)));
 const ComparePanel = later(() => import('./ComparePanel').then((m) => m.ComparePanel));
 const QuickCardsManager = later(() => import('./QuickCards').then((m) => m.QuickCardsManager));
 const AddQuickCard = later(() => import('./QuickCards').then((m) => m.AddQuickCard), (p) => p.req !== null);
