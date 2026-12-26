@@ -443,6 +443,29 @@ describe('openCaselist team cache after a failed request', () => {
     expect(res.notes).toBe('Email chain: ab@example.com');
   });
 
+  it.each([
+    ['newer list notes', '2026-12-26T11:00:00Z', 'Use new@example.com', 'Use new@example.com'],
+    ['a newer list whose notes were cleared', '2026-12-26T11:00:00Z', '', ''],
+    ['an older list', '2026-12-20T11:00:00Z', 'Older notes', 'Saved notes'],
+  ])('a dropped team request keeps the newer of the saved details and the team list: %s', async (_what, updated_at, notes, want) => {
+    const store = ttlStore();
+    let drop = false;
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith('/teams')) return json([{ name: 'AB', updated_at, notes }]);
+      if (url.endsWith('/teams/AB')) {
+        if (drop) throw new TypeError('fetch failed');
+        return json({ name: 'AB', updated_at: '2026-12-23T19:00:00Z', notes: 'Saved notes' });
+      }
+      return json([]);
+    };
+    const get = (refresh = false) => getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl, refresh });
+    await get();
+    await caselist.listTeams('tok', 'hspf26', 'HM', { store, fetchImpl });
+    drop = true;
+    expect((await get(true)).notes).toBe(want);
+    expect((await get()).notes).toBe(want); // and it's what gets saved
+  });
+
   it('library sync does not count saved lists that did not arrive this time as enriched, as on main', async () => {
     const { syncRecentAndOpenEv } = caselist;
     const mem = new Map<string, unknown>();

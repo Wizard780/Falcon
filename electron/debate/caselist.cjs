@@ -1422,8 +1422,11 @@ async function getTeam(
   if (anyLost && store && typeof store.getCache === 'function') {
     const prev = await store.getCache('team', cacheKey).catch(() => null);
     if (prev && typeof prev === 'object') {
-      // Saved team details win unless they are empty and main's fallback (the school's team list) has notes.
-      if (lost.team && (prev.notes || !result.notes)) {
+      // The newer of the saved team details and the school's team list wins, even when its notes were cleared. With no
+      // dates to compare, the saved ones win unless they are empty and the list has notes.
+      const savedAt = Date.parse(prev.teamInfo?.updated_at || ''), listedAt = Date.parse(result.teamInfo?.updated_at || '');
+      const useSaved = savedAt === listedAt || Number.isNaN(savedAt - listedAt) ? prev.notes || !result.notes : savedAt > listedAt;
+      if (lost.team && useSaved) {
         result.notes = prev.notes;
         result.teamInfo = prev.teamInfo;
       }
