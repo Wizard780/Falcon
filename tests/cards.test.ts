@@ -446,7 +446,7 @@ describe('the changes index', () => {
         const hidden = hide.length ? Uint8Array.from({ length: both.F }, () => 0) : null;
         if (hidden) for (const f of CS.fileList(both)) if (hide.some((d) => f.path.startsWith(`${d}${path.sep}`))) hidden[f.id] = 1;
         for (const q of qs) for (const limit of [60, 3]) {
-          const want = rank(hay, q, limit).map((g: { h: { path: string; i: number }; copies: number; score: number }) => `${g.h.path}#${g.h.i}#${g.h.tag}#${g.copies}#${g.score}`);
+          const want = rank(hay, q, limit).map((g: { h: { path: string; i: number; tag: string }; copies: number; score: number }) => `${g.h.path}#${g.h.i}#${g.h.tag}#${g.copies}#${g.score}`);
           const got = CS.query(both, q, limit, hidden).map((g: Hit) => `${CS.filePath(both, CS.fileOf(both, g.c))}#${CS.ordinal(both, g.c)}#${CS.card(both, g.c)[0].toLowerCase()}#${g.copies}#${g.score}`);
           expect([label, q, limit, hide.length, ...got]).toEqual([label, q, limit, hide.length, ...want]);
           const app = (await idx.search(q, limit, hide)).hits.map((h: { path: string; ordinal: number; tag: string; copies: number }) => `${h.path}#${h.ordinal}#${h.tag.toLowerCase()}#${h.copies}`);
@@ -499,6 +499,68 @@ describe('the changes index', () => {
     expect(checked).toBeGreaterThan(5000);
     fs.rmSync(dir, { recursive: true });
   }, 120000);
+
+  it('a missing, cut-off or foreign changes index is no changes index: the big one answers, and a scan reads those files again', async () => {
+    const cases: [string, (changes: string, store: string, good: Buffer) => void][] = [
+      ['missing', (c) => fs.rmSync(c)],
+      ['cut off', (c, _s, g) => fs.writeFileSync(c, g.subarray(0, g.length - 9))],
+      ['cut off in its own index', (c, _s, g) => fs.writeFileSync(c, g.subarray(0, 4000))],
+      ['not one', (c) => fs.writeFileSync(c, 'hello')],
+      // the big index file is another one than it was made for (an older Falcon wrote it again; here, only its time)
+      ['for another big index', (_c, st) => fs.utimesSync(st, 5000, 5000)],
+    ];
+    for (const [what, spoil] of cases) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
+      const store = path.join(dir, 'index.bin'), changes = CS.changesFile(store), names = ['A', 'B', 'C'];
+      const write = async (n: string, tag: string, t: number) => {
+        const p = path.join(dir, `${n}.docx`);
+        fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`]]).doc)));
+        fs.utimesSync(p, t, t);
+      };
+      for (const n of names) await write(n, `First ${n}`, 1000);
+      const list = async () => names.map((n) => path.join(dir, `${n}.docx`)).map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs }));
+      const tags = async (idx: { search: (q: string) => Promise<{ hits: { tag: string }[] }> }) => [what, ...(await idx.search('cite 20')).hits.map((h) => h.tag).sort()];
+      await createCardIndex(store, list).scan();
+      await write('B', 'Second B', 2000);
+      await createCardIndex(store, list).scan();
+      expect(CS.openAll(store).base).toBeTruthy();
+      spoil(changes, store, fs.readFileSync(changes));
+      const idx = createCardIndex(store, list);
+      // answers from the big index (B as it was), and drops what it couldn't use
+      expect(await tags(idx)).toEqual([what, 'First A', 'First B', 'First C']);
+      expect([what, fs.existsSync(changes)]).toEqual([what, false]);
+      await idx.scan();
+      const now = [what, 'First A', 'First C', 'Second B'];
+      expect(await tags(idx)).toEqual(now);
+      expect(await tags(createCardIndex(store, list))).toEqual(now);
+      fs.rmSync(dir, { recursive: true });
+    }
+  });
+
+  it('a saved file writes a small index, not the whole card index again', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
+    const store = path.join(dir, 'index.bin'), paths: string[] = [];
+    const items: Parameters<typeof make>[0] = [['pocket', '1AC']];
+    for (let k = 0; k < 30; k++) items.push(['tag', `Card ${k} says something about warming`], ['normal', `Author${k} 24 [a long cite, Journal, 2024]`]);
+    const buf = Buffer.from(await docToDocx(make(items).doc));
+    for (let k = 0; k < 300; k++) { const p = path.join(dir, `F${k}.docx`); fs.writeFileSync(p, buf); paths.push(p); }
+    const idx = createCardIndex(store, async () => paths.map((p) => ({ path: p, mtime: fs.statSync(p).mtimeMs })));
+    await idx.scan();
+    const before = fs.statSync(store);
+    fs.writeFileSync(paths[150], Buffer.from(await docToDocx(make([['tag', 'A new card'], ['normal', 'Newman 25']]).doc)));
+    fs.utimesSync(paths[150], new Date(), new Date(Date.now() + 5000));
+    let written = 0;
+    const writeSync = fs.writeSync;
+    (fs as { writeSync: unknown }).writeSync = (...a: unknown[]) => { const n = (writeSync as (...x: unknown[]) => number)(...a); written += n; return n; };
+    try { await idx.scan(); } finally { (fs as { writeSync: unknown }).writeSync = writeSync; }
+    expect((await idx.search('newman')).hits.map((h: { file: string }) => h.file)).toEqual(['F150']);
+    expect(idx.status()).toMatchObject({ files: 300, cards: 299 * 30 + 1 });
+    // the big index file wasn't touched, and what was written is a small part of it (a full write is all of it, and more)
+    const after = fs.statSync(store);
+    expect([after.size, after.mtimeMs, after.ino]).toEqual([before.size, before.mtimeMs, before.ino]);
+    expect(written).toBeLessThan(before.size / 8);
+    fs.rmSync(dir, { recursive: true });
+  }, 30000);
 });
 
 describe('an older Falcon\'s index', () => {
