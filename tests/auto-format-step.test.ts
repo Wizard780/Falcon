@@ -10,6 +10,7 @@ import { cardIndex, cardLinksKey } from '../src/editor/card-links';
 import { autoFormatVerbatim, inferVerbatim } from '../src/editor/doc-tools/verbatim';
 import { docOf, liveState, newBinding, seed } from '../src/collab/live-doc';
 import { createState, createView } from '../src/editor/editor';
+import { findInfo, replaceOne, setQuery } from '../src/editor/find';
 import { undo as liveUndo } from '../src/editor/live-hooks';
 import { footnotePlugin } from '../src/editor/footnotes';
 import { numberMarks, outlineNumbers, toggleRole } from '../src/editor/nav/numbering';
@@ -83,30 +84,14 @@ function makeDoc(r: Rng) {
   return schema.node('doc', null, kids);
 }
 
-const maps = (m: Mapping, size: number, skip = new Set<number>()) => {
+const maps = (m: Mapping, size: number) => {
   const out: unknown[] = [];
   for (let p = 0; p <= size; p++) for (const side of [-1, 1]) {
     const r = m.mapResult(p, side);
-    if (!skip.has(p)) out.push([p, side, r.pos, r.deleted, r.deletedBefore, r.deletedAfter, r.deletedAcross]);
+    out.push([p, side, r.pos, r.deleted, r.deletedBefore, r.deletedAfter, r.deletedAcross]);
   }
   return out;
 };
-/**
- * The history joins the undo of paragraphs that touch (ReplaceStep.merge), so undo and redo took a position inside such
- * a run to the run's edge; now they take it to its own paragraph's edge, as Replace All's one step does. Paragraphs keep
- * their size, so these are the same positions before and after.
- */
-function joined(tr: Transaction) {
-  const parts = tr.steps.flatMap((s) => (s instanceof ReplaceRangesStep ? s.parts : [s as ReplaceStep])).sort((x, y) => x.from - y.from);
-  const out = new Set<number>();
-  for (let i = 0; i < parts.length; i++) {
-    let j = i;
-    while (j + 1 < parts.length && parts[j + 1].from === parts[j].to) j++;
-    if (j > i) for (let p = parts[i].from + 1; p < parts[j].to; p++) out.add(p);
-    i = j;
-  }
-  return out;
-}
 const notes = (s: EditorState) => footnotePlugin.getState(s)!.decos.find().map((d) => [d.from, d.to, (d as unknown as { type: { attrs?: unknown } }).type.attrs]);
 const view = (s: EditorState) => ({
   doc: s.doc.toJSON(), sel: s.selection.toJSON(), notes: notes(s), marks: [...numberMarks(s)], rows: outlineNumbers(s),
@@ -133,17 +118,17 @@ function setup(r: Rng) {
 
 describe('Auto-Format to Verbatim in one step', () => {
   // 400 documents, in parts so a slow CI machine stays inside the time limit of one test
-  it.each([1, 101, 201, 301])('gives what one replace per paragraph gives: doc, selection, mapping, plugins, undo, redo, typing after and JSON (from seed %i)', (first) => {
+  it.each([1, 51, 101, 151, 201, 251, 301, 351])('gives what one replace per paragraph gives: doc, selection, mapping, plugins, undo, redo, typing before and after, and JSON (from seed %i)', (first) => {
     let cases = 0;
-    for (let seed = first; seed < first + 100; seed++) {
+    for (let seed = first; seed < first + 50; seed++) {
       const r = rng(seed), state = setup(r);
       const old = oldAutoFormat(state) ? take(state, oldAutoFormat) : null;
       if (!old) { expect(autoFormatVerbatim(state)).toBe(false); continue; }
       cases++;
       const now = take(state, autoFormatVerbatim), size = state.doc.content.size;
       now.doc.check();
-      expect(now.steps.length).toBeLessThanOrEqual(2);
-      expect(now.steps.slice(0, -1).every((s) => s instanceof ReplaceRangesStep)).toBe(true);
+      expect(now.steps.length).toBeLessThanOrEqual(3);
+      expect(now.steps.every((s) => s instanceof ReplaceRangesStep)).toBe(true);
       expect([now.selectionSet, now.scrolledIntoView]).toEqual([old.selectionSet, old.scrolledIntoView]);
       expect(maps(now.mapping, size)).toEqual(maps(old.mapping, size));
       expect(maps(now.mapping.invert(), now.doc.content.size)).toEqual(maps(old.mapping.invert(), now.doc.content.size));
@@ -166,23 +151,28 @@ describe('Auto-Format to Verbatim in one step', () => {
         doc = next;
       }
       let a = state.apply(old), c = state.apply(now);
-      const runs = joined(now);
       // typing right after, in a changed paragraph or not: it joins the format's undo, or not, the same way
       for (let k = 0; k < 3; k++) {
         const p = TextSelection.near(a.doc.resolve(r.int(a.doc.content.size + 1))).from;
         const [ta, tc] = [a.apply(a.tr.insertText('x', p)), c.apply(c.tr.insertText('x', p))];
         expect(view(tc.apply(take(tc, undo)))).toEqual(view(ta.apply(take(ta, undo))));
       }
+      // and typing right before it
+      for (let k = 0; k < 3; k++) {
+        const p = TextSelection.near(state.doc.resolve(r.int(state.doc.content.size + 1))).from, typed = state.apply(state.tr.insertText('x', p));
+        const [ta, tc] = [oldAutoFormat, autoFormatVerbatim].map((cmd) => { const s = typed.apply(take(typed, cmd)); return s.apply(take(s, undo)); });
+        expect(view(tc)).toEqual(view(ta));
+      }
       expect(view(c)).toEqual(view(a));
       for (const cmd of [undo, redo, undo, redo]) {
         const [ua, uc] = [take(a, cmd), take(c, cmd)];
-        expect(maps(uc.mapping, c.doc.content.size, runs)).toEqual(maps(ua.mapping, a.doc.content.size, runs));
+        expect(maps(uc.mapping, c.doc.content.size)).toEqual(maps(ua.mapping, a.doc.content.size));
         a = a.apply(ua); c = c.apply(uc);
         expect(view(c)).toEqual(view(a));
         if (cmd === undo) expect(c.doc.eq(state.doc)).toBe(true);
       }
     }
-    expect(cases).toBeGreaterThan(60);
+    expect(cases).toBeGreaterThan(30);
   });
 
   it('makes one step, and no per-paragraph replace, however many paragraphs change', () => {
@@ -191,17 +181,17 @@ describe('Auto-Format to Verbatim in one step', () => {
     let s = createState(schema.node('doc', null, kids));
     const apply = vi.spyOn(ReplaceStep.prototype, 'apply'), invert = vi.spyOn(ReplaceStep.prototype, 'invert'), slice = vi.spyOn(s.doc, 'slice');
     const tr = take(s, autoFormatVerbatim);
-    expect(tr.steps.length).toBe(2); // the first paragraph alone, last, so typing beside it joins the undo as before
-    expect((tr.steps[0] as ReplaceRangesStep).parts.length).toBeGreaterThan(4000);
+    expect(tr.steps.length).toBe(3); // the last and the first paragraph alone, so typing beside them joins the undo as before
+    expect((tr.steps[1] as ReplaceRangesStep).parts.length).toBeGreaterThan(4000);
     // undo puts back the very paragraphs, even the many that are alike
-    const back = tr.steps[0].invert(tr.docs[0]).apply(tr.docs[1]).doc!;
-    expect(back.content.content.every((n, i) => n === tr.docs[0].child(i))).toBe(true);
+    const back = tr.steps[1].invert(tr.docs[1]).apply(tr.docs[2]).doc!;
+    expect(back.content.content.every((n, i) => n === tr.docs[1].child(i))).toBe(true);
     s = s.apply(tr);
     s = s.apply(take(s, undo));
     s = s.apply(take(s, redo));
-    // the plain step of the first paragraph, and its inverse, each time: never one per paragraph
-    expect(apply.mock.calls.length).toBeLessThanOrEqual(4);
-    expect(invert.mock.calls.length).toBeLessThanOrEqual(4);
+    // never one plain step per paragraph, nor the slow way round inside the step of many
+    expect(apply.mock.calls.length).toBe(0);
+    expect(invert.mock.calls.length).toBe(0);
     expect(slice).not.toHaveBeenCalled();
     apply.mockRestore(); invert.mockRestore(); slice.mockRestore();
   });
@@ -249,4 +239,64 @@ describe('Auto-Format to Verbatim in one step', () => {
     expect(ends[1][0].eq(ends[0][0])).toBe(true);
     expect(ends[1][1].eq(ends[0][1])).toBe(true);
   }, 60_000);
+
+  describe('what an outside check found against the old command', () => {
+    const plain = (pt: number, text = 'abc', marks: Mark[] = []) => paragraph.create(null, t(text, [sz(pt), ...marks]));
+    const both = <T,>(f: (cmd: Command) => T) => [oldAutoFormat, autoFormatVerbatim].map(f);
+
+    it('typing just before the format stays its own undo, as does typing just after', () => {
+      const doc = schema.node('doc', null, [plain(10), plain(10), plain(10)]);
+      for (const where of ['before', 'after'] as const) {
+        const [a, c] = both((cmd) => {
+          let s = createState(doc);
+          if (where === 'before') s = s.apply(s.tr.insertText('X', 7));
+          s = s.apply(take(s, cmd));
+          if (where === 'after') s = s.apply(s.tr.insertText('X', 7));
+          return s.apply(take(s, undo)).doc;
+        });
+        expect(c.toJSON()).toEqual(a.toJSON());
+        expect(c.textContent).toContain(where === 'before' ? 'X' : 'abcabcabc');
+      }
+    });
+
+    it('brings card numbers back on redo', () => {
+      const doc = schema.node('doc', null, [0, 1, 2].map((i) => plain(16, `Heading ${i}`, [b()])));
+      const [a, c] = both((cmd) => {
+        let s = createState(doc);
+        s = s.apply(take(s, cmd));
+        s = s.apply(s.tr.setSelection(new AllSelection(s.doc)));
+        toggleRole('number')(s, (tr) => { s = s.apply(tr); });
+        const numbered = numberMarks(s).size;
+        let undos = 0;
+        while (!s.doc.eq(doc)) { s = s.apply(take(s, undo)); undos++; }
+        for (let i = 0; i < undos; i++) s = s.apply(take(s, redo));
+        return { numbered, undos, marks: [...numberMarks(s)], rows: outlineNumbers(s) };
+      });
+      expect(a.numbered).toBe(3);
+      expect(c).toEqual(a);
+    });
+
+    it('Replace acts on the same match after the format is undone', () => {
+      Element.prototype.scrollIntoView = () => {};
+      const doc = schema.node('doc', null, [plain(10), plain(10), plain(10)]);
+      const [a, c] = both((cmd) => {
+        const view = createView(document.body.appendChild(document.createElement('div')), () => {}, doc);
+        try {
+          cmd(view.state, view.dispatch);
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 7)));
+          setQuery(view, 'abc');
+          replaceOne(view, 'Z');
+          return { doc: view.state.doc.toJSON(), anchor: findInfo(view.state)!.anchor };
+        } finally { view.destroy(); document.body.innerHTML = ''; }
+      });
+      expect(c).toEqual(a);
+    });
+
+    it('never joins Replace All\'s matches: only whole paragraphs merge', () => {
+      const text = (at: number) => new ReplaceStep(at, at + 1, new Slice(Fragment.from(t('Z')), 0, 0));
+      expect(new ReplaceRangesStep([text(1), text(3)]).merge(new ReplaceRangesStep([text(2)]))).toBeNull();
+      const para = (at: number) => new ReplaceStep(at, at + 5, new Slice(Fragment.from(plain(10)), 0, 0));
+      expect(new ReplaceRangesStep([para(0)]).merge(new ReplaceRangesStep([para(5)]))!.parts.map((p) => [p.from, p.to])).toEqual([[0, 10]]);
+    });
+  });
 });

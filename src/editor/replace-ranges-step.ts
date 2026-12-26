@@ -114,6 +114,9 @@ function betweenBlocks(doc: PMNode, ranges: readonly Range[]) {
   return c === cuts.length;
 }
 
+/** Parts that each put in whole blocks (whole paragraphs, Auto-Format's), not text inside one. */
+const blocksOnly = (parts: readonly ReplaceStep[]) => parts.every((p) => p.slice.content.firstChild?.isBlock && !p.slice.openStart && !p.slice.openEnd);
+
 /** The nodes of `content` between each two cuts (sorted offsets), in one pass. */
 function pieces(content: Fragment, cuts: readonly number[]): PMNode[][] {
   let piece: PMNode[] = [], c = 0;
@@ -221,6 +224,31 @@ export class ReplaceRangesStep extends Step {
     return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead) : null;
   }
 
+  /**
+   * The history joins the undo of whole paragraphs that touch, as it did when each was a ReplaceStep of its own
+   * (ReplaceStep.merge): `other` comes after this step, and a position inside such a run goes to the run's edge.
+   * Only for parts of whole blocks (Auto-Format's): Replace All's matches stay apart, as they always have.
+   */
+  merge(other: Step): ReplaceRangesStep | null {
+    if (!(other instanceof ReplaceRangesStep) || this.dead.size || other.dead.size || !blocksOnly(this.parts) || !blocksOnly(other.parts)) return null;
+    // other's parts count positions after this step: count them before it, where none may fall inside one of this step's
+    const all: ReplaceStep[] = [];
+    let i = 0, shift = 0;
+    for (const p of other.parts) {
+      for (let q = this.parts[i]; q && q.from + shift + q.slice.size <= p.from; q = this.parts[++i]) { all.push(q); shift += q.slice.size - (q.to - q.from); }
+      if (i < this.parts.length && this.parts[i].from + shift < p.to) return null;
+      all.push(new ReplaceStep(p.from - shift, p.to - shift, p.slice));
+    }
+    while (i < this.parts.length) all.push(this.parts[i++]);
+    const parts: ReplaceStep[] = [];
+    for (const p of all) {
+      const last = parts[parts.length - 1];
+      if (last && last.to === p.from) parts[parts.length - 1] = new ReplaceStep(last.from, p.to, new Slice(last.slice.content.append(p.slice.content), 0, 0));
+      else parts.push(p);
+    }
+    return parts.length < INDEX ? new ReplaceRangesStep(parts) : null;
+  }
+
   /** `at` is [from, to, index into slices] for each part: most of them put in the same few slices. */
   toJSON() {
     const index = new Map<Slice, number>(), at: number[] = [];
@@ -295,15 +323,28 @@ export function stepParts(tr: Transaction, parts: readonly ReplaceStep[], perSte
   if (parts.length) tr.step(parts[0]);
 }
 
+/**
+ * Puts in sorted, non-overlapping `parts` that each replace whole top-level blocks (positions in `tr.doc`), with the
+ * mapping and undo of one ReplaceStep each from the last one back. The last part and the first get steps of their
+ * own: typing right before the edit joins its undo only beside the last one, and typing right after only beside the
+ * first, as with one step each.
+ */
+export function replaceBlocks(tr: Transaction, parts: readonly ReplaceStep[]) {
+  const n = parts.length;
+  if (n > 1) tr.step(new ReplaceRangesStep([parts[n - 1]]));
+  for (let i = n - 1; i > 1; i -= PER_STEP) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - PER_STEP), i)));
+  if (n) tr.step(new ReplaceRangesStep([parts[0]]));
+}
+
 /** This many replacements or fewer stay ProseMirror's own steps, as with bulkMarks. */
 const PLAIN_MAX = 8;
 
 /**
  * tr.step for each of `parts`, in order (stepParts is for parts made from the last one back): ReplaceSteps that don't
  * overlap, each inside one paragraph and counting positions in tr.doc as it is now. The same doc, but one step for all
- * the middle ones when there are many. The first
- * and last stay plain steps of their own, made first and last: undo history joins an edit to the one before it by
- * comparing the first change of one with the last of the other, so quick edits around this group or split as before.
+ * the middle ones when there are many. The first and last stay plain steps of their own, made first and last: undo
+ * history joins an edit to the one before it by comparing the first change of one with the last of the other, so quick
+ * edits around this group or split as before.
  */
 export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP): Transaction {
   const start = tr.mapping.maps.length;
