@@ -146,6 +146,30 @@ describe('version history picture cleanup', () => {
     }
   });
 
+  it('a snapshot that needs a picture the cleanup is removing writes it again', async () => {
+    const store = createHistoryStore(dir);
+    const [p] = PICS;
+    await snap(store, 'f_a', [p], 1, 'a1', false);
+    await snap(store, 'f_a', [], 2, 'a2', false);
+    const realRm = fsp.rm.bind(fsp);
+    let removing!: () => void;
+    const started = new Promise<void>((res) => { removing = res; });
+    let release!: () => void;
+    const held = new Promise<void>((res) => { release = res; });
+    vi.spyOn(fsp, 'rm').mockImplementation(async (f, o) => {
+      if (String(f).endsWith(`${p}.bin`)) { removing(); await held; }
+      return realRm(f, o);
+    });
+    const { versions } = await store.list('f_a');
+    const del = store.deleteVersion('f_a', versions[1].id); // the only version using p: the cleanup removes it
+    await started;
+    const saved = snap(store, 'f_b', [p], 3, 'b1', false); // another doc's snapshot uses p, data and all
+    await new Promise((res) => setTimeout(res, 20));
+    release();
+    await Promise.all([del, saved]);
+    expect(await mediaOnDisk(dir)).toEqual(new Set([p]));
+  });
+
   it('reads the pictures from the end of a blob the same as parsing it whole', () => {
     const store = createHistoryStore(dir);
     const rand = rng(7);

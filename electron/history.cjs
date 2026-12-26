@@ -69,6 +69,7 @@ function createHistoryStore(rootDir) {
   const mediaDir = path.join(rootDir, 'media');
   const queues = new Map();
   const pinnedMedia = new Map(); // media hash -> active snapshot count
+  const removing = new Set(); // cleanups' media removals under way
   let mediaEpoch = 0;
   let ensuredBase = null;
   let clearing = Promise.resolve();
@@ -139,6 +140,8 @@ function createHistoryStore(rootDir) {
 
   async function storeMediaMap(mediaEntries) {
     if (!mediaEntries || typeof mediaEntries !== 'object') return;
+    // a cleanup that chose its files before this snapshot pinned them may still be removing one: "it's there" must come after
+    if (removing.size) await Promise.all(removing);
     const tasks = [];
     for (const [hash, dataUrl] of Object.entries(mediaEntries)) {
       if (!validHash(hash) || typeof dataUrl !== 'string') continue;
@@ -312,7 +315,7 @@ function createHistoryStore(rootDir) {
       await atomicWrite(refsFile, JSON.stringify({ refs: Object.fromEntries(live) })).catch(() => {});
     }
     if (mediaEpoch !== epoch) return;
-    await Promise.all(
+    const rm = Promise.all(
       binFiles.map(async (f) => {
         const h = f.slice(0, -'.bin'.length);
         if (!used.has(h) && !pinnedMedia.has(h)) {
@@ -320,6 +323,12 @@ function createHistoryStore(rootDir) {
         }
       })
     );
+    removing.add(rm);
+    try {
+      await rm;
+    } finally {
+      removing.delete(rm);
+    }
   }
 
   async function gcBlobs(docKey, versions) {
