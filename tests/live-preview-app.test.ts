@@ -76,6 +76,61 @@ describe('a preview shows only the session’s doc', { timeout: 20_000 }, () => 
     expect(previews.join(' ')).not.toContain('PRIVATE');
   });
 
+  it('a doc whose tab was reused twice (a private file opened into it, then another doc put in its place): neither shows', async () => {
+    relay = fakeRooms();
+    await freshStorage({ 'falcon.relayUrl': ROOMS });
+    const bytes = await docxBytes('PRIVATE FILE A');
+    const app = await mountApp({ openFile: async () => ({ name: 'A.docx', path: '/A.docx', data: bytes }) } as never);
+    const { createState } = await import('../src/editor/editor');
+    const b = schema.node('doc', null, [schema.node('paragraph', null, [schema.text('PRIVATE DOC B')])]);
+    const { previews, real } = await shareThenJoin(app, async () => {
+      await app.menu('open', 300);
+      expect(app.text()).toBe('PRIVATE FILE A');
+      await app.act(() => app.view().updateState(createState(b)), 200);
+    });
+    expect(real).toBe('');
+    expect(previews.join(' ')).not.toContain('PRIVATE');
+  });
+
+  it('the shared tab closed, and a private file opened in the blank one that takes its place: the session is over, nothing goes out', async () => {
+    relay = fakeRooms();
+    await freshStorage({ 'falcon.relayUrl': ROOMS });
+    const bytes = await docxBytes('PRIVATE FILE 12345');
+    const app = await mountApp({ openFile: async () => ({ name: 'Private.docx', path: '/Private.docx', data: bytes }) } as never);
+    const collab = await import('../src/collab/service');
+    const { liveActions } = await import('../src/collab/live-store');
+    const { join } = await import('../src/collab/live');
+    const capture = vi.spyOn(collab, 'sendInvite').mockResolvedValue({ message: 'ok' } as never);
+    await app.act(() => liveActions.start!(), 250);
+    await app.act(() => liveActions.invite!({ name: 'Other' } as never));
+    const invite = capture.mock.calls[0][1];
+    await closePanel(app);
+    await app.menu('close', 300);
+    await app.menu('open', 300);
+    expect(app.text()).toBe('PRIVATE FILE 12345');
+    const seen: string[] = [];
+    const peer = join({ relay: ROOMS, name: 'Other', onChange: () => {}, onPreview: (d) => seen.push(d.textContent) }, invite);
+    stops.push(() => peer.stop());
+    void peer.ready.then((d) => seen.push(d.textContent), () => {});
+    await tick(1500);
+    expect(seen.join(' ')).not.toContain('PRIVATE');
+    expect(relay.frames.filter((f) => f.kind === 3)).toEqual([]); // nothing at all went to the joiner
+  });
+
+  it('a version restored in the shared tab (an edit to the shared doc, sent on main too): the preview is what the live doc is', async () => {
+    relay = fakeRooms();
+    await freshStorage({ 'falcon.relayUrl': ROOMS });
+    const app = await mountApp();
+    await app.type('SHARED TEXT', 300);
+    const restored = schema.node('doc', null, [schema.node('paragraph', null, [schema.text('RESTORED VERSION')])]);
+    const { previews, real } = await shareThenJoin(app, async () => {
+      // what Version history's Restore does (handleRestoreVersion): one transaction replacing the doc
+      await app.act(() => { const v = app.view(); v.dispatch(v.state.tr.replaceWith(0, v.state.doc.content.size, restored.content)); }, 200);
+    });
+    expect(real).toBe('RESTORED VERSION');
+    expect(previews.every((p) => p === real)).toBe(true);
+  });
+
   it('a session ended and another started on another doc: the preview is the new session’s doc only', async () => {
     relay = fakeRooms();
     await freshStorage({ 'falcon.relayUrl': ROOMS });
