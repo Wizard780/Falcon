@@ -412,8 +412,10 @@ function nearRange(view: EditorView, sc: HTMLElement) {
   // In Read mode a single line can cross thousands of hidden paragraphs. Count only visible ones
   // when deciding how far to overscan and when to redraw. Move each edge independently so the
   // browser needn't repaint the screen between two groups of changed paragraphs.
+  // Step by about the children the margins hold, not a flat 48: a condensed card is one paragraph of thousands of words,
+  // and 48 of them kept up to 180 screens of text drawn, which every jump, key and zoom then laid out
   const cur = windowKey.getState(view.state)!;
-  const step = visible ? Math.min(STEP, Math.max(1, end - a)) : STEP;
+  const step = Math.min(STEP, Math.max(1, end - a));
   const keep = (slack: number) => slack >= 0 && slack < 2 * step;
   const left = keep(a - cur.first), right = keep(cur.first + cur.drawn.length - b);
   if (left && right) return null;
