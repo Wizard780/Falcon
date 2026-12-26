@@ -111,8 +111,8 @@ export const onDisk = (list: Backup[], id: string): OnDisk => ({ id, seq: 0, siz
 
 /**
  * The line that takes the file from `disk` to `list`, or null when only a whole copy will do: a doc came, went or
- * moved, a picture or a table changed (picture indices count across the whole file), or the lines would outgrow a
- * quarter of the copy.
+ * moved, a picture or a table changed (picture indices count across the whole file), or the lines would outgrow an
+ * eighth of the copy (at most about 15 ms more to read back at launch, for a 14 MB file).
  */
 export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes: Uint8Array; disk: OnDisk } | null {
   if (list.length !== disk.docs.length) return null;
@@ -136,7 +136,7 @@ export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes
       for (let k = from; k < now.length - end; k++) {
         if (k > from) add(COMMA);
         add(blockJson(now[k]));
-        if (disk.tail + size > disk.size / 4) return null;
+        if (disk.tail + size > disk.size / 8) return null;
       }
       add(utf8.encode(']'));
     }
@@ -150,7 +150,7 @@ export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes
   let at = 1;
   for (const p of parts) { line.set(p, at); at += p.length; }
   line.set(utf8.encode(' ' + crc.toString(16).padStart(8, '0')), at);
-  if (disk.tail + line.length > disk.size / 4) return null;
+  if (disk.tail + line.length > disk.size / 8) return null;
   return { bytes: line, disk: { ...disk, seq: disk.seq + 1, tail: disk.tail + line.length, docs } };
 }
 

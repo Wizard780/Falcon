@@ -138,7 +138,7 @@ describe('crash recovery file that grows by a line per backup', () => {
     expect(diskRecord(list(swap(3, paragraph.create(null, [schema.text('p'), image.create({ src: 'data:image/png;base64,AAAA' })]))), list(a), held)).toBeNull(); // a picture
     expect(diskRecord(list(swap(3, table.create(null, table_row.create(null, table_cell.create(null, paragraph.create()))))), list(a), held)).toBeNull(); // a table
     expect(diskRecord([...list(a), ...list(a)], list(a), held)).toBeNull(); // a doc opened
-    expect(diskRecord(list(doc.create(null, a.content.content.map((b) => schema.nodeFromJSON(b.toJSON())))), list(a), held)).toBeNull(); // every block new: over a quarter of the copy
+    expect(diskRecord(list(doc.create(null, a.content.content.map((b) => schema.nodeFromJSON(b.toJSON())))), list(a), held)).toBeNull(); // every block new: over an eighth of the copy
   });
 });
 
