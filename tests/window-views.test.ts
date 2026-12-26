@@ -588,10 +588,10 @@ describe('far paragraphs are empty placeholders', () => {
     const v = createView(mount, () => {}, paras(400));
     views.push(v);
     // laid out by hand: `tall` px a paragraph (a condensed card is one paragraph of thousands of words) in a 900 px scroller
-    let off = 0, tall = 4000;
+    let off = 0, tall = 4000, screen = 900;
     const own = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-      if (this === sc) return { top: 0, bottom: 900, height: 900, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
       if (this.parentElement !== v.dom) return own.call(this);
       const i = [...v.dom.children].indexOf(this);
       return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
@@ -625,6 +625,12 @@ describe('far paragraphs are empty placeholders', () => {
       expect(drawn()[0] % 48).toBe(0);
       expect(drawn().length % 48).toBe(0);
       expect(drawn()).toContain(200);
+      // a small window: 200 px paragraphs are half its height but ordinary, so they keep one screen (198..203, steps of 5)
+      screen = 300;
+      tall = 200;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 10 }, (_, i) => 195 + i));
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
