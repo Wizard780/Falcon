@@ -504,14 +504,20 @@ export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perS
 }
 
 /**
+ * Up to this many edits stay plain steps in stepGroups: a joining step costs a few walks over the whole doc, and the
+ * plugins look over all of it after one, which was slower than a card's few dozen plain steps in a big file.
+ */
+const GROUPS_PLAIN = 32;
+
+/**
  * Edits made in `groups`, one after another. Each group is sorted, as stepParts takes it, and counts positions in the doc
  * as that group starts; the same doc and mapping as one ReplaceStep each, every group from its last part back (where two
  * parts touch, the later one in the list goes first). The very first and very last of those get plain steps of their own,
  * as replaceEach does, so quick edits around this join its undo or don't, as before.
  */
-export function stepGroups(tr: Transaction, groups: readonly (readonly ReplaceStep[])[], perStep = PER_STEP): Transaction {
+export function stepGroups(tr: Transaction, groups: readonly (readonly ReplaceStep[])[], perStep = PER_STEP, plain = GROUPS_PLAIN): Transaction {
   const all = groups.filter((g) => g.length);
-  if (all.reduce((n, g) => n + g.length, 0) <= PLAIN_MAX) {
+  if (all.reduce((n, g) => n + g.length, 0) <= plain) {
     for (const g of all) for (let i = g.length - 1; i >= 0; i--) tr.step(g[i]);
     return tr;
   }

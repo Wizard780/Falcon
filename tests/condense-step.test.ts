@@ -18,12 +18,13 @@ import { replayJournal } from '../src/editor/version-history';
 const M = schema.marks;
 
 /** `perStep` forces small chunks, so the tests reach the edges between ReplaceRangesSteps. */
-const chunk = vi.hoisted(() => ({ perStep: 0 }));
+const chunk = vi.hoisted(() => ({ perStep: 0, plain: 0 }));
 vi.mock('../src/editor/replace-ranges-step', async (real) => {
   const mod = await real<typeof import('../src/editor/replace-ranges-step')>();
-  return { ...mod, stepGroups: (tr: Transaction, groups: readonly (readonly RS[])[]) => (chunk.perStep ? mod.stepGroups(tr, groups, chunk.perStep) : mod.stepGroups(tr, groups)) };
+  // `plain`: fewer edits stay plain steps, so small random docs reach the one-step path too
+  return { ...mod, stepGroups: (tr: Transaction, groups: readonly (readonly RS[])[]) => mod.stepGroups(tr, groups, chunk.perStep || undefined, chunk.plain || undefined) };
 });
-afterEach(() => { chunk.perStep = 0; resetPrefs(); });
+afterEach(() => { chunk.perStep = 0; chunk.plain = 0; resetPrefs(); });
 
 // ---- Condense and uncondense as they were before the one-step change, word for word, with the helpers they used ----
 type Range = { from: number; to: number };
@@ -263,6 +264,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
     for (let seed = 1; seed <= 600; seed++) {
       const r = rng(seed);
       chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
+      chunk.plain = seed % 4 ? 8 : 0;
       const mode = some(r, ['integrity', 'merge', 'pilcrows'] as const);
       setPref(P.smallPilcrows, !!r(2));
       let s0 = createState(randomDoc(r));
@@ -283,6 +285,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
     for (let seed = 1; seed <= 400; seed++) {
       const r = rng(seed * 7919);
       chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
+      chunk.plain = seed % 4 ? 8 : 0;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(randomSelection(r, s0.doc)));
       const kind = compare(`seed ${seed}`, s0, uncondense, oldUncondense);
@@ -294,6 +297,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
   it('condense with pilcrows, then uncondense, as before', () => {
     for (let seed = 1; seed <= 150; seed++) {
       const r = rng(seed * 104729);
+      chunk.plain = seed % 2 ? 8 : 0;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(new AllSelection(s0.doc)));
       const a = step(s0, condense('pilcrows')), b = step(s0, oldCondense('pilcrows'));
