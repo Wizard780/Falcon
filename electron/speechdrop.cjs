@@ -10,6 +10,7 @@ const { crc32 } = require('node:zlib');
 
 const ROOM_RE = /^[A-Za-z0-9]{1,32}$/;
 const MAX_BYTES = 10 * 1024 * 1024; // SpeechDrop's own limit
+const MAX_DOWNLOAD = 10 * MAX_BYTES;
 // SpeechDrop takes these (by MIME type, and .cmir by name)
 const MIME = {
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -46,6 +47,7 @@ function createSpeechDrop({
   media = 'https://media.speechdrop.net/uploads/',
   fetchImpl = (...a) => fetch(...a),
   timeoutMs = 20_000,
+  downloadIdleMs = 60_000,
 } = {}) {
   const get = async (url, init = {}) => {
     try { return await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), ...init }); }
@@ -154,14 +156,27 @@ function createSpeechDrop({
       return parseIndex(await json(res));
     },
 
-    /** One file's bytes. */
+    /** One file's bytes. The time limit is on waiting: for the reply, then between pieces of the file. A whole-file limit
+     *  would fail a big file on slow wifi every time, however steadily it arrived. */
     async download({ room, index, name }) {
       checkRoom(room);
+      const ac = new AbortController();
+      let timer;
+      const wait = () => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), downloadIdleMs); };
       try {
-        const res = await fetchImpl(`${media}${room}/${index}/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(60_000) });
-        if (!res.ok) throw new Error();
-        return Buffer.from(await res.arrayBuffer());
-      } catch { throw new Error('download_failed'); }
+        wait();
+        const res = await fetchImpl(`${media}${room}/${index}/${encodeURIComponent(name)}`, { signal: ac.signal });
+        if (res.status !== 200) throw new Error(); // a 206 is a piece of the file, and none was asked for
+        const parts = [];
+        let size = 0;
+        for await (const part of res.body ?? []) {
+          wait();
+          size += part.length;
+          if (size > MAX_DOWNLOAD) throw new Error(); // far past SpeechDrop's own 10 MB: not a speech doc
+          parts.push(part);
+        }
+        return Buffer.concat(parts, size);
+      } catch { ac.abort(); throw new Error('download_failed'); } finally { clearTimeout(timer); }
     },
   };
 }
