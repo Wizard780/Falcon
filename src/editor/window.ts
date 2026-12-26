@@ -533,7 +533,7 @@ export const windowPlugin = new Plugin<Win>({
     // A scroll is the wheel's when one came within FAST_MS and it moved no further than the wheels since the last scroll
     // said (plus a screen): a wheel can arrive after its own scroll, and the page's next jump mustn't count as it. Not
     // a Ctrl/Cmd wheel or pinch: that zooms, and the zoom's own scrolls keep its place. A touch moves with the finger
-    let lastY = 0, lastT = -Infinity, fastUntil = 0, shrink = 0, wheelAt = -Infinity, wheelPx = 0, held = false;
+    let lastY = 0, lastT = -Infinity, wide = false, shrink = 0, wheelAt = -Infinity, wheelPx = 0, held = false;
     const onInput = (e: Event) => {
       const w = e as WheelEvent, t = performance.now();
       if (w.ctrlKey || w.metaKey) return;
@@ -554,9 +554,8 @@ export const windowPlugin = new Plugin<Win>({
       widths.set(view, view.dom.clientWidth);
       // real paragraphs drawn over estimates move the page, so the range is measured again until it holds, here
       // rather than on the next frame: a screen that came up short of drawn paragraphs fills in before it's shown blank
-      const fast = performance.now() < fastUntil;
       for (let k = 0; k < 3; k++) {
-        const r = nearRange(view, sc, fast);
+        const r = nearRange(view, sc, wide);
         if (!r) return;
         const cur = windowKey.getState(view.state)!;
         const next = { from: r.from, to: r.to };
@@ -578,20 +577,18 @@ export const windowPlugin = new Plugin<Win>({
       const el = e.target instanceof Element ? e.target : document.scrollingElement;
       const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
-      // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
-      const t = performance.now(), was = t < fastUntil;
-      const step = Math.abs(y - lastY), wheel = t - wheelAt < FAST_MS && step <= wheelPx + h;
-      const fast = h > 0 && step >= h && (t - lastT < FAST_MS || was) && ((held && t - lastT < FAST_HOLD) || wheel);
+      // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still wide keeps it so
+      const t = performance.now(), step = Math.abs(y - lastY), wheel = t - wheelAt < FAST_MS && step <= wheelPx + h;
+      if (h > 0 && step >= h && (t - lastT < FAST_MS || wide) && ((held && t - lastT < FAST_HOLD) || wheel)) wide = true;
       wheelPx = 0;
-      if (fast) fastUntil = Infinity;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
-      // wide until the page has stopped moving, then narrow: not in the middle of a zoom's glide, whose own scrolls
-      // keep its place, which the narrow range's drop (moving the page to keep the text still) would fight
-      if (fast || was) {
-        fastUntil = lastT + FAST_HOLD;
+      // wide until the page has been still for FAST_HOLD, whoever scrolls it, then narrow: never in the middle of a
+      // zoom's glide, whose own scrolls keep its place, which the narrowing (moving the page to keep the text still)
+      // would fight
+      if (wide) {
         clearTimeout(shrink);
-        shrink = window.setTimeout(measure, FAST_HOLD + 20);
+        shrink = window.setTimeout(() => { wide = false; measure(); }, FAST_HOLD);
       }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });

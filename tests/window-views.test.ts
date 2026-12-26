@@ -743,7 +743,43 @@ describe('far paragraphs are empty placeholders', () => {
       for (let k = 1; k <= 8; k++) { scrollTo(170 * tall + 1000 + k * 100); tick(50); }
       expect(drawn()[0] % 48).toBe(0);
       expect(drawn().length).toBeGreaterThanOrEqual(48);
-      tick(400);
+      tick(310); // still for 300 ms: narrow then, with no scroll needed, before anything else moves the page
+      expect(drawn().length).toBeLessThan(12);
+    } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
+  });
+
+  it('narrows only once the page has been still for 300 ms, never under a glide that keeps scrolling it', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0, clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const tick = (ms: number) => { clock += ms; vi.advanceTimersByTime(ms); };
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); };
+    try {
+      scrollTo(100 * tall + 1000);
+      tick(20);
+      sc.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      scrollTo(110 * tall + 1000);
+      expect(drawn().length).toBeGreaterThanOrEqual(45); // wide
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      // the page's own small scrolls (a zoom's glide), 200 ms apart for a second: wide all along
+      for (let k = 1; k <= 5; k++) { tick(200); scrollTo(110 * tall + 1000 + k * 50); expect(drawn().length).toBeGreaterThanOrEqual(45); }
+      tick(305); // still for 300 ms: narrow now, with no scroll needed
       expect(drawn().length).toBeLessThan(12);
     } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
