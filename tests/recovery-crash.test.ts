@@ -41,9 +41,9 @@ function landing(dir: string): string[] {
     if (!fs.existsSync(`${p}.gz`) || !fs.existsSync(p)) continue;
     const named = fs.readFileSync(`${p}.gz`).subarray(0, 200).toString('latin1').split('\n')[0].split(' ')[2];
     const plain = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-    if (fs.existsSync(path.join(dir, '..', 'between'))) seen.push('stopped beside a side copy made against the same bytes');
-    else if (named === plain) seen.push('side copy left beside the same bytes written again');
-    else seen.push('stale side copy left');
+    const marker = path.join(dir, '..', 'between');
+    if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === slot) seen.push('stopped beside a side copy made against the same bytes');
+    else if (named !== plain) seen.push('stale side copy left');
   }
   return seen.length ? seen : ['between writes'];
 }
