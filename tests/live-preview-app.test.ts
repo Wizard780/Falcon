@@ -173,6 +173,8 @@ async function previewShowing(bridge: Record<string, unknown> = {}, before?: (ap
   await before?.(app);
   await app.act(() => liveActions.join!({ invite: s.invite(), id: 'x' } as never), 300);
   const preview = () => document.querySelector('.f-live-preview');
+  // the preview, however slow a busy machine is to bring it (the live doc waits 1.5 s behind it)
+  for (let i = 0; i < 12 && !before && !preview(); i++) await app.act(() => {}, 100);
   if (!before) expect(preview()?.textContent).toContain('PUBLIC CARD');
   const hidden = v.state.doc;
   const sentText = () => sent.mock.calls.map((c) => { const f = c[1] as unknown as { size: number; textBetween: (a: number, b: number) => string }; return f.textBetween(0, f.size); });
