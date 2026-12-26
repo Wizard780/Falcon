@@ -81,10 +81,10 @@ export class MultiSelection extends Selection {
     return MultiSelection.create(doc, json.spans);
   }
 }
-Selection.jsonID('falcon-multi', MultiSelection);
+try { Selection.jsonID('falcon-multi', MultiSelection); } catch { /* this file ran twice (a test that resets its modules): the first one stays */ }
 
 /** Sorted, merged, clamped spans. */
-function normalize(spans: Span[], size: number): Span[] {
+export function normalize(spans: Span[], size: number): Span[] {
   const s = spans.map((x) => ({ from: Math.max(0, Math.min(x.from, size)), to: Math.max(0, Math.min(x.to, size)) })).filter((x) => x.to > x.from);
   s.sort((a, b) => a.from - b.from);
   const out: Span[] = [];

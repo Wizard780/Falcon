@@ -8,10 +8,11 @@ on:
   # run by hand (Actions tab or `gh workflow run build.yml --ref main`) when a run is lost, e.g. in a GitHub outage
   workflow_dispatch:
 
-# a new push to a PR cancels that PR's older run, so stale runs don't hold the scarce macOS runners
+# a new push cancels the older run of its PR, or of main, so stale runs don't hold the scarce macOS runners.
+# A release takes main's newest build, so an overtaken one is never used.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # The unit tests, split over runners by file (vitest --shard)
@@ -21,6 +22,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # a stuck job otherwise holds its runner for 6 hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +34,7 @@ jobs:
   # The card relay (relay/): its Worker under wrangler dev, driven by the app's own client crypto
   relay:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,13 +47,15 @@ jobs:
       - run: npm test
         working-directory: relay
 
-  # The editing mechanics compared with CardMirror's recorded behavior (tests/cardmirror), on each OS.
-  parity:
+  # The installer and the packaged app's smoke test, then the editing mechanics compared with CardMirror's recorded
+  # behavior (tests/cardmirror), on each OS. One job, not two: each macOS job waits its own turn for a scarce runner.
+  package:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright
     steps:
@@ -58,43 +63,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      # the browser download is keyed on the lockfile, which pins the Playwright version
-      - uses: actions/cache@v4
-        with:
-          path: .playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --only-shell chromium # headless is all these scripts launch
       - run: npm run build
-      - name: Keyboard and mouse parity with CardMirror
-        shell: bash
-        run: |
-          # its own log, not this step's: the runner waits 5 s on a step whose output something still holds open
-          npx vite preview --port 5173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
-          npx wait-on tcp:5173
-          # side by side, each in its own browser; any one failing fails the step
-          node scripts/mouse.mjs falcon > "$RUNNER_TEMP/mouse.log" 2>&1 & mouse=$!
-          node scripts/paste-word.mjs > "$RUNNER_TEMP/paste.log" 2>&1 & paste=$!
-          node scripts/ime-link.mjs > "$RUNNER_TEMP/ime.log" 2>&1 & ime=$!
-          failed=0
-          node scripts/probe.mjs falcon | tail -40 || failed=1
-          wait "$mouse" || failed=1
-          wait "$paste" || failed=1
-          wait "$ime" || failed=1
-          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log" "$RUNNER_TEMP/ime.log"
-          exit "$failed"
-
-  package:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm run build
+        id: build
       # Mac: sign with Falcon's own self-signed certificate (free, no Apple account). An ad-hoc signature names the
       # app by its build's hash, so every update looks like a new app to the keychain and it asks for the password
       # again; one certificate across builds lets "Always Allow" stick. Without the secret (a fork's PR), ad-hoc as before.
@@ -160,11 +130,40 @@ jobs:
         with:
           name: smoke-${{ matrix.os }}
           path: shots/electron-*.png
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 90 }}
       - uses: actions/upload-artifact@v4
         with:
           name: falcon-${{ matrix.os }}
           compression-level: 0 # installers are already compressed
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 90 }} # a PR's is only for trying it out
           path: |
             release/*.dmg
             release/*.exe
           if-no-files-found: error
+      # Last, so the installers are kept whatever it finds, and it runs even when the smoke test failed.
+      # The browser download is keyed on Playwright's own version, so other package updates don't store another 0.3 GB copy
+      - uses: actions/cache@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          path: .playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/package.json') }}
+      - run: npx playwright install --only-shell chromium # headless is all these scripts launch
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Keyboard and mouse parity with CardMirror
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          # its own log, not this step's: the runner waits 5 s on a step whose output something still holds open
+          npx vite preview --port 5173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
+          npx wait-on tcp:5173
+          # side by side, each in its own browser; any one failing fails the step
+          node scripts/mouse.mjs falcon > "$RUNNER_TEMP/mouse.log" 2>&1 & mouse=$!
+          node scripts/paste-word.mjs > "$RUNNER_TEMP/paste.log" 2>&1 & paste=$!
+          node scripts/ime-link.mjs > "$RUNNER_TEMP/ime.log" 2>&1 & ime=$!
+          failed=0
+          node scripts/probe.mjs falcon | tail -40 || failed=1
+          wait "$mouse" || failed=1
+          wait "$paste" || failed=1
+          wait "$ime" || failed=1
+          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log" "$RUNNER_TEMP/ime.log"
+          exit "$failed"
