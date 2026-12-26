@@ -375,7 +375,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   // Safety net, while the doc is away (the only time a record is used: its return): Loro is read back, a slice at a time
   // when the page is idle, and compared with the recorded doc. Any difference, or anything unexpected, drops the record,
   // so the return takes the full rebuild. It can only ever make a return slower, never change a doc.
-  let away = false, idleId: unknown, checked: { of: object; i: number; map: Map<ContainerID, PMNode | PMNode[]> } | null = null;
+  let away: EditorView | null = null, idleId: unknown, checked: { of: object; i: number; map: Map<ContainerID, PMNode | PMNode[]> } | null = null;
   const later = (f: (d?: IdleDeadline) => void) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(f, { timeout: 5000 }) : setTimeout(f, 20));
   const stop = () => {
     if (idleId !== undefined) (typeof cancelIdleCallback === 'function' ? cancelIdleCallback(idleId as number) : clearTimeout(idleId as ReturnType<typeof setTimeout>));
@@ -384,7 +384,8 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   const check = (d?: IdleDeadline) => {
     idleId = undefined;
     const t = synced;
-    if (!away || !t || t.at !== version()) return; // nothing to check (a moved version is no match anyway)
+    // nothing to check: back, nobody keeping the put-away state (the session ended), the editor gone, or a moved version (no match anyway)
+    if (!away || !b.shown || away.isDestroyed || !t || t.at !== version()) return;
     try {
       if (checked?.of !== t) checked = { of: t, i: 0, map: new Map() };
       const root = (b.doc as LoroDocType).getMap('doc') as unknown as LoroMap, kids = root.get('children');
@@ -401,7 +402,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
       if (synced === t) synced = null;
     }
   };
-  const watch = () => { if (away && idleId === undefined && synced) idleId = later(check); };
+  const watch = () => { if (away && b.shown && idleId === undefined && synced) idleId = later(check); };
   const version = () => JSON.stringify(b.doc.frontiers());
   const record = (state: EditorState) => {
     const s = loroSyncPluginKey.getState(state);
@@ -430,7 +431,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
     },
     view(view) {
       ready = false;
-      away = false;
+      away = null;
       stop();
       // the binding's attach gives it a new node map: until then the state's map is the stale one it came in with
       let mapped: unknown = loroSyncPluginKey.getState(view.state)?.mapping, sub: (() => void) | null = null, last = view.state;
@@ -485,7 +486,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
           b.presence.setLocal({}); // not in an editor: no caret to show the others
           b.shown?.(false, last);
           ready = !!b.shown;
-          away = true;
+          away = view;
           watch();
         },
       };
