@@ -30,7 +30,7 @@ const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (a few 
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
-const TALL_SPAN = 6, TALL_MARGIN = 3; // ...or three, when no more than TALL_SPAN blocks fill those three screens
+const TALL = 0.5, TALL_MARGIN = 3; // ...or three, when the blocks there average TALL screens or more
 
 const offsetCache = new WeakMap<PMNode, Int32Array>();
 
@@ -412,10 +412,11 @@ function nearRange(view: EditorView, sc: HTMLElement) {
     return lo;
   };
   let a = search(top, 'bottom'), end = search(bottom, 'top');
-  // blocks so tall that a few fill the margins (condensed cards: a paragraph of thousands of words each): draw three
-  // screens either side instead of one, so a scroll of a few screens at once (a fling, a fast wheel) still lands on drawn
-  // text. Anything shorter keeps the one-screen margin
-  if (!visible && end - a <= TALL_SPAN) {
+  // blocks averaging half a screen or more (condensed cards: a paragraph of thousands of words each): draw three screens
+  // either side instead of one, so a scroll of a few screens at once (a fling, a fast wheel) still lands on drawn text.
+  // Measured on the blocks themselves, not counted, so the doc's ends (where the margins run past the last block) don't
+  // count as tall. Anything shorter keeps the one-screen margin
+  if (!visible && end > a && blockRect(kids[end - 1]).bottom - blockRect(kids[a]).top >= (end - a) * box.height * TALL) {
     a = search(box.top - box.height * TALL_MARGIN, 'bottom');
     end = search(box.bottom + box.height * TALL_MARGIN, 'top');
   }

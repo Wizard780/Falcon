@@ -612,6 +612,12 @@ describe('far paragraphs are empty placeholders', () => {
       off = 200 * tall;
       drawNear(v);
       expect(drawn()).toEqual(Array.from({ length: 28 }, (_, i) => 182 + i));
+      // at the doc's end the margin runs past the last block, so only six 350 px paragraphs are in range: still not tall,
+      // the one-screen margin (394..399, snapped to steps of 6)
+      tall = 350;
+      off = 400 * tall - 900;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 10 }, (_, i) => 390 + i));
       // short paragraphs: the margins hold far more than 48, so the range still snaps to 48
       tall = 20;
       off = 200 * tall;
