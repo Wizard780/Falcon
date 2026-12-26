@@ -246,7 +246,7 @@ export function docFromHTML(html: string): PMNode {
 export function swapState(view: EditorView, state: EditorState) {
   const sel = view.dom.ownerDocument.getSelection();
   if (sel?.rangeCount && view.dom.contains(sel.anchorNode)) sel.removeAllRanges();
-  view.updateState(state);
+  view.setProps({ state }); // updateState would leave the outgoing doc in the view's props, held after its tab closes
 }
 
 /** Whether an edit reaches across many top-level paragraphs, from the first that differs to the last. */
