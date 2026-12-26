@@ -450,15 +450,19 @@ function touched(trs: readonly Transaction[], doc: PMNode): [number, number][] {
 }
 
 /**
- * `pm` is `loro`, the node built from Loro, but for marks on pictures, footnotes and line breaks: the binding keeps marks
- * on text only, so Loro never has those (on main too; a tab switch there dropped them from the view).
+ * Whether `n` holds a mark on a picture, footnote reference or line break. The binding keeps marks on text only, so Loro
+ * never has those: main's rebuild on a tab's return drops them from the view, and a doc holding one takes that rebuild
+ * here too. Kept per block (a block nobody changed is the same object), so a return reads only the blocks changed since.
  */
-function asLoroHasIt(loro: PMNode, pm: PMNode): boolean {
-  if (loro === pm) return true;
-  if (pm.isText) return loro.eq(pm);
-  if (!loro.hasMarkup(pm.type, pm.attrs, pm.isInline ? loro.marks : pm.marks) || loro.childCount !== pm.childCount) return false;
-  for (let i = 0; i < pm.childCount; i++) if (!asLoroHasIt(loro.child(i), pm.child(i))) return false;
-  return true;
+const leafMarks = new WeakMap<PMNode, boolean>();
+function hasLeafMarks(n: PMNode): boolean {
+  let v = leafMarks.get(n);
+  if (v === undefined) {
+    v = false;
+    for (let i = 0; i < n.childCount && !v; i++) { const c = n.child(i); v = c.isInline ? !c.isText && c.marks.length > 0 : hasLeafMarks(c); }
+    leafMarks.set(n, v);
+  }
+  return v;
 }
 
 /**
@@ -512,7 +516,7 @@ function attached(b: Binding, sync: Plugin, first: { doc: PMNode; mapping: unkno
       for (; checked.i < kids.length && performance.now() < until; checked.i++) {
         const c = kids.get(checked.i);
         const n = c instanceof LoroMap ? (createNodeFromLoroObj(schema, c, checked.map) as PMNode | null) : null;
-        if (!n || !asLoroHasIt(n, t.doc.child(checked.i))) throw 0;
+        if (!n || !n.eq(t.doc.child(checked.i))) throw 0;
       }
       if (checked.i < kids.length) idleId = later(check);
     } catch {
@@ -528,7 +532,7 @@ function attached(b: Binding, sync: Plugin, first: { doc: PMNode; mapping: unkno
   };
   const current = (state: EditorState) => {
     const s = loroSyncPluginKey.getState(state);
-    return !pending && !!s && !!synced && s.doc === b.doc && synced.doc === state.doc && synced.mapping === s.mapping && synced.at === version();
+    return !pending && !!s && !!synced && s.doc === b.doc && synced.doc === state.doc && synced.mapping === s.mapping && synced.at === version() && !hasLeafMarks(state.doc);
   };
   const holds: Synced = {
     holds: (doc, mapping, at) => !pending && !b.whole && !!synced && synced.doc === doc && synced.mapping === mapping && synced.at === at,
