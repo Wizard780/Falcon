@@ -696,6 +696,12 @@ function createFetchTimeout(externalSignal, timeoutMs = FETCH_TIMEOUT_MS) {
       timer = setTimeout(fire, timeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
     },
+    // Stops passing on the caller's abort (Stop) while the timer keeps running
+    detach: () => {
+      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
     cleanup: () => {
       clearTimeout(timer);
       if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
@@ -717,7 +723,7 @@ async function caselistFetch(
     fetchImpl = fetch,
     signal,
     timeoutMs,
-    readBody, // (res, touch) => read the body inside the time limit (and Stop), and return what it returns
+    readBody, // (res, touch) => read the body inside the time limit, and return what it returns
   } = {}
 ) {
   if (!token) throw new Error('not_logged_in');
@@ -734,7 +740,7 @@ async function caselistFetch(
   const effectiveTimeout = timeoutMs !== undefined
     ? timeoutMs
     : (String(method).toUpperCase() === 'GET' ? FETCH_TIMEOUT_MS : 0);
-  const { signal: effectiveSignal, cleanup, touch } = createFetchTimeout(signal, effectiveTimeout);
+  const { signal: effectiveSignal, cleanup, touch, detach } = createFetchTimeout(signal, effectiveTimeout);
 
   try {
     const res = await fetchImpl(url, {
@@ -744,7 +750,10 @@ async function caselistFetch(
       redirect,
       signal: effectiveSignal,
     });
+    // As on main, the caller's abort (Stop) reaches the request only until the headers arrive: a reply already
+    // arriving is read to the end and can still be saved. Only the time limit stays on for the body.
     if (!readBody) cleanup();
+    else detach?.();
 
     updateRateLimitFromHeaders(bucket, res.headers, res.status);
 
@@ -764,8 +773,8 @@ async function caselistFetch(
 }
 
 async function caselistJson(token, endpoint, opts = {}) {
-  // A reply can stall after its headers: the time limit and Stop stay on until the body has been read. With a
-  // caller's signal (search), the limit is on time with no bytes, so a slow reply that keeps arriving still finishes.
+  // A reply can stall after its headers: the time limit stays on until the body has been read. With a caller's
+  // signal (search), the limit is on time with no bytes, so a slow reply that keeps arriving still finishes.
   return caselistFetch(token, endpoint, {
     ...opts,
     readBody: async (res, touch) => {

@@ -98,15 +98,40 @@ describe('wiki search when openCaselist stalls after the headers', () => {
     expect((third as { v: { hits: unknown[] } }).v.hits).toHaveLength(ROWS.length);
   });
 
-  it('Stop ends a search whose reply stalled', async () => {
+  it('a search stopped while its reply stalled ends as stopped by the time limit, not never', async () => {
     handler = stallAfterHeaders;
+    const t0 = Date.now();
     const p = within(search(), LIMIT_MS * 6);
     await sleep(LIMIT_MS / 3);
-    const t0 = Date.now();
     expect(cancelSearch()).toBe(true);
     const r = await p;
-    expect(Date.now() - t0).toBeLessThan(LIMIT_MS / 2);
+    expect(r).not.toBe('still waiting');
+    expect(Date.now() - t0).toBeLessThan(LIMIT_MS * 2);
     expect((r as { v: { stopped: boolean } }).v.stopped).toBe(true);
+  });
+
+  it('Stop while the last reply is still arriving lets it finish and saves it, as on main', async () => {
+    const body = JSON.stringify(ROWS);
+    handler = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write(body.slice(0, body.length >> 1));
+      setTimeout(() => res.end(body.slice(body.length >> 1)), LIMIT_MS / 2);
+    };
+    const saved = new Map<string, unknown>();
+    const store = {
+      getCache: async (kind: string, key: string) => saved.get(`${kind}:${key}`) ?? null,
+      setCache: async (kind: string, key: string, val: unknown) => { saved.set(`${kind}:${key}`, val); },
+    };
+    const run = () => searchWiki('tok', { query: 'nuclear deterrence', caselists: ['hspf26'], includeLocal: false }, { store, fetchImpl, timeoutMs: LIMIT_MS });
+    const first = run();
+    await sleep(LIMIT_MS / 4);
+    expect(cancelSearch()).toBe(true);
+    await first;
+    // The same search again comes from the saved result: no second request, which would spend one of 4 searches a minute.
+    const again = await run();
+    expect(requests).toHaveLength(1);
+    expect(again.fromCache).toBe(true);
+    expect(again.hits).toHaveLength(ROWS.length);
   });
 
   it('a reply that keeps trickling in for far longer than the limit still works', async () => {
