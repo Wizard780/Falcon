@@ -57,9 +57,9 @@ function rng(seed: number) {
 }
 
 /** A text position: in a top-level paragraph, or in a table cell's. */
-function textPos(doc: PMNode, r: number, r2: number) {
+function textPos(doc: PMNode, r: number, r2: number, below = Infinity) {
   const spots: [number, number][] = [];
-  doc.descendants((n, pos) => { if (n.isTextblock) spots.push([pos + 1, n.content.size]); return !n.isTextblock; });
+  doc.descendants((n, pos) => { if (n.isTextblock && pos + n.nodeSize < below) spots.push([pos + 1, n.content.size]); return !n.isTextblock && pos < below; });
   const [start, size] = spots[Math.floor(r * spots.length)];
   return start + Math.floor(r2 * (size + 1));
 }
@@ -71,10 +71,13 @@ function key(view: EditorView, k: string, mod = false, shift = false) {
 const OPS = ['type', 'type', 'enter', 'backspace', 'paste', 'underline', 'style', 'undo', 'undo', 'redo', 'deleteCopy', 'editSource', 'editCopy',
   'read', 'cell', 'footnote', 'picture', 'number', 'remoteLinks'] as const;
 
-function step(view: EditorView, op: (typeof OPS)[number], r: number[]) {
+/** One random step; `top` keeps it within the doc's first `top` top-level blocks. */
+function step(view: EditorView, op: (typeof OPS)[number], r: number[], top = Infinity) {
   const st = view.state, doc = st.doc, links = doc.attrs.references as { from: number; to: number; start: number; end: number }[];
   const caretAt = (pos: number) => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
-  const pos = textPos(doc, r[0], r[1]);
+  let below = Infinity;
+  if (top < doc.childCount) { below = 0; for (let k = 0; k < top; k++) below += doc.child(k).nodeSize; }
+  const pos = textPos(doc, r[0], r[1], below);
   switch (op) {
     case 'type': caretAt(pos); view.dispatch(view.state.tr.insertText('ab')); break;
     case 'enter': caretAt(pos); key(view, 'Enter'); break;
@@ -86,8 +89,8 @@ function step(view: EditorView, op: (typeof OPS)[number], r: number[]) {
     case 'paste': { caretAt(pos); const html = '<p>pasted <b>bold</b> and <u>under</u></p><p>second line</p>', ev = new Event('paste') as ClipboardEvent;
       Object.defineProperty(ev, 'clipboardData', { value: { getData: (type: string) => (type === 'text/html' ? html : '') } });
       view.pasteHTML(html, ev); break; }
-    case 'underline': { const b = Math.min(doc.content.size, pos + Math.floor(r[2] * 30)); view.dispatch(st.tr.addMark(pos, b, m.underline.create())); break; }
-    case 'style': { const i = Math.floor(r[2] * doc.childCount), n = doc.child(i); let p = 0; for (let k = 0; k < i; k++) p += doc.child(k).nodeSize;
+    case 'underline': { const b = Math.min(doc.content.size, below, pos + Math.floor(r[2] * 30)); view.dispatch(st.tr.addMark(pos, b, m.underline.create())); break; }
+    case 'style': { const i = Math.floor(r[2] * Math.min(top, doc.childCount)), n = doc.child(i); let p = 0; for (let k = 0; k < i; k++) p += doc.child(k).nodeSize;
       if (n.type === S.nodes.paragraph) view.dispatch(st.tr.setNodeMarkup(p, undefined, { ...n.attrs, style: n.attrs.style === 'tag' ? 'normal' : 'tag' })); break; }
     case 'undo': key(view, 'z', true); break;
     case 'redo': key(view, 'z', true, true); break;
@@ -187,3 +190,27 @@ for (const links of [0, 1, 100]) {
     for (const op of [...OPS, 'swap']) if (links || !LINK_OPS.has(op)) expect(worked.get(op), op).toBeGreaterThan(0);
   }, 120_000);
 }
+
+it('above the drawing window\'s grouping threshold, a file with a link draws exactly what the same file without it draws', () => {
+  // window.ts groups off-screen placeholders in files of 1,000+ paragraphs and keeps the groups in place across edits.
+  // The view used to rebuild them all whenever a link moved; now a link's file must keep them exactly as a file without
+  // links does. jsdom has no layout, so heights are estimates and the HTML is compared as it is, nothing normalised.
+  const doc = file(360, 1);
+  expect(doc.childCount).toBeGreaterThan(1000);
+  const linked = mount(doc, false), plain = mount(doc.type.create({ references: [] }, doc.content), false), next = rng(2024);
+  const ops = OPS.filter((o) => !LINK_OPS.has(o) && o !== 'read'); // Read mode refuses edits: the other test covers it
+  let moved = 0;
+  for (let i = 0; i < 160; i++) {
+    const op = ops[Math.floor(next() * ops.length)], r = [next(), next(), next(), next()], was = linked.state.doc.attrs.references;
+    const top = linked.state.doc.childCount - 40; // well above the source and its copy, at the end
+    step(linked, op, r, top); step(plain, op, r, top);
+    const where = `step ${i} ${op}`;
+    expect(linked.state.doc.content.eq(plain.state.doc.content), where).toBe(true);
+    expect(linked.state.selection.eq(plain.state.selection), where).toBe(true);
+    expect(linked.dom.innerHTML, where).toBe(plain.dom.innerHTML);
+    if (linked.state.doc.attrs.references !== was) moved++;
+  }
+  expect(linked.state.doc.attrs.references).toHaveLength(1);
+  expect(moved).toBeGreaterThan(40);
+  for (const v of [linked, plain]) { v.destroy(); v.dom.parentElement?.remove(); }
+}, 120_000);
