@@ -1862,6 +1862,8 @@ export function App() {
     },
   });
   liveClosed.current = live.closed;
+  // everything that puts a doc in the editor goes through show(), which bumps docVersion (so does an edit to the doc shown)
+  useEffect(() => { live.mainChanged(); }, [docVersion, homeOpen, sdLit, splitOn, group, live.mainChanged]);
   /** A card that came in, into the open document below the caret's paragraph; why not, or null. */
   const insertReceived = useCallback((c: collab.Received): string | null => {
     const v = viewRef.current, content = collab.cardFragment(c.content);

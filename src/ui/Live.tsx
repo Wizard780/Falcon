@@ -338,7 +338,10 @@ export function useLiveSessions(h: LiveHost) {
 
   /** The doc `id` closed: its session ends with it. */
   const closed = useCallback((id: number) => { if (held.current?.docId === id) stop(); }, [stop]);
-  return { start, stop, closed };
+  /** What the main area shows changed (another doc in the editor, Home, SpeechDrop, a PDF, files side by side) while joining:
+   *  a preview over it goes, and none comes back for this join, as when they take it away */
+  const mainChanged = useCallback(() => { const r = held.current; if (r && r.docId === null) { r.dismissed = true; dropPreview(r); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { start, stop, closed, mainChanged };
 }
 
 /** Joining or inviting: one toast that becomes the outcome. */
