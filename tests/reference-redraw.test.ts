@@ -108,6 +108,9 @@ it('any other change to the top node still draws the page again', () => {
   const was = drawn.node;
   keepDrawnDoc(view, s2.node('doc', { references: [1], other: 1 }, doc.content));
   expect(drawn.node).toBe(was); // left as it is, so ProseMirror redraws
+  // a whole new doc (a restore, another file) draws faster from scratch: neither end paragraph is kept
+  keepDrawnDoc(view, s2.node('doc', { references: [1] }, [s2.node('paragraph', null, s2.text('one')), s2.node('paragraph', null, s2.text('two'))]));
+  expect(drawn.node).toBe(was);
   keepDrawnDoc(view, s2.node('doc', { references: [1], other: 0 }, doc.content));
   expect(drawn.node).not.toBe(was);
   expect((drawn.node as typeof doc).attrs.references).toEqual([1]);

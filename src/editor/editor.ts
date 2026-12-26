@@ -252,11 +252,12 @@ export function swapState(view: EditorView, state: EditorState) {
 /** A linked reference's positions are the doc node's `references` attribute, so an edit above a link changes the top
  *  node's attributes, and ProseMirror then draws every paragraph again (over a second per key in a 16k-paragraph file).
  *  Nothing drawn uses them: give the drawn doc the new attributes first, and ProseMirror compares the paragraphs as for
- *  any other edit. Any other difference, or a view not shaped as expected (its docView is private), draws again as before. */
+ *  any other edit. Any other difference, or a view not shaped as expected (its docView is private), draws again as before.
+ *  So does a whole new doc (a restore, another file: neither end paragraph kept), which draws faster from scratch. */
 export function keepDrawnDoc(view: EditorView, doc: PMNode) {
   const drawn = (view as unknown as { docView?: { node?: PMNode } }).docView, old = drawn?.node;
   if (!old || old.attrs === doc.attrs || old.type !== doc.type || old.attrs.references === doc.attrs.references) return;
-  if (!Mark.sameSet(old.marks, doc.marks)) return;
+  if (!Mark.sameSet(old.marks, doc.marks) || (old.firstChild !== doc.firstChild && old.lastChild !== doc.lastChild)) return;
   for (const k in doc.attrs) if (k !== 'references' && doc.attrs[k] !== old.attrs[k]) return;
   drawn.node = doc.type.create(doc.attrs, old.content, old.marks);
 }
