@@ -57,18 +57,21 @@ function inline(r: R, n: number): PMNode[] {
   return out;
 }
 
-function para(r: R): PMNode {
+/** `wide`: now and then a paragraph of 35 or more runs, as long cards have. */
+function para(r: R, wide = false): PMNode {
   const style = r.chance(0.7) ? 'normal' : r.pick(PARA_STYLES);
-  return N.paragraph.create({ style }, r.chance(0.06) ? [] : inline(r, 1 + r.int(9)));
+  return N.paragraph.create({ style }, r.chance(0.06) ? [] : inline(r, wide && r.chance(0.3) ? 35 + r.int(30) : 1 + r.int(9)));
 }
 
-export function randomDoc(r: R, size: number): PMNode {
+/** `wide`: long paragraphs, and tables of 33 rows or more, so lookups inside a node with many children are exercised too. */
+export function randomDoc(r: R, size: number, wide = false): PMNode {
   const kids: PMNode[] = [];
   for (let i = 0; i < size; i++) {
-    if (r.chance(0.04)) {
-      const cell = () => N.table_cell.create(null, Array.from({ length: 1 + r.int(2) }, () => para(r)));
-      kids.push(N.table.create(null, Array.from({ length: 1 + r.int(3) }, () => N.table_row.create(null, Array.from({ length: 1 + r.int(3) }, cell)))));
-    } else kids.push(para(r));
+    if (r.chance(wide ? 0.08 : 0.04)) {
+      const cell = () => N.table_cell.create(null, Array.from({ length: 1 + r.int(2) }, () => para(r, wide)));
+      const rows = wide && r.chance(0.4) ? 33 + r.int(10) : 1 + r.int(3);
+      kids.push(N.table.create(null, Array.from({ length: rows }, () => N.table_row.create(null, Array.from({ length: 1 + r.int(3) }, cell)))));
+    } else kids.push(para(r, wide));
   }
   return N.doc.create(null, kids);
 }
@@ -109,11 +112,11 @@ export function applySettings(s: Settings) {
  * One session: a random doc, settings, a selection made one of several ways, then a few formatting keys and edits,
  * then undo all the way back and redo all the way forward. Returns the log of every state.
  */
-export function runScenario(seed: number, opts: { size?: number; ops?: number } = {}): string {
+export function runScenario(seed: number, opts: { size?: number; ops?: number; wide?: boolean } = {}): string {
   const r = rng(seed);
   const settings: Settings = { bridge: r.chance(0.7), gaps: r.chance(0.5) ? 'space' : 'both', hlUnderlined: r.chance(0.2) };
   applySettings(settings);
-  let state: EditorState = createState(randomDoc(r, opts.size ?? 3 + r.int(25)));
+  let state: EditorState = createState(randomDoc(r, opts.size ?? 3 + r.int(25), opts.wide));
   let time = 1e9;
   const log: string[] = [JSON.stringify(settings)];
   const note = (what: string) => log.push(what + ' ' + JSON.stringify({ doc: state.doc.toJSON(), sel: state.selection.toJSON(), stored: state.storedMarks?.map((m) => m.toJSON()) ?? null }));

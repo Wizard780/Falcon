@@ -6,7 +6,7 @@ import { createState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
 import { falconKeys } from '../src/editor/keymap';
 import { selectSimilar } from '../src/editor/doc-tools';
-import { drawSpans, MultiSelection } from '../src/editor/multi';
+import { drawSpans, MultiSelection, multiSelectionPlugin } from '../src/editor/multi';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { nodesBetween, resolve, textBetween } from '../src/editor/locate';
 import { applySettings, randomDoc, rng, runScenario } from './format-scenarios';
@@ -24,25 +24,28 @@ vi.mock('../src/editor/locate', async (real) => {
 
 afterEach(() => { locate.naive = false; localStorage.clear(); });
 
-const docs = (count: number) => Array.from({ length: count }, (_, i) => randomDoc(rng(1000 + i), 32 + rng(2000 + i).int(120)));
+/** Docs past the size where locate.ts stops handing calls to ProseMirror, half with long paragraphs and big tables. */
+const docs = (count: number) => Array.from({ length: count }, (_, i) => randomDoc(rng(1000 + i), (i % 2 ? 2 : 32) + rng(2000 + i).int(120), i % 2 === 1));
+/** Indexes where two lists don't hold the same things, compared by identity. */
+const differ = (a: unknown[], b: unknown[]) => (a.length !== b.length ? ['length ' + a.length + ' ' + b.length] : a.flatMap((x, i) => (x === b[i] ? [] : [i])));
 
 describe('locate gives what ProseMirror gives', () => {
-  it('resolve: the same path at every position, tables, pictures, footnotes, line breaks and empty lines included', () => {
+  it('resolve: the same path at every position, tables, pictures, footnotes, line breaks and empty lines included', { timeout: 60000 }, () => {
     for (const doc of docs(12)) {
+      const bad: number[] = [];
       for (let pos = 0; pos <= doc.content.size; pos++) {
-        const a = doc.resolve(pos) as unknown as { path: unknown[] }, b = resolve(doc, pos) as unknown as { path: unknown[] };
-        expect(b.path.length).toBe(a.path.length);
-        a.path.forEach((x, i) => expect(b.path[i]).toBe(x));
-        expect(resolve(doc, pos).parentOffset).toBe(doc.resolve(pos).parentOffset);
-        expect(resolve(doc, pos).pos).toBe(pos);
+        const a = doc.resolve(pos), b = resolve(doc, pos);
+        const path = (x: unknown) => (x as { path: unknown[] }).path;
+        if (differ(path(a), path(b)).length || a.parentOffset !== b.parentOffset || b.pos !== pos) bad.push(pos);
       }
+      expect(bad).toEqual([]);
       expect(() => resolve(doc, -1)).toThrow(RangeError);
       expect(() => resolve(doc, doc.content.size + 1)).toThrow(RangeError);
     }
   });
 
-  it('nodesBetween and textBetween: the same calls and text for any two positions', () => {
-    const r = rng(7);
+  it('nodesBetween and textBetween: the same calls and text for any two positions', { timeout: 60000 }, () => {
+    const r = rng(7), bad: string[] = [];
     for (const doc of docs(12)) {
       const size = doc.content.size;
       for (let k = 0; k < 600; k++) {
@@ -53,12 +56,13 @@ describe('locate gives what ProseMirror gives', () => {
         const stop = (n: PMNode) => !(n.isTextblock && n.childCount % 2);
         doc.nodesBetween(from, to, (n, pos, parent, index) => { pm.push(n, pos, parent, index); return stop(n); });
         nodesBetween(doc, from, to, (n, pos, parent, index) => { ours.push(n, pos, parent, index); return stop(n); });
-        expect(ours.length).toBe(pm.length);
-        pm.forEach((x, i) => expect(ours[i]).toBe(x));
-        for (const [sep, leaf] of [['\n', '\n'], [' ', ' '], [undefined, '\n'], [undefined, undefined], ['|', null]] as const) expect(textBetween(doc, from, to, sep, leaf)).toBe(doc.textBetween(from, to, sep, leaf));
-        expect(textBetween(doc, from, to, '\n', (n) => n.type.name)).toBe(doc.textBetween(from, to, '\n', (n) => n.type.name));
+        if (differ(pm, ours).length) bad.push(`walk ${from}-${to}`);
+        for (const [sep, leaf] of [['\n', '\n'], [' ', ' '], [undefined, '\n'], [undefined, undefined], ['|', null], ['\n', (n: PMNode) => n.type.name]] as const) {
+          if (textBetween(doc, from, to, sep, leaf as never) !== doc.textBetween(from, to, sep, leaf)) bad.push(`text ${from}-${to} ${String(sep)}`);
+        }
       }
     }
+    expect(bad).toEqual([]);
   });
 });
 
@@ -69,7 +73,7 @@ describe('drawing a multi-selection', () => {
     return { local: inner.local.map((d) => [d.from, d.to, (d as unknown as { type: { attrs: unknown } }).type.attrs]), children: inner.children.map((c) => (typeof c === 'number' ? c : shape(c))) };
   };
 
-  it('builds the same decoration set as DecorationSet.create, stretch by stretch', () => {
+  it('builds the same decoration set as DecorationSet.create, stretch by stretch', { timeout: 60000 }, () => {
     const r = rng(11);
     for (const doc of [...docs(15), ...Array.from({ length: 15 }, (_, i) => randomDoc(rng(3000 + i), 2 + i))]) {
       const size = doc.content.size;
@@ -101,7 +105,7 @@ describe('formatting a multi-selection gives what it gave before', () => {
   // undo all the way back and redo, with auto-bridge on and off, both gap settings and "highlight underlined text only"
   it('random sessions in big documents', () => sessions(seeds(1, 400), { size: 40 }), 120000);
   it('random sessions in bigger documents with more steps', () => sessions(seeds(5000, 80), { size: 200, ops: 8 }), 120000);
-  it('random sessions in small documents', () => sessions(seeds(9000, 300)), 120000);
+  it('random sessions with long paragraphs and big tables', () => sessions(seeds(9000, 150), { size: 40, wide: true }), 120000);
 });
 
 describe('Select Similar and formatting what it picked', () => {
@@ -132,12 +136,17 @@ describe('Select Similar and formatting what it picked', () => {
       selectSimilar(s, (tr) => { s = s.apply(tr); });
       expect((s.selection as MultiSelection).ranges.length).toBe(3000);
       const afterSelect = walks();
+      // drawing the stretches: never DecorationSet.create over the whole doc, which checks each stretch against each paragraph
+      const create = vi.spyOn(DecorationSet, 'create');
+      const drawn = multiSelectionPlugin.props.decorations!.call(multiSelectionPlugin, s) as DecorationSet;
+      expect(create.mock.calls.filter(([d]) => d === s.doc)).toEqual([]);
+      expect(drawn.find().length).toBe((s.selection as MultiSelection).ranges.length);
       for (const key of ['F11', 'F11', 'F9', 'F10', 'F8', 'Mod-F11', 'F12', 'F7']) falconKeys[key](s, (tr) => { s = s.apply(tr); });
       undo(s, (tr) => { s = s.apply(tr); });
       redo(s, (tr) => { s = s.apply(tr); });
       // before: about 6,000 for the select and tens of thousands for the keys
       expect(afterSelect).toBeLessThan(10);
       expect(walks()).toBeLessThan(80);
-    });
+    }, 60000);
   }
 });
