@@ -758,16 +758,18 @@ const sdHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex'
 async function sdFetch(room, index, name) {
   const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
   if (!entry) throw new Error('gone');
-  // the room still lists the same upload in that slot, and the copy holds exactly the bytes downloaded: open it without
-  // downloading it again. Any other copy (edited, replaced, moved or deleted) downloads again (saveUnique never overwrites)
+  // the room still lists the same upload in that slot, and the copy saved before still holds exactly the bytes downloaded:
+  // use those bytes instead of downloading them again. saveUnique then picks the file as it always does (the first identical
+  // copy by name, else the first free name), so the answer is the one a fresh download would give. Any other copy downloads
   const key = `${room}/${index}`, had = sdSaved.get(key);
+  let bytes = null, sha256 = null;
   if (had && had.name === entry.name && had.ctime && had.ctime === entry.ctime) {
     const disk = await fs.readFile(had.path).catch(() => null);
-    if (disk && sdHash(disk) === had.sha256) return had.path;
+    if (disk && sdHash(disk) === had.sha256) { bytes = disk; sha256 = had.sha256; }
   }
-  const bytes = await sd.download({ room, index, name: entry.name });
+  bytes ??= await sd.download({ room, index, name: entry.name });
   const p = await speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
-  sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, sha256: sdHash(bytes) });
+  sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, sha256: sha256 ?? sdHash(bytes) });
   return p;
 }
 ipcMain.handle('falcon:sd-room', sdSafe((_e, room) => sd.room(String(room))));

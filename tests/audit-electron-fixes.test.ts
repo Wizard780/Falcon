@@ -665,6 +665,24 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
     } finally { await done(); }
   });
 
+  it('reopening gives the same file main would: the first identical copy by name, or a fresh one in the first free name', async () => {
+    const { mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('nm1234', 'Round 5', [{ name: 'Case.docx', bytes: 'room copy' }]);
+      await join('nm1234');
+      const dir = path.join(downloads, 'nm1234');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'Case.docx'), 'a different case'); // in the way, so the room's file lands in "Case (2)"
+      expect((await open('nm1234', 0, 'Case.docx')).value.path).toBe(path.join(dir, 'Case (2).docx'));
+      fs.rmSync(path.join(dir, 'Case.docx')); // the other one goes
+      const n = mock.log.length;
+      const again = await open('nm1234', 0, 'Case.docx');
+      expect(again.value.path).toBe(path.join(dir, 'Case.docx')); // what main gives: the first free name, with the room's bytes
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe('room copy');
+      expect(mock.log.slice(n)).toEqual(['GET /nm1234/index']); // still no download
+    } finally { await done(); }
+  });
+
   it('Download all fetches up to three files at a time and zips them in the room\'s order, skipping one that fails', async () => {
     const { h, wc, mock, downloads, done } = await sdHarness();
     const realFetch = globalThis.fetch;
