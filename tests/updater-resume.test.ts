@@ -2,7 +2,7 @@
 // The updater's installer download on bad networks, against a local release server and a fake Electron.
 // A dropped or silent download keeps its bytes and the next check asks for the rest; the whole file is checked before
 // it's ever offered, and anything odd (a server that ignores Range, 416, another release, a bad partial) starts over.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,7 +16,7 @@ const NAME = `Falcon-9.9.9-${process.arch}.dmg`;
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 
 type Req = { url: string; range?: string; ifRange?: string };
-type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number };
+type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number; plan?: (number | 'kill' | null)[] };
 
 let server: http.Server, base = '', ud = '', reqs: Req[] = [], served = 0, serve: Serve;
 let events: ({ state: string; done?: number } | null)[] = [];
@@ -52,7 +52,10 @@ beforeEach(async () => {
     } else if (serve.extra) res.writeHead(200, tag); // no length: a body longer than the release says
     else res.writeHead(200, { ...tag, 'content-length': blob.length });
     const body = serve.extra ? Buffer.concat([blob, Buffer.alloc(serve.extra, 7)]) : blob;
-    const cut = serve.dropAt ?? serve.stallAt;
+    // plan: what each download in turn does: break off at a byte, die before any byte ('kill'), or finish (null)
+    const step = serve.plan?.shift();
+    if (step === 'kill') { res.destroy(); return; }
+    const cut = step === null ? undefined : step ?? serve.dropAt ?? serve.stallAt;
     serve.dropAt = undefined; // only the first download breaks off
     const stall = serve.stallAt !== undefined; serve.stallAt = undefined;
     const chunk = body.subarray(at, cut !== undefined ? Math.max(at, cut) : body.length);
@@ -169,6 +172,56 @@ describe('update download on bad networks', () => {
     expect(await check()).toBe('failed');
     expect(await check()).toBe('ready');
     expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, `bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('a server that ignores Range and breaks off at the same byte every time falls back to a clean download, and finishes once it stops', async () => {
+    const P = SIZE / 2;
+    serve.ignoreRange = true;
+    serve.plan = [P, P, P, P];
+    for (let i = 0; i < 4; i++) expect(await check()).toBe('failed');
+    // repeating the same bytes is no progress: after two such tries the partial goes, as when nothing came at all
+    expect(dmgs().map((r) => r.range)).toEqual([undefined, `bytes=${P}-`, `bytes=${P}-`, undefined]);
+    expect(await check()).toBe('ready'); // the network got better: updates aren't blocked for good
+    expect(dmgs()).toHaveLength(5);
+  });
+
+  it('a server that ignores Range but gets a little further each time finishes', async () => {
+    serve.ignoreRange = true;
+    serve.plan = [SIZE * 0.2, SIZE * 0.4, SIZE * 0.6, SIZE * 0.8].map(Math.round);
+    for (let i = 0; i < 4; i++) expect(await check()).toBe('failed');
+    expect(await check()).toBe('ready');
+    expect(dmgs().slice(1).every((r) => r.range)).toBe(true); // every try counted as progress: no clean fallback
+  });
+
+  it('miss, progress, miss is not two misses in a row: the bytes stay', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    serve.plan = ['kill', SIZE * 0.75, 'kill', null];
+    expect(await check()).toBe('failed');
+    expect(await check()).toBe('failed');
+    expect(fs.statSync(part()).size).toBe(SIZE * 0.75);
+    expect(await check()).toBe('failed');
+    expect(fs.statSync(part()).size).toBe(SIZE * 0.75); // one miss since the last progress: kept
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, `bytes=${SIZE / 2}-`, `bytes=${SIZE * 0.75}-`, `bytes=${SIZE * 0.75}-`]);
+  });
+
+  it('a whole download (200 to a Range request) with the wrong checksum downloads once and fails as main does', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    serve.ignoreRange = true;
+    const real = serve.blob;
+    server.prependListener('request', (req) => { serve.blob = req.url === '/dmg' ? crypto.randomBytes(SIZE) : real; });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let calls: unknown[][] = [];
+    try { expect(await check()).toBe('failed'); calls = [...log.mock.calls]; } finally { log.mockRestore(); }
+    expect(dmgs()).toHaveLength(1);
+    expect(calls).toEqual([['[falcon] update download failed:', `checksum mismatch for ${NAME}`]]);
+    expect(fs.readdirSync(dirOf())).toEqual([]);
+  });
+
+  it('a real resume (206) with the wrong checksum starts clean once, in the same check', async () => {
+    seed(Buffer.alloc(SIZE / 2, 1)); // the earlier bytes were bad; the server's rest is right
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
   });
 
   it('a changed release under the same name is never glued onto the old bytes', async () => {

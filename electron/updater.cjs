@@ -95,44 +95,48 @@ async function download(url, part, want, size, onBytes) {
   const ctl = new AbortController();
   let idle;
   const wait = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), IDLE); idle.unref?.(); };
-  let disk = false, came = false;
+  // at: bytes in the partial now. A 200 starts it again at 0, so only bytes past `from` are progress
+  let disk = false, at = from, append = false, note = saved;
   wait(); // covers the wait for the headers too
   try {
     const r = await net.fetch(url, { headers, cache: 'no-store', signal: ctl.signal });
     if (!r.ok || !r.body) throw bad(`HTTP ${r.status} for ${url}`, r.status === 416);
-    let at = 0;
     if (r.status === 206) {
       const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get('content-range') || '');
       if (!from || !m || +m[1] !== from || +m[2] !== size - 1 || +m[3] !== size) throw bad(`unexpected range for ${url}`, true);
-      at = from;
+      append = true;
       onBytes(at);
-    } else if (size) { // the whole file, from the start: a server that ignores Range, or a changed release
+    } else { // the whole file, from the start: a server that ignores Range, or a changed release
+      at = 0;
       const etag = r.headers.get('etag');
-      const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}) });
-      await fsp.writeFile(part + '.json', note).catch((e) => { disk = true; throw e; });
+      note = { sha: want, size, ...(strong(etag) ? { etag } : {}) };
+      if (size) await fsp.writeFile(part + '.json', JSON.stringify(note)).catch((e) => { disk = true; throw e; });
     }
     // pipeline passes a network error on to the file too: only an error the file raised first is the disk's
     const src = Readable.fromWeb(r.body);
     let netErr = false;
     src.once('error', () => { netErr = true; });
-    const out = fs.createWriteStream(part, { flags: at ? 'a' : 'w' });
+    const out = fs.createWriteStream(part, { flags: append ? 'a' : 'w' });
     out.once('error', () => { if (!netErr) disk = true; });
     let long = false;
     const tap = new Transform({ transform(chunk, _enc, done) {
       wait();
-      came = true;
       at += chunk.length;
       if (size && at > size) { long = true; done(new Error(`download is longer than ${size} bytes`)); return; }
       onBytes(at);
       done(null, chunk);
     } });
     await pipeline(src, tap, out).catch((e) => { if (long) e.drop = true; throw e; });
-    return from > 0;
+    return append; // only bytes kept from an earlier try make it a resume
   } catch (e) {
-    // a dropped or silent connection keeps its bytes for the next try, but a second resume that got nothing at all
-    // starts over: some networks kill every Range request, and would never let the update finish
-    if (e.drop || disk || (from && !came && saved.missed)) await discard(part);
-    else if (from && !came) await fsp.writeFile(part + '.json', JSON.stringify({ ...saved, missed: true })).catch(() => {});
+    // a dropped or silent connection keeps its bytes for the next try, but a second resume in a row that got no further
+    // starts over: some networks kill every Range request, or repeat the same bytes, and would never let the update finish
+    const gained = at > from;
+    if (e.drop || disk || (from && !gained && saved.missed)) await discard(part);
+    else if (from && (!gained || saved.missed)) { // note this miss, or clear the last one now that it moved on
+      const { missed: _, ...rest } = note;
+      await fsp.writeFile(part + '.json', JSON.stringify(gained ? rest : { ...rest, missed: true })).catch(() => {});
+    }
     throw e;
   } finally { clearTimeout(idle); }
 }
