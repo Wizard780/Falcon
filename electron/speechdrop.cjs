@@ -264,8 +264,6 @@ function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, on
       connect(r);
     },
     stop,
-    /** The list last shown for the watched room, or null. */
-    files: () => cur?.files ?? null,
   };
 }
 

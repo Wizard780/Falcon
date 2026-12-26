@@ -574,7 +574,7 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
     return { h, wc, mock, downloads, join, open, done };
   }
 
-  it('opening a file again uses the copy already saved, with no request; an edited, replaced or gone one does not', async () => {
+  it('opening a file again checks the room\'s list and uses the copy already saved, with no download; an edited, replaced or gone one does not', async () => {
     const { h, wc, mock, downloads, join, open, done } = await sdHarness();
     try {
       mock.seed('ro1234', 'Round 1', [{ name: 'Aff 1AC.docx', bytes: 'aff' }, { name: 'Neg 1NC.docx', bytes: 'neg' }]);
@@ -586,7 +586,7 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
       let n = mock.log.length;
       expect((await open('ro1234', 0, 'Aff 1AC.docx')).value.path).toBe(p);
       expect(await h.invoke('falcon:sd-download', wc, 'ro1234', 0, 'Aff 1AC.docx')).toEqual({ ok: true, value: p });
-      expect(mock.log.slice(n)).toEqual([]); // no list, no download
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index', 'GET /ro1234/index']); // the list, as on main; no download
 
       // a different name for that slot is a different file: the room is asked, as before
       expect((await open('ro1234', 0, 'Other.docx')).error).toBe('gone');
@@ -621,11 +621,28 @@ describe('SpeechDrop on slow wifi: no second download, Download all three at a t
       expect(fs.readFileSync((await open('ro1234', 0, 'Aff 1AC.docx')).value.path, 'utf8')).toBe('aff');
       expect(mock.log.length - n).toBe(2);
 
-      // no room list held (the room was left): asked again, as before
+      // the room left (no watcher): the list is asked for anyway, so the saved copy still opens without a download
       h.emitIpc('falcon:sd-unwatch', wc, 'ro1234');
       n = mock.log.length;
       await open('ro1234', 0, 'Aff 1AC.docx');
-      expect(mock.log.length - n).toBe(2);
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index']);
+    } finally { await done(); }
+  });
+
+  it('a file the uploader deleted is gone at once, as on main, even while the room list held is older', async () => {
+    const { mock, join, open, done } = await sdHarness();
+    try {
+      mock.seed('dg1234', 'Round 2', [{ name: 'Neg 1NC.docx', bytes: 'neg' }]);
+      await join('dg1234');
+      expect((await open('dg1234', 0, 'Neg 1NC.docx')).ok).toBe(true);
+      mock.rooms.get('dg1234')!.files[0] = null; // deleted by its uploader; the watcher hasn't heard yet
+      expect((await open('dg1234', 0, 'Neg 1NC.docx')).error).toBe('gone');
+      // a list that fails fails the open, as on main (the saved copy is not a fallback)
+      mock.seed('dg5678', 'Round 3', [{ name: 'Aff.docx', bytes: 'aff' }]);
+      await join('dg5678');
+      expect((await open('dg5678', 0, 'Aff.docx')).ok).toBe(true);
+      mock.rooms.delete('dg5678');
+      expect((await open('dg5678', 0, 'Aff.docx')).error).toBe('no_room');
     } finally { await done(); }
   });
 

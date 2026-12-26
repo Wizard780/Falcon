@@ -755,16 +755,15 @@ const sdSafe = (f) => async (_e, ...a) => {
 const sdSaved = new Map(); // `${room}/${index}` -> { name, ctime, path, size, mtimeMs }
 /** Download one file the room lists in that slot (never a name the page made up) into the room's folder. */
 async function sdFetch(room, index, name) {
+  const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
+  if (!entry) throw new Error('gone');
+  // the room still lists the same upload in that slot, and the copy is as it was saved: open it without downloading it again.
+  // An edited, moved or deleted copy downloads again (saveUnique never overwrites an edit)
   const key = `${room}/${index}`, had = sdSaved.get(key);
-  // reuse only while the list the room's watcher already holds (no request here) still shows the same upload in that slot,
-  // and the copy is as it was saved: an edited, moved or deleted copy downloads again (saveUnique never overwrites an edit)
-  const now = had && sdWatches.get(room)?.w.files()?.find((f) => f.index === index);
-  if (now && now.name === name && had.name === name && had.ctime && now.ctime === had.ctime) {
+  if (had && had.name === entry.name && had.ctime && had.ctime === entry.ctime) {
     const st = await fs.stat(had.path).catch(() => null);
     if (st?.isFile() && st.size === had.size && st.mtimeMs === had.mtimeMs) return had.path;
   }
-  const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
-  if (!entry) throw new Error('gone');
   const bytes = await sd.download({ room, index, name: entry.name });
   const p = await speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
   const st = await fs.stat(p).catch(() => null);
