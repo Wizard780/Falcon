@@ -36,6 +36,7 @@ const KNOWN_ERROR_CODES = new Set([
   'not_logged_in',
   'login_expired',
   'rate_limited',
+  'tabroom_unreachable',
   'missing_judge_query',
   'missing_caselist',
   'missing_school',
@@ -425,6 +426,7 @@ function formatRateLimit(localIndexed = 0) {
     return {
       decisions,
       tabroomChecked: Boolean(res.tabroomChecked),
+      tabroomUnreachable: Boolean(res.tabroomUnreachable),
       authRequired: Boolean(res.authRequired),
     };
   });
