@@ -129,4 +129,17 @@ describe('near-screen window', () => {
     expect(w.to - w.from).toBe(100);
     expect(w.decos.find().length).toBe(100);
   });
+  it('a just-opened file draws its first 80 paragraphs, or fewer when they are long cards', () => {
+    const open = (text: (i: number) => string) => windowKey.getState(EditorState.create({ doc: schema.nodes.doc.create(null, Array.from({ length: 200 }, (_, i) => p(text(i)))), plugins: [windowPlugin] }))!;
+    expect(open((i) => `p${i}`)).toMatchObject({ from: 0, to: 80 });
+    expect(open((i) => `p${i}`).drawn).toHaveLength(80);
+    // ordinary paragraphs of a few lines: still 80
+    expect(open(() => 'word '.repeat(70)).drawn).toHaveLength(80);
+    // condensed cards: each one paragraph of thousands of words. A few screens of text, not 80 cards of it
+    const cards = open(() => 'word '.repeat(2000));
+    expect(cards).toMatchObject({ from: 0, to: 3 });
+    expect(cards.drawn).toEqual([0, 1, 2]);
+    // a first paragraph longer than the cap is still drawn
+    expect(open(() => 'word '.repeat(7000)).drawn).toEqual([0]);
+  });
 });

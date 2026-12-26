@@ -25,6 +25,7 @@ import { isReading, readKey, visibleRank } from './read';
 type Win = { from: number; to: number; first: number; drawn: number[]; decos: DecorationSet };
 export const windowKey = new PluginKey<Win>('window');
 const FIRST = 80; // drawn before the first measure: the top of a just-opened file
+const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (two screens and more; ordinary files never reach it)
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
@@ -479,7 +480,14 @@ export function drawNear(view: EditorView) { measures.get(view)?.(); }
 export const windowPlugin = new Plugin<Win>({
   key: windowKey,
   state: {
-    init: (_, state) => decorate(state, 0, FIRST),
+    // the top of the file, until the first measure: 80 children, or fewer when they're long (a file of condensed cards
+    // would otherwise build some 25 cards there, a hundred screens of text, and drop nearly all of them at that measure)
+    init: (_, state) => {
+      const doc = state.doc, n = Math.min(FIRST, doc.childCount);
+      let k = 0;
+      for (let c = 0; k < n && c < FIRST_CHARS; k++) c += doc.child(k).textContent.length;
+      return decorate(state, 0, k < n ? k : FIRST);
+    },
     apply(tr, v, prev, state) {
       const w = tr.getMeta(windowKey) as { from: number; to: number } | undefined;
       if (w) return decorate(state, w.from, w.to);
