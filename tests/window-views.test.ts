@@ -661,6 +661,14 @@ describe('far paragraphs are empty placeholders', () => {
       scrollTo(102 * tall + 1000);
       scrollTo(104 * tall + 1000);
       expect(drawn()).toEqual(Array.from({ length: 9 }, (_, i) => 99 + i)); // the near edge kept, not 48
+      // a pinch or Ctrl/Cmd-wheel zooms, its own big scrolls keeping its place: still the few
+      for (const at of [105, 107]) { sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ctrlKey: true })); scrollTo(at * tall + 1000); }
+      expect(drawn().length).toBeLessThan(12);
+      // a jump just after a wheel's own scroll (the wheel counts for that one scroll only): still the few
+      sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      scrollTo(107 * tall + 1200);
+      scrollTo(109 * tall + 1000);
+      expect(drawn().length).toBeLessThan(12);
       // then a fling, a few screens each event: main's 48-snapped range, built ahead of the compositor
       sc.dispatchEvent(new Event('wheel', { bubbles: true }));
       scrollTo(110 * tall + 1000);

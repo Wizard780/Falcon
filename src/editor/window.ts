@@ -530,8 +530,10 @@ export const windowPlugin = new Plugin<Win>({
     // range of 48 children while it lasts. Only for the user's own scrolling (wheel, touch, a pointer held on the
     // scroller: its scrollbar): the page's own scrolls (zoom, Find, the outline) are drawn in their frame anyway, and
     // a zoom's steps, a few screens each, would swap the range back and forth under the text
-    let lastY = 0, lastT = -Infinity, fastUntil = 0, shrink = 0, input = -Infinity, held = false;
-    const onInput = () => { input = performance.now(); };
+    // `wheeled`: a wheel or touch moved the page since the last scroll event, so this one is the user's own. Not a
+    // Ctrl/Cmd wheel or pinch: that zooms, and the zoom's own scrolls keep its place
+    let lastY = 0, lastT = -Infinity, fastUntil = 0, shrink = 0, wheeled = false, held = false;
+    const onInput = (e: Event) => { if (!(e as WheelEvent).ctrlKey && !(e as WheelEvent).metaKey) wheeled = true; };
     const onDown = (e: Event) => { held = e.target instanceof Element && e.target.contains(view.dom) && !view.dom.contains(e.target); };
     const onUp = () => { held = false; };
     const measure = () => {
@@ -569,7 +571,8 @@ export const windowPlugin = new Plugin<Win>({
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
       // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
       const t = performance.now(), was = t < fastUntil;
-      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || was) && (held || t - input < FAST_MS);
+      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || was) && (held || wheeled);
+      wheeled = false;
       if (fast) fastUntil = Infinity;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
