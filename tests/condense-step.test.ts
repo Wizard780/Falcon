@@ -3,29 +3,21 @@ import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { AllSelection, EditorState, NodeSelection, TextSelection, type Command, type Selection, type Transaction } from 'prosemirror-state';
 import { redo, undo } from 'prosemirror-history';
 import { CellSelection } from 'prosemirror-tables';
-import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep, Step, StepMap, type ReplaceStep as RS } from 'prosemirror-transform';
+import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep, Step } from 'prosemirror-transform';
 import { createState, createView, markMap } from '../src/editor/editor';
 import { replaceOne, setQuery } from '../src/editor/find';
 import type { EditorView } from 'prosemirror-view';
 import { redo as liveRedo, undo as liveUndo } from '../src/editor/live-hooks';
 import { docOf, liveState, newBinding, seed, type Binding } from '../src/collab/live-doc';
 import { schema } from '../src/editor/schema';
-import { cardAround, cardAt, condense, isHeading, uncondense } from '../src/editor/commands';
+import { asOne, cardAround, cardAt, condense, isHeading, uncondense } from '../src/editor/commands';
 import { P, pref, resetPrefs, setPref, type CondenseMode } from '../src/editor/prefs';
 import { MultiSelection } from '../src/editor/multi';
-import { ReplaceRangesStep } from '../src/editor/replace-ranges-step';
 import { replayJournal } from '../src/editor/version-history';
 
 const M = schema.marks;
 
-/** `perStep` forces small chunks, so the tests reach the edges between ReplaceRangesSteps. */
-const chunk = vi.hoisted(() => ({ perStep: 0, plain: 0 }));
-vi.mock('../src/editor/replace-ranges-step', async (real) => {
-  const mod = await real<typeof import('../src/editor/replace-ranges-step')>();
-  // `plain`: fewer edits stay plain steps, so small random docs reach the one-step path too
-  return { ...mod, stepGroups: (tr: Transaction, groups: readonly (readonly RS[])[]) => mod.stepGroups(tr, groups, chunk.perStep || undefined, chunk.plain || undefined) };
-});
-afterEach(() => { chunk.perStep = 0; chunk.plain = 0; resetPrefs(); });
+afterEach(() => { asOne.after = 32; resetPrefs(); });
 
 // ---- Condense and uncondense as they were before the one-step change, word for word, with the helpers they used ----
 type Range = { from: number; to: number };
@@ -210,14 +202,29 @@ const mapped = (tr: Transaction, size: number) => {
   }
   return out;
 };
-/** Where every position of the doc goes through `cmd`'s transaction, from either side (empty when it does nothing). */
-const mapsOf = (s: EditorState, cmd: Command) => {
-  let tr: Transaction | null = null;
-  cmd(s, (t) => { tr = t; });
-  const out: number[] = [];
-  if (tr) for (let pos = 0; pos <= s.doc.content.size; pos++) out.push((tr as Transaction).mapping.map(pos, -1), (tr as Transaction).mapping.map(pos, 1));
-  return out;
-};
+const trOf = (s: EditorState, cmd: Command) => capture(cmd, s).tr;
+/**
+ * Every position of a doc of `size` goes through `n` as through `o`, from either side, but inside the paragraphs n
+ * rewrites (the top-level blocks its steps reach) when the command made one plain replace for many of o's steps: there a
+ * position may reach the edge of the change instead. A caret or selection there is set by the command itself, and
+ * compared on its own; the PR lists what else holds a position there.
+ */
+function sameMoves(n: Transaction | null, o: Transaction | null, size: number, why: string, bulk = true) {
+  if (!o || !n) { expect(!!n, why).toBe(!!o); return 0; }
+  let lo = Infinity, hi = -Infinity;
+  if (bulk) n.steps.forEach((x, k) => {
+    const r = x as ReplaceStep, back = new Mapping(n.mapping.maps.slice(0, k)).invert();
+    lo = Math.min(lo, back.map(r.from, -1)); hi = Math.max(hi, back.map(r.to, 1));
+  });
+  if (lo <= hi) { const doc = n.docs[0] ?? n.doc, $lo = doc.resolve(lo), $hi = doc.resolve(hi); lo = $lo.depth ? $lo.before(1) : lo; hi = $hi.depth ? $hi.after(1) : hi; }
+  let inside = 0;
+  for (let pos = 0; pos <= size; pos++) for (const assoc of [-1, 1]) {
+    if (n.mapping.map(pos, assoc) === o.mapping.map(pos, assoc)) continue;
+    expect(pos >= lo && pos <= hi, `${why}: ${pos} ${assoc} moves to ${n.mapping.map(pos, assoc)}, not ${o.mapping.map(pos, assoc)} (rewritten: ${lo}-${hi})`).toBe(true);
+    inside++;
+  }
+  return inside;
+}
 const isMark = (s: Step) => s instanceof AddMarkStep || s instanceof RemoveMarkStep;
 
 /** Everything a user or a plugin could see of `cmd` against `old` on `s0`: true if a step was made at all. */
@@ -228,9 +235,10 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   if (!o.tr) { expect(n.tr, name).toBe(null); return 'none'; }
   const t = n.tr!, ot = o.tr;
   same(t.doc, ot.doc, name);
-  expect(mapped(t, s0.doc.content.size), name).toEqual(mapped(ot, s0.doc.content.size));
+  const bulk = t.steps.length < ot.steps.length;
+  if (bulk) sameMoves(t, ot, s0.doc.content.size, name);
+  else expect(mapped(t, s0.doc.content.size), name).toEqual(mapped(ot, s0.doc.content.size));
   expect(t.scrolledIntoView, name).toBe(true);
-  const bulk = t.steps.some((x) => x instanceof ReplaceRangesStep);
   // a few edits stay the very steps it made (but the 6 pt mark rides in the separator, so its mark steps are gone)
   if (!bulk && !ot.steps.some(isMark)) expect(t.steps.map((x) => x.toJSON()), name).toEqual(ot.steps.filter((x) => !isMark(x)).map((x) => x.toJSON()));
   // undo history joins an edit to the one before by the first map of one and the last non-empty map of the other
@@ -242,10 +250,10 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   same(sNew.doc, sOld.doc, name);
   expect(sNew.selection.toJSON(), name).toEqual(sOld.selection.toJSON());
   expect(sNew.storedMarks, name).toEqual(sOld.storedMarks);
-  // every position moves through undo and redo as it did: Find's matches, carets and peers' cursors ride on this
+  // positions move through undo and redo as they did, but inside the one replace
   if (ot.docChanged) {
-    expect(mapsOf(sNew, undo), `${name} undo map`).toEqual(mapsOf(sOld, undo));
-    expect(mapsOf(step(sNew, undo), redo), `${name} redo map`).toEqual(mapsOf(step(sOld, undo), redo));
+    sameMoves(trOf(sNew, undo), trOf(sOld, undo), sNew.doc.content.size, `${name} undo map`, bulk);
+    sameMoves(trOf(step(sNew, undo), redo), trOf(step(sOld, undo), redo), s0.doc.content.size, `${name} redo map`, bulk);
   }
   const uNew = step(sNew, undo), uOld = step(sOld, undo);
   same(uNew.doc, uOld.doc, name);
@@ -268,11 +276,12 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   // typing just before or just after what it covers, then the command, or the other way round: one undo lands as it did
   const typeBefore = (s: EditorState) => s.apply(s.tr.insertText('q', s.selection.from));
   for (const type of [typeBefore, typeAt]) {
-    for (const [o, n, what] of [[type(sOld), type(sNew), 'press, type'], [step(type(s0), old), step(type(s0), cmd), 'type, press']] as const) {
+    const typed = type(s0), bulkTyped = (trOf(typed, cmd)?.steps.length ?? 0) < (trOf(typed, old)?.steps.length ?? 0);
+    for (const [o, n, what, one] of [[type(sOld), type(sNew), 'press, type', bulk], [step(typed, old), step(typed, cmd), 'type, press', bulkTyped]] as const) {
       const where = `${name} ${what} ${type === typeAt ? 'after' : 'before'}`;
       same(n.doc, o.doc, where);
       if (o.doc.eq(s0.doc) && n.doc.eq(s0.doc)) continue;
-      expect(mapsOf(n, undo), where).toEqual(mapsOf(o, undo));
+      sameMoves(trOf(n, undo), trOf(o, undo), n.doc.content.size, where, one);
       const uo = step(o, undo), un = step(n, undo);
       same(un.doc, uo.doc, where);
       expect(un.selection.toJSON(), where).toEqual(uo.selection.toJSON());
@@ -290,8 +299,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
     const seen: Record<string, number> = {};
     for (let seed = 1; seed <= 600; seed++) {
       const r = rng(seed);
-      chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
-      chunk.plain = seed % 4 ? 8 : 0;
+      asOne.after = seed % 4 ? 4 : 32; // small random docs reach the one-replace path too
       const mode = some(r, ['integrity', 'merge', 'pilcrows'] as const);
       setPref(P.smallPilcrows, !!r(2));
       let s0 = createState(randomDoc(r));
@@ -311,8 +319,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
     const seen: Record<string, number> = {};
     for (let seed = 1; seed <= 400; seed++) {
       const r = rng(seed * 7919);
-      chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
-      chunk.plain = seed % 4 ? 8 : 0;
+      asOne.after = seed % 4 ? 4 : 32;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(randomSelection(r, s0.doc)));
       const kind = compare(`seed ${seed}`, s0, uncondense, oldUncondense);
@@ -324,7 +331,7 @@ describe('Condense in a few steps against the old one step per edit', () => {
   it('condense with pilcrows, then uncondense, as before', () => {
     for (let seed = 1; seed <= 150; seed++) {
       const r = rng(seed * 104729);
-      chunk.plain = seed % 2 ? 8 : 0;
+      asOne.after = seed % 2 ? 4 : 32;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(new AllSelection(s0.doc)));
       const a = step(s0, condense('pilcrows')), b = step(s0, oldCondense('pilcrows'));
@@ -342,23 +349,17 @@ const bigCard = (n: number) => schema.nodes.doc.create(null, [
   ...Array.from({ length: n }, (_, i) => schema.nodes.paragraph.create(null, [schema.text(`  line ${i}  of the`), schema.text(' pdf  text ', [M.underline.create()])])),
   schema.nodes.paragraph.create({ style: 'tag' }, schema.text('Next')),
 ]);
-function countApplies<T>(fn: () => T): [T, number] {
-  const real = ReplaceStep.prototype.apply;
-  let calls = 0;
-  ReplaceStep.prototype.apply = function (this: ReplaceStep, doc: PMNode) { calls++; return real.call(this, doc); };
-  try { return [fn(), calls]; } finally { ReplaceStep.prototype.apply = real; }
-}
+/** The steps a command and its undo and redo make: a few, not one per edit. */
+const stepsOf = (s: EditorState, cmd: Command) => trOf(s, cmd)?.steps.length ?? 0;
 
-/** Plain steps at either end: one edit, with the one touching it (a join and its separator, a split and its delete). */
-const ENDS = 4;
 describe('Condense on a big card', () => {
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
-    it(`${mode}: undo and redo move every position as the old command's did`, () => {
+    it(`${mode}: undo and redo move positions as the old command's did, but inside the one replace`, () => {
       let s = createState(bigCard(300));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
       const sNew = step(s, condense(mode)), sOld = step(s, oldCondense(mode));
-      expect(mapsOf(sNew, undo)).toEqual(mapsOf(sOld, undo));
-      expect(mapsOf(step(sNew, undo), redo)).toEqual(mapsOf(step(sOld, undo), redo));
+      sameMoves(trOf(sNew, undo), trOf(sOld, undo), sNew.doc.content.size, 'undo');
+      sameMoves(trOf(step(sNew, undo), redo), trOf(step(sOld, undo), redo), s.doc.content.size, 'redo');
     });
   }
 
@@ -383,19 +384,18 @@ describe('Condense on a big card', () => {
   });
 
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
-    it(`${mode}: a few steps and plain ReplaceStep applies, for it and its undo, not one per paragraph`, () => {
+    it(`${mode}: three steps for it, its undo and its redo, not one per edit`, () => {
       let s = createState(bigCard(2000));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
-      const [s1, calls] = countApplies(() => step(s, condense(mode)));
-      expect(calls).toBeLessThanOrEqual(ENDS);
+      expect(stepsOf(s, condense(mode))).toBe(3);
+      const s1 = step(s, condense(mode));
       expect(s1.doc.childCount).toBe(mode === 'integrity' ? 2002 : 4);
       same(s1.doc, step(s, oldCondense(mode)).doc);
-      const [s2, undoCalls] = countApplies(() => step(s1, undo));
-      expect(undoCalls).toBeLessThanOrEqual(ENDS);
+      expect(stepsOf(s1, undo)).toBeLessThanOrEqual(3);
+      const s2 = step(s1, undo);
       same(s2.doc, s.doc);
-      const [s3, redoCalls] = countApplies(() => step(s2, redo));
-      expect(redoCalls).toBeLessThanOrEqual(ENDS);
-      same(s3.doc, s1.doc);
+      expect(stepsOf(s2, redo)).toBeLessThanOrEqual(3);
+      same(step(s2, redo).doc, s1.doc);
     });
   }
 
@@ -403,129 +403,25 @@ describe('Condense on a big card', () => {
     const one = schema.nodes.paragraph.create(null, Array.from({ length: 2000 }, (_, i) => schema.text(`line ${i} ¶ `)));
     let s = createState(schema.nodes.doc.create(null, [schema.nodes.paragraph.create({ style: 'tag' }, schema.text('Tag')), one]));
     s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 8)));
-    const [s1, calls] = countApplies(() => step(s, uncondense));
-    expect(calls).toBeLessThanOrEqual(ENDS);
+    expect(stepsOf(s, uncondense)).toBe(3);
+    const s1 = step(s, uncondense);
     expect(s1.doc.childCount).toBe(2002);
     same(s1.doc, step(s, oldUncondense).doc);
-    const [s2, undoCalls] = countApplies(() => step(s1, undo));
-    expect(undoCalls).toBeLessThanOrEqual(ENDS);
-    same(s2.doc, s.doc);
+    expect(stepsOf(s1, undo)).toBeLessThanOrEqual(3);
+    same(step(s1, undo).doc, s.doc);
   });
 
-  it('a step that joins keeps every paragraph it skips the same object', () => {
+  it('every paragraph it doesn\'t change stays the same object', () => {
     let s = createState(bigCard(50));
     s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + 3, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + s.doc.child(2).nodeSize + 3)));
+    asOne.after = 1;
     const s1 = step(s, condense('merge'));
     expect(s1.doc.childCount).toBe(51);
     for (let i = 3; i < 51; i++) expect(s1.doc.child(i)).toBe(s.doc.child(i + 1));
+    expect(s1.doc.child(0)).toBe(s.doc.child(0));
   });
 });
 
-describe('ReplaceRangesStep maps as its parts did one at a time', () => {
-  it('from the last part back, from the first one on (its undo), and both inverted, where parts touch too', () => {
-    const where = (m: { mapResult: (p: number, a: number) => { pos: number; deleted: boolean } }, size: number) => {
-      const out: string[] = [];
-      for (let pos = 0; pos <= size; pos++) for (const a of [-1, 1]) { const r = m.mapResult(pos, a); out.push(`${pos}${a}:${r.pos}${r.deleted ? 'd' : ''}`); }
-      return out;
-    };
-    for (let seed = 1; seed <= 2000; seed++) {
-      const r = rng(seed * 31);
-      const parts: ReplaceStep[] = [];
-      let at = r(3);
-      for (let k = 1 + r(6); k > 0; k--) {
-        const len = r(3), size = r(3);
-        parts.push(new ReplaceStep(at, at + len, size ? new Slice(Fragment.from(schema.text('x'.repeat(size))), 0, 0) : Slice.empty));
-        at += len + (r(2) ? 0 : 1 + r(2)); // half of them touch the one before
-      }
-      const size = at + 3;
-      for (const first of [false, true]) {
-        const step = new ReplaceRangesStep(parts, undefined, undefined, false, first);
-        // one at a time: from the last back in the doc's own positions, or from the first on past the ones before
-        const seq = new Mapping();
-        if (first) { let shift = 0; for (const p of parts) { seq.appendMap(new StepMap([p.from + shift, p.to - p.from, p.slice.size])); shift += p.slice.size - (p.to - p.from); } }
-        else for (let i = parts.length - 1; i >= 0; i--) seq.appendMap(new StepMap([parts[i].from, parts[i].to - parts[i].from, parts[i].slice.size]));
-        const grown = parts.reduce((n, p) => n + p.slice.size - (p.to - p.from), 0);
-        const why = `seed ${seed} first ${first} ${JSON.stringify(parts.map((p) => [p.from, p.to, p.slice.size]))}`;
-        expect(where(step.getMap(), size), why).toEqual(where(seq, size));
-        expect(where(step.getMap().invert(), size + grown), `${why} inverted`).toEqual(where(seq.invert(), size + grown));
-      }
-    }
-  });
-
-  it('its undo maps as the undo of one step each: a join beside the separator put in its place', () => {
-    // a join, then a space where the two paragraphs met, from the last back: the undo puts the space's end back first
-    const doc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, schema.text('ab')), schema.nodes.paragraph.create(null, schema.text('cd'))]);
-    const parts = [new ReplaceStep(3, 3, new Slice(Fragment.from(schema.text(' ')), 0, 0)), new ReplaceStep(3, 5, Slice.empty, true)];
-    const step = new ReplaceRangesStep(parts), back = step.invert(doc);
-    const seq = new Mapping([new StepMap([3, 1, 0]), new StepMap([3, 0, 2])]); // the space out, then the paragraphs apart
-    const after = step.apply(doc).doc!;
-    expect(back.apply(after).doc!.eq(doc)).toBe(true);
-    for (let pos = 0; pos <= after.content.size; pos++) for (const a of [-1, 1]) expect(back.getMap().map(pos, a), `${pos} ${a}`).toBe(seq.map(pos, a));
-    // and back from JSON, as the version history keeps an undo
-    expect((Step.fromJSON(schema, back.toJSON()) as ReplaceRangesStep).getMap().map(3, 1)).toBe(seq.map(3, 1));
-  });
-});
-
-describe('ReplaceRangesStep: joins and splits in one pass give ProseMirror\'s own result', () => {
-  it('random joins, splits, block inserts and deletes against one ReplaceStep at a time', () => {
-    let fast = 0, refused = 0;
-    for (let seed = 1; seed <= 1000; seed++) {
-      const r = rng(seed * 31337);
-      const doc = randomDoc(r);
-      // the gaps between and inside paragraphs, in order, each made into a part of some shape
-      const spots: { pos: number; inside: PMNode | null; start: number }[] = [];
-      doc.descendants((n, pos) => {
-        // the gap before each block too, and after the last in its parent
-        spots.push({ pos, inside: null, start: pos });
-        if (n.isTextblock) { for (let k = 0; k <= n.content.size; k++) spots.push({ pos: pos + 1 + k, inside: n, start: pos + 1 }); spots.push({ pos: pos + n.nodeSize, inside: null, start: pos }); return false; }
-        return true;
-      });
-      spots.sort((x, y) => x.pos - y.pos || (x.inside ? 1 : 0) - (y.inside ? 1 : 0));
-      const parts: ReplaceStep[] = [];
-      let end = 0;
-      for (const sp of spots) {
-        if (sp.pos < end || r(5) || (!sp.inside && r(3))) continue;
-        const para = sp.inside ?? schema.nodes.paragraph.create();
-        // shapes PM refuses in places (blocks in text, joins with no paragraph after): now and then, so most sets still apply
-        const kind = sp.inside ? (r(8) ? r(4) : 4 + r(2)) : r(3) ? 2 : 4 + r(2);
-        if (kind === 4) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from(randomPara(r, 'normal')), r(2), r(2))));
-        else if (kind === 5) parts.push(new ReplaceStep(sp.pos, sp.pos + 2, Slice.empty, true)); // a join, if a paragraph ends here
-        else if (kind === 0) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from([para.copy(), schema.nodes.paragraph.create({ style: 'undertag' })]), 1, 1), true));
-        else if (kind === 1) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from(schema.text('¶', [some(r, POOL)])), 0, 0)));
-        else {
-          // to some later gap: within the paragraph, or into one after it (joining)
-          // mostly gaps of the same kind (text to text, block to block), so ProseMirror takes most sets
-          const later = spots.filter((x) => x.pos >= sp.pos && x.pos <= sp.pos + 30 && (!!x.inside === !!sp.inside || !r(20)));
-          const to = some(r, later).pos;
-          parts.push(new ReplaceStep(sp.pos, to, kind === 2 ? Slice.empty : new Slice(Fragment.from(schema.text('j')), 0, 0)));
-        }
-        end = parts[parts.length - 1].to;
-      }
-      if (!parts.length) continue;
-      let slow: PMNode | null = doc;
-      for (let i = parts.length - 1; i >= 0 && slow; i--) slow = parts[i].apply(slow).doc;
-      const step = new ReplaceRangesStep(parts);
-      const [res, calls] = countApplies(() => step.apply(doc));
-      if (!slow) { expect(res.doc, `seed ${seed}`).toBe(null); refused++; continue; }
-      same(res.doc!, slow, `seed ${seed}`);
-      if (!calls) fast++;
-      // and the undo puts it back
-      same(step.invert(doc).apply(res.doc!).doc!, doc, `seed ${seed} undo`);
-    }
-    expect(fast).toBeGreaterThan(100);
-    expect(refused).toBeGreaterThan(20);
-  });
-
-  it('a part from inside a table to after it fails as ProseMirror does, not dropping the edit in the table', () => {
-    const { table, table_row, table_cell, paragraph } = schema.nodes;
-    const doc = schema.nodes.doc.create(null, [table.create(null, table_row.create(null, table_cell.create(null, paragraph.create(null, schema.text('ab'))))), paragraph.create(null, schema.text('cd'))]);
-    const parts = [new ReplaceStep(4, 5, Slice.empty), new ReplaceStep(5, 10, Slice.empty)];
-    expect(parts[1].apply(doc).doc).toBe(null);
-    expect(new ReplaceRangesStep(parts).apply(doc).doc).toBe(null);
-  });
-});
-
-// ---- live: two editors bound to Loro, updates held until flush (local exchange only, no relay) ----
 describe('live: Condense beside what the other person typed meanwhile', () => {
   beforeAll(() => {
     Object.assign(document, { elementFromPoint: () => null });

@@ -1,5 +1,5 @@
 import { Fragment, Slice, type Mark, type MarkType, type Node as PMNode } from 'prosemirror-model';
-import { ReplaceStep } from 'prosemirror-transform';
+import { Mapping, ReplaceStep, StepMap, Transform } from 'prosemirror-transform';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
@@ -8,7 +8,7 @@ import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
-import { replaceEach, stepGroups } from './replace-ranges-step';
+import { replaceEach } from './replace-ranges-step';
 import { MultiSelection, normalize } from './multi';
 
 const M = schema.marks;
@@ -560,8 +560,9 @@ export function condense(mode: CondenseMode): Command {
         head = cur;
       }
     }
-    const tr = stepGroups(state.tr, [[...spaces].reverse(), [...joins].reverse()]);
-    const sel = typed && selectionAfter(state, [...spaces, ...joins], tr.doc, marked.has(joins.length - 1));
+    const steps = [...spaces, ...joins], last = paras[paras.length - 1];
+    const { tr, bulk } = inSteps(state, steps, paras[0][1], last[1] + last[0].nodeSize);
+    const sel = (typed && selectionAfter(state, steps, tr.doc, marked.has(joins.length - 1))) || (bulk ? state.selection.map(tr.doc, bulk) : null);
     return finish(state, sel ? tr.setSelection(sel) : tr, dispatch);
   };
 }
@@ -606,6 +607,49 @@ function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: 
   return $head.parent.inlineContent ? new TextSelection($anchor.parent.inlineContent ? $anchor : $head, $head) : Selection.near($head);
 }
 
+/** Up to `after` edits stay today's steps: a card's few dozen cost less than the copy below. Tests lower it. */
+export const asOne = { after: 32 };
+
+/**
+ * Today's `steps` (in the order made, each counted in the doc as it was then) for edits inside the top-level blocks
+ * from..to. Each step copies the doc's whole list of paragraphs, so past a few dozen the ones between the first and the
+ * last run on a copy of just those blocks, and go back in as one plain replace of the stretch they touched. The first and last stay
+ * steps of their own, so undo groups quick typing around it as before. `bulk`: the mapping today's steps made, for the
+ * selection (positions inside the one replace only reach its edges). Anything unexpected: today's steps.
+ */
+function inSteps(state: EditorState, steps: readonly ReplaceStep[], from: number, to: number): { tr: Transaction; bulk: Mapping | null } {
+  if (steps.length > asOne.after) {
+    const tr = state.tr;
+    try { if (betweenAsOne(tr, steps, from, to)) return { tr, bulk: new Mapping(steps.map((s) => s.getMap())) }; } catch { /* today's steps */ }
+  }
+  const tr = state.tr;
+  for (const s of steps) tr.step(s);
+  return { tr, bulk: null };
+}
+
+function betweenAsOne(tr: Transaction, steps: readonly ReplaceStep[], from: number, to: number): boolean {
+  const first = steps[0], last = steps[steps.length - 1];
+  if (tr.doc.resolve(from).depth || tr.doc.resolve(to).depth || tr.maybeStep(first).failed) return false;
+  const start = first.getMap().map(from, -1), end = first.getMap().map(to, 1);
+  const sub = new Transform(tr.doc.type.create(null, tr.doc.content.cut(start, end)));
+  const shift = new Mapping([new StepMap([0, start, 0])]); // counts from the copy's start
+  // what the steps between touch: nothing before the lowest start yet, nor after the highest end (counted from the end)
+  let lo = Infinity, tail = Infinity;
+  for (let k = 1; k < steps.length - 1; k++) {
+    const s = steps[k], moved = s.from >= start && s.to <= start + sub.doc.content.size && s.map(shift);
+    if (!moved) return false;
+    lo = Math.min(lo, moved.from);
+    tail = Math.min(tail, sub.doc.content.size - moved.to);
+    if (sub.maybeStep(moved).failed) return false;
+  }
+  if (lo !== Infinity) {
+    const now = sub.doc.content.size;
+    if (tr.maybeStep(new ReplaceStep(start + lo, end - tail, sub.doc.slice(lo, now - tail))).failed) return false;
+    if (!tr.doc.content.cut(start, start + now).eq(sub.doc.content)) return false;
+  }
+  return !tr.maybeStep(last).failed;
+}
+
 /** F3 and the Card menu's Condense: the condense Settings picks. */
 export const condenseBySettings: Command = (state, dispatch) => condense(pref(P.condense))(state, dispatch);
 
@@ -624,7 +668,9 @@ export const uncondense: Command = (state, dispatch) => {
     return true;
   });
   if (!parts.length) return false;
-  return finish(state, stepGroups(state.tr, [parts]), dispatch);
+  const $a = state.doc.resolve(parts[0].from), $b = state.doc.resolve(parts[parts.length - 1].to);
+  const { tr, bulk } = inSteps(state, [...parts].reverse(), $a.before(1), $b.after(1));
+  return finish(state, bulk ? tr.setSelection(state.selection.map(tr.doc, bulk)) : tr, dispatch);
 };
 
 /** Alt-F8: copy the previous card's cite paragraph to the cursor. */
