@@ -85,15 +85,15 @@ type Preview = { box: HTMLElement; page: HTMLElement; view: EditorView; hidden: 
  * linked apps don't come through the page: App asks `previewing` first (menuRef, onBridge).
  */
 let shield: { box: HTMLElement; dismiss: () => void } | null = null;
-let eatPress = false; // the rest of the press that took the preview away (its mouseup and click)
+let eatPress = false; // the rest of the press that took the preview away (its mouseup and click; a right or middle press ends with auxclick)
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn']);
 const PRESS_REST = new Set(['mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']);
 const hold = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation(); };
 function guard(e: Event) {
   const t = e.type, s = shield;
-  if (t === 'pointerdown') eatPress = false;
+  if (t === 'pointerdown' || t === 'keydown') eatPress = false; // a new press, or a key (whose click on a button is its own)
   if (!s) {
-    if (eatPress && PRESS_REST.has(t)) { hold(e); if (t === 'click') eatPress = false; }
+    if (eatPress && PRESS_REST.has(t)) { hold(e); if (t === 'click' || t === 'auxclick') eatPress = false; }
     return;
   }
   switch (t) {

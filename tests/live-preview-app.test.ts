@@ -268,6 +268,19 @@ describe('while a preview shows, nothing reaches the doc hidden under it', { tim
     expect(v.state.doc.eq(hidden)).toBe(true);
   });
 
+  it('a right-click takes the preview away; a button then worked from the keyboard acts (nothing of that press is left to eat it)', async () => {
+    const { app, v, hidden, preview } = await previewShowing();
+    const gear = document.querySelector('.fstrip [aria-label="Settings"]') as HTMLElement;
+    expect(gear).toBeTruthy();
+    // a right-click on it: no click follows, only contextmenu and auxclick
+    await app.act(() => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu', 'auxclick']) gear.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 2 })); }, 200);
+    expect(preview()).toBeNull();
+    expect(v.state.doc.eq(hidden)).toBe(true);
+    expect(document.querySelector('[aria-label="Search settings"]')).toBeNull();
+    await app.act(() => gear.click(), 300); // Space or Enter on the focused button: a click with no press before it
+    expect(document.querySelector('[aria-label="Search settings"]')).not.toBeNull();
+  });
+
   it('a file menu command (Save, Close) does nothing but take the preview away', async () => {
     const saveFile = vi.fn(async () => ({ ok: true }));
     const { app, v, hidden, preview } = await previewShowing({ saveFile, saveFileAs: saveFile });
