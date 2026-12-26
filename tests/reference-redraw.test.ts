@@ -113,4 +113,11 @@ it('any other change to the top node still draws the page again', () => {
   expect((drawn.node as typeof doc).attrs.references).toEqual([1]);
   expect((drawn.node as typeof doc).content).toBe(doc.content); // still what is drawn: ProseMirror compares the paragraphs
   view.destroy();
+  // a ProseMirror whose view isn't shaped as expected: left alone, no error
+  const odd = (docView: unknown) => ({ docView }) as unknown as EditorView;
+  for (const v of [odd(undefined), odd({}), odd({ node: {} }), odd({ node: { attrs: {} } })]) {
+    const before = JSON.stringify((v as unknown as { docView: unknown }).docView);
+    expect(() => keepDrawnDoc(v, doc)).not.toThrow();
+    expect(JSON.stringify((v as unknown as { docView: unknown }).docView)).toBe(before);
+  }
 });

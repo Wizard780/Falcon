@@ -255,8 +255,8 @@ export function swapState(view: EditorView, state: EditorState) {
  *  any other edit. Any other difference, or a view not shaped as expected (its docView is private), draws again as before. */
 export function keepDrawnDoc(view: EditorView, doc: PMNode) {
   const drawn = (view as unknown as { docView?: { node?: PMNode } }).docView, old = drawn?.node;
-  if (!old || old.attrs === doc.attrs || old.attrs.references === doc.attrs.references) return;
-  if (old.type !== doc.type || !Mark.sameSet(old.marks, doc.marks)) return;
+  if (!old || old.attrs === doc.attrs || old.type !== doc.type || old.attrs.references === doc.attrs.references) return;
+  if (!Mark.sameSet(old.marks, doc.marks)) return;
   for (const k in doc.attrs) if (k !== 'references' && doc.attrs[k] !== old.attrs[k]) return;
   drawn.node = doc.type.create(doc.attrs, old.content, old.marks);
 }
