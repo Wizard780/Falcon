@@ -13,7 +13,7 @@
  *   into whatever the editor holds now. Shown again, it rebuilds from Loro, so nothing that came in meanwhile is lost.
  */
 import { validReferences } from '../editor/card-tools/reference';
-import { Cursor, LoroDoc, LoroList, LoroMap, LoroText, UndoManager, type Container, type LoroEventBatch } from 'loro-crdt';
+import { Cursor, LoroDoc, LoroList, LoroMap, LoroText, UndoManager, type Container, type ContainerID, type LoroEventBatch } from 'loro-crdt';
 import {
   CursorEphemeralStore, LoroEphemeralCursorPlugin, LoroSyncPlugin, LoroUndoPlugin, createNodeFromLoroObj, loroSyncPluginKey, loroUndoPluginKey,
   redo, undo, updateLoroToPmState, type LoroDocType, type LoroNodeMapping,
@@ -349,6 +349,18 @@ function touched(trs: readonly Transaction[], doc: PMNode): [number, number][] {
  * that was kept up to date alongside. Anything else (a change nobody applied to the state, an older state, the first
  * time a doc goes in) takes the full rebuild. Returns the sync plugin to use in place of `sync`, and this one.
  */
+/**
+ * `pm` is `loro`, the node built from Loro, but for marks on pictures, footnotes and line breaks: the binding keeps marks
+ * on text only, so Loro never has those (on main too; a tab switch there dropped them from the view).
+ */
+function asLoroHasIt(loro: PMNode, pm: PMNode): boolean {
+  if (loro === pm) return true;
+  if (pm.isText) return loro.eq(pm);
+  if (!loro.hasMarkup(pm.type, pm.attrs, pm.isInline ? loro.marks : pm.marks) || loro.childCount !== pm.childCount) return false;
+  for (let i = 0; i < pm.childCount; i++) if (!asLoroHasIt(loro.child(i), pm.child(i))) return false;
+  return true;
+}
+
 function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   // Whether this doc is as Loro has it, so an edit to it is safe to write into Loro. In an editor, not until the binding
   // has rebuilt it from Loro after the doc went in: until then it can be the one its tab held when it was put away,
@@ -357,14 +369,48 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   let ready = false;
   // The doc Loro last matched exactly, with the node map then, at Loro's version then (see current)
   let synced: { doc: PMNode; mapping: unknown; at: string } | null = null;
+  // An edit made while the binding was undoing, which it doesn't write (its flag stays up until a timeout of 0, so a key
+  // typed in the same tick is skipped): Loro doesn't have it yet, so nothing may be taken as Loro's until it's written
+  let pending = false;
+  // Safety net, while the doc is away (the only time a record is used: its return): Loro is read back, a slice at a time
+  // when the page is idle, and compared with the recorded doc. Any difference, or anything unexpected, drops the record,
+  // so the return takes the full rebuild. It can only ever make a return slower, never change a doc.
+  let away = false, idleId: unknown, checked: { of: object; i: number; map: Map<ContainerID, PMNode | PMNode[]> } | null = null;
+  const later = (f: (d?: IdleDeadline) => void) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(f, { timeout: 5000 }) : setTimeout(f, 20));
+  const stop = () => {
+    if (idleId !== undefined) (typeof cancelIdleCallback === 'function' ? cancelIdleCallback(idleId as number) : clearTimeout(idleId as ReturnType<typeof setTimeout>));
+    idleId = undefined;
+  };
+  const check = (d?: IdleDeadline) => {
+    idleId = undefined;
+    const t = synced;
+    if (!away || !t || t.at !== version()) return; // nothing to check (a moved version is no match anyway)
+    try {
+      if (checked?.of !== t) checked = { of: t, i: 0, map: new Map() };
+      const root = (b.doc as LoroDocType).getMap('doc') as unknown as LoroMap, kids = root.get('children');
+      const attrs = (root.get('attributes') as LoroMap | undefined)?.toJSON() ?? {};
+      if (!(kids instanceof LoroList) || kids.length !== t.doc.childCount || !t.doc.sameMarkup(t.doc.type.create(attrs))) throw 0;
+      const until = performance.now() + Math.min(d?.timeRemaining() ?? 4, 4);
+      for (; checked.i < kids.length && performance.now() < until; checked.i++) {
+        const c = kids.get(checked.i);
+        const n = c instanceof LoroMap ? (createNodeFromLoroObj(schema, c, checked.map) as PMNode | null) : null;
+        if (!n || !asLoroHasIt(n, t.doc.child(checked.i))) throw 0;
+      }
+      if (checked.i < kids.length) idleId = later(check);
+    } catch {
+      if (synced === t) synced = null;
+    }
+  };
+  const watch = () => { if (away && idleId === undefined && synced) idleId = later(check); };
   const version = () => JSON.stringify(b.doc.frontiers());
   const record = (state: EditorState) => {
     const s = loroSyncPluginKey.getState(state);
     synced = s && s.doc === b.doc ? { doc: state.doc, mapping: s.mapping, at: version() } : null;
+    watch();
   };
   const current = (state: EditorState) => {
     const s = loroSyncPluginKey.getState(state);
-    return !!s && !!synced && s.doc === b.doc && synced.doc === state.doc && synced.mapping === s.mapping && synced.at === version();
+    return !pending && !!s && !!synced && s.doc === b.doc && synced.doc === state.doc && synced.mapping === s.mapping && synced.at === version();
   };
   let quick: EditorView | null = null; // the view whose doc went in current: the binding's attach is skipped for it
   const syncView = sync.spec.view!;
@@ -376,19 +422,35 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
       init: () => null,
       // the binding has just written this state's doc into Loro (it skips that while undoing: Loro's undo leads)
       apply: (tr, value, old, state) => {
-        if ((tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined)?.type === 'doc-changed' && !loroUndoPluginKey.getState(old)?.isUndoing.current) record(state);
+        const undoing = !!loroUndoPluginKey.getState(old)?.isUndoing.current;
+        if ((tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined)?.type === 'doc-changed' && !undoing) { pending = false; record(state); }
+        else if (undoing && tr.docChanged && !tr.getMeta(loroSyncPluginKey)) pending = true; // not the undo's own change
         return value;
       },
     },
     view(view) {
       ready = false;
+      away = false;
+      stop();
       // the binding's attach gives it a new node map: until then the state's map is the stale one it came in with
       let mapped: unknown = loroSyncPluginKey.getState(view.state)?.mapping, sub: (() => void) | null = null, last = view.state;
       let redraw: ReturnType<typeof setTimeout> | undefined; // a tab switch keeps the view: the timeout must go with this doc
+      let flush: ReturnType<typeof setTimeout> | undefined;
+      // the pending edit written once the binding's undo is over, as its write on the next edit would write it
+      const write = () => {
+        flush = undefined;
+        if (!pending || view.isDestroyed || !ready) return;
+        if (loroUndoPluginKey.getState(view.state)?.isUndoing.current) { flush = setTimeout(write, 0); return; }
+        const s = loroSyncPluginKey.getState(view.state);
+        if (!s || s.doc !== b.doc) return;
+        updateLoroToPmState(b.doc as LoroDocType, s.mapping, view.state);
+        pending = false;
+        record(view.state);
+      };
       const attach = () => {
         // the binding's own listener goes, and Falcon's takes its place (listen, below)
         sub?.();
-        sub = listen(view, b, record);
+        sub = listen(view, b, (state) => { if (!pending) record(state); });
         ready = true;
       };
       if (quick === view) {
@@ -402,23 +464,29 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
       return {
         update: () => {
           last = view.state;
+          if (pending && flush === undefined) flush = setTimeout(write, 0);
           const s = loroSyncPluginKey.getState(view.state);
           if (!s || s.doc !== b.doc || s.mapping === mapped) return;
           mapped = s.mapping;
           (s.docSubscription as (() => void) | null | undefined)?.();
           attach();
           updateLoroToPmState(b.doc as LoroDocType, s.mapping, view.state);
+          pending = false;
           record(view.state);
           b.shown?.(true, null);
         },
         // view.state is the incoming doc by now: everything here comes from what update saw
         destroy: () => {
           clearTimeout(redraw);
+          clearTimeout(flush);
+          flush = undefined;
           sub?.();
           sub = null;
           b.presence.setLocal({}); // not in an editor: no caret to show the others
           b.shown?.(false, last);
           ready = !!b.shown;
+          away = true;
+          watch();
         },
       };
     },
