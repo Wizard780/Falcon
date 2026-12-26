@@ -117,3 +117,15 @@ it('a big file the desktop app backed up to its recovery file lets go of it, and
   expect(await collected(doc)).toBe(true);
   expect(await collected(block)).toBe(true); // the backup's bytes for a block are kept only while the block is (src/editor/json-bytes.ts)
 });
+
+it('a closed file opened again comes back whole, as a tab of its own', async () => {
+  const bytes = await docxBytes('One tag', 'Second line');
+  const app = await mountApp({ openFile: async () => ({ name: 'One.docx', path: '/One.docx', data: bytes }) });
+  await app.menu('open', 200);
+  await app.menu('new');
+  await app.click(app.tab('One'));
+  await app.menu('close');
+  expect(app.tabs()).toEqual(['Untitled']);
+  await app.menu('open', 200);
+  expect([app.tabs(), app.text()]).toEqual([['One'], 'One tagSecond line']); // the untouched blank makes way, as on any open
+});
