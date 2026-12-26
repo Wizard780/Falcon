@@ -64,11 +64,19 @@ async function atomicWrite(filePath, data) {
  * Create a disk-backed version history store rooted at `rootDir`.
  * Pure Node APIs only so unit tests can run it directly against a temp directory.
  */
-function createHistoryStore(rootDir) {
+function createHistoryStore(rootDir, { purgeDelayMs = 60_000 } = {}) {
   const docsDir = path.join(rootDir, 'docs');
   const mediaDir = path.join(rootDir, 'media');
+  // Pictures a cleanup found unused are moved here, not deleted: a snapshot or a version that names one brings it back.
+  // Only what was already here when this store first looked is deleted for good, once a scan of every version, not
+  // media-refs.json, agrees. The page sends a picture's data once per launch, so one it won't send again is never lost.
+  const asideDir = path.join(rootDir, 'media-aside');
   const queues = new Map();
   const pinnedMedia = new Map(); // media hash -> active snapshot count
+  const removing = new Set(); // cleanups' media removals under way
+  let leftovers = null; // promise of the pictures that were aside when this store first looked
+  let purgeTimer = null;
+  let purgeDone = false;
   let mediaEpoch = 0;
   let ensuredBase = null;
   let clearing = Promise.resolve();
@@ -122,6 +130,31 @@ function createHistoryStore(rootDir) {
   const blobFile = (docKey, hash) => path.join(blobsPath(docKey), `${hash}.json.gz`);
   const journalPath = (docKey) => path.join(docPath(docKey), 'journal.ndjson');
   const mediaFile = (hash) => path.join(mediaDir, `${hash}.bin`);
+  const asideFile = (hash) => path.join(asideDir, `${hash}.bin`);
+
+  function listLeftovers() {
+    leftovers ??= fs.readdir(asideDir).then(
+      (files) => new Set(files.filter((f) => f.endsWith('.bin')).map((f) => f.slice(0, -'.bin'.length))),
+      () => new Set()
+    );
+    return leftovers;
+  }
+
+  /** A picture a version or snapshot names, back from aside if a cleanup moved it there. */
+  async function bringBack(refs) {
+    if (!refs.length) return;
+    if (removing.size) await Promise.all(removing);
+    const left = await listLeftovers();
+    await Promise.all(refs.map(async (h) => {
+      if (!validHash(h)) return;
+      try {
+        await fs.stat(mediaFile(h));
+      } catch {
+        left.delete(h);
+        await fs.rename(asideFile(h), mediaFile(h)).catch(() => {});
+      }
+    }));
+  }
 
   async function readMeta(docKey) {
     try {
@@ -139,6 +172,8 @@ function createHistoryStore(rootDir) {
 
   async function storeMediaMap(mediaEntries) {
     if (!mediaEntries || typeof mediaEntries !== 'object') return;
+    // a cleanup that chose its files before this snapshot pinned them may still be removing one: "it's there" must come after
+    if (removing.size) await Promise.all(removing);
     const tasks = [];
     for (const [hash, dataUrl] of Object.entries(mediaEntries)) {
       if (!validHash(hash) || typeof dataUrl !== 'string') continue;
@@ -160,7 +195,12 @@ function createHistoryStore(rootDir) {
         if (!validHash(hash)) return;
         try {
           out[hash] = await fs.readFile(mediaFile(hash), 'utf8');
-        } catch { /* media missing: image renders blank rather than crashing */ }
+        } catch {
+          try {
+            out[hash] = await fs.readFile(asideFile(hash), 'utf8');
+            (await listLeftovers()).delete(hash); // in use: not deleted for good this launch
+          } catch { /* media missing: image renders blank rather than crashing */ }
+        }
       })
     );
     return out;
@@ -234,7 +274,101 @@ function createHistoryStore(rootDir) {
     return { kept, removed };
   }
 
+  // A blob's pictures, by its hash. The hash is of the whole payload, mediaRefs included, so an entry can't go stale;
+  // a lost or old file only means reading blobs again. Kept beside media/ and trimmed to the live blobs when rewritten.
+  // Its first line is the sha256 of the rest: a damaged file would name the wrong pictures, so one that doesn't match is ignored.
+  const refsFile = path.join(rootDir, 'media-refs.json');
+  let knownRefs = null;
+
+  async function loadKnownRefs() {
+    if (knownRefs) return knownRefs;
+    const map = new Map();
+    try {
+      const text = await fs.readFile(refsFile, 'utf8');
+      const nl = text.indexOf('\n');
+      const body = text.slice(nl + 1);
+      if (nl < 0 || text.slice(0, nl) !== sha256([body])) throw new Error('damaged');
+      const raw = JSON.parse(body);
+      for (const [h, refs] of Object.entries(raw?.refs ?? {})) {
+        if (validHash(h) && Array.isArray(refs) && refs.every(validHash)) map.set(h, refs);
+      }
+    } catch { /* missing or corrupt: read the blobs */ }
+    return (knownRefs ??= map);
+  }
+
+  const REFS_KEY = Buffer.from(',"mediaRefs":');
+  /**
+   * The mediaRefs of a blob's JSON, from its end when both writers' `...,"mediaRefs":[...]}` is there: parsing a big doc's 14 MB
+   * would hold the main process. It doesn't check the doc before it: gzip's checksum covers the bytes, and the refs are the blob's own.
+   */
+  function blobRefs(buf) {
+    const at = buf.lastIndexOf(REFS_KEY);
+    if (at > 0 && buf[0] === 0x7b && buf[buf.length - 1] === 0x7d) {
+      try {
+        const refs = JSON.parse(buf.toString('utf8', at + REFS_KEY.length, buf.length - 1));
+        if (Array.isArray(refs)) return refs.filter(validHash);
+      } catch { /* not that shape */ }
+    }
+    const parsed = JSON.parse(buf.toString('utf8'));
+    return Array.isArray(parsed.mediaRefs) ? parsed.mediaRefs.filter(validHash) : [];
+  }
+
+  /** Every picture a live version uses, plus the pinned ones; null if a version can't be read. `fresh`: read every blob, trust no cache. */
+  async function usedMedia(fresh) {
+    const used = new Set(pinnedMedia.keys());
+    const known = fresh ? new Map() : await loadKnownRefs();
+    const live = new Map();
+    let learned = false;
+    let dirs;
+    try {
+      dirs = await fs.readdir(docsDir);
+    } catch {
+      dirs = [];
+    }
+    for (const d of dirs) {
+      if (!validDocKey(d)) continue;
+      const meta = await readMeta(d);
+      for (const v of meta.versions) {
+        if (!validHash(v.hash) || live.has(v.hash)) continue;
+        let refs = known.get(v.hash);
+        if (!refs) {
+          try {
+            refs = blobRefs(await gunzip(await fs.readFile(blobFile(d, v.hash))));
+            known.set(v.hash, refs);
+            learned = true;
+          } catch (err) {
+            // If a live blob can't be read/parsed (other than missing), bail out rather than deleting referenced media
+            if (err && err.code !== 'ENOENT') return null;
+            continue;
+          }
+        }
+        live.set(v.hash, refs);
+        for (const h of refs) used.add(h);
+      }
+    }
+    if (learned && !fresh) {
+      knownRefs = live;
+      const body = JSON.stringify({ refs: Object.fromEntries(live) });
+      await atomicWrite(refsFile, `${sha256([body])}\n${body}`).catch(() => {});
+    }
+    return used;
+  }
+
+  async function settle(work) {
+    removing.add(work);
+    try {
+      await work;
+    } finally {
+      removing.delete(work);
+    }
+  }
+
   async function gcMedia() {
+    const left = await listLeftovers(); // before this store moves anything aside
+    if (left.size && !purgeTimer && !purgeDone) {
+      purgeTimer = setTimeout(() => void enqueue('#media-aside', purgeAside).catch(() => {}), purgeDelayMs);
+      purgeTimer.unref?.();
+    }
     let mFiles;
     try {
       mFiles = await fs.readdir(mediaDir);
@@ -245,41 +379,42 @@ function createHistoryStore(rootDir) {
     if (!binFiles.length) return;
 
     const epoch = mediaEpoch;
-    const used = new Set(pinnedMedia.keys());
-    let dirs;
-    try {
-      dirs = await fs.readdir(docsDir);
-    } catch {
-      dirs = [];
-    }
-    for (const d of dirs) {
-      if (!validDocKey(d)) continue;
-      const meta = await readMeta(d);
-      const seen = new Set();
-      for (const v of meta.versions) {
-        if (!validHash(v.hash) || seen.has(v.hash)) continue;
-        seen.add(v.hash);
-        try {
-          const gz = await fs.readFile(blobFile(d, v.hash));
-          const parsed = JSON.parse((await gunzip(gz)).toString('utf8'));
-          if (Array.isArray(parsed.mediaRefs)) {
-            for (const h of parsed.mediaRefs) if (validHash(h)) used.add(h);
-          }
-        } catch (err) {
-          // If a live blob can't be read/parsed (other than missing), bail out rather than deleting referenced media
-          if (err && err.code !== 'ENOENT') return;
-        }
-      }
-    }
+    const used = await usedMedia(false);
+    if (!used) return;
+    await fs.mkdir(asideDir, { recursive: true }).catch(() => {});
     if (mediaEpoch !== epoch) return;
-    await Promise.all(
+    await settle(Promise.all(
       binFiles.map(async (f) => {
         const h = f.slice(0, -'.bin'.length);
         if (!used.has(h) && !pinnedMedia.has(h)) {
-          await fs.rm(path.join(mediaDir, f), { force: true }).catch(() => {});
+          left.delete(h); // moved this launch: not deleted for good until a later one
+          await fs.rename(path.join(mediaDir, f), asideFile(h)).catch(() => {});
         }
       })
-    );
+    ));
+  }
+
+  /** Delete for good what was aside when this launch started and a fresh scan of every version still finds unused. */
+  async function purgeAside() {
+    purgeTimer = null;
+    if (purgeDone) return;
+    const left = await listLeftovers();
+    const epoch = mediaEpoch;
+    const used = left.size ? await usedMedia(true) : new Set();
+    if (!used) {
+      purgeDone = true; // a version can't be read: keep everything, as the cleanup does
+      return;
+    }
+    if (mediaEpoch !== epoch) return; // a snapshot started: the next cleanup tries again
+    purgeDone = true;
+    await settle(Promise.all(
+      [...left].map(async (h) => {
+        if (pinnedMedia.has(h)) return;
+        left.delete(h);
+        if (used.has(h)) await fs.rename(asideFile(h), mediaFile(h)).catch(() => {});
+        else await fs.rm(asideFile(h), { force: true }).catch(() => {});
+      })
+    ));
   }
 
   async function gcBlobs(docKey, versions) {
@@ -349,6 +484,7 @@ function createHistoryStore(rootDir) {
       try {
       await ensureBase();
       if (req.media) await storeMediaMap(req.media);
+      await bringBack(refs);
 
       // Serialize once into a UTF-8 Buffer: reuse the exact same Buffer for hashing and async gzip.
       // `json` is the same text, written by the page: the hash has to match what an older version stored
@@ -691,6 +827,7 @@ function createHistoryStore(rootDir) {
         ensuredBase = null;
         await fs.rm(rootDir, { recursive: true, force: true });
         ensuredBase = null;
+        leftovers = null;
         return { ok: true };
       } finally {
         clearCount--;
@@ -742,6 +879,8 @@ function createHistoryStore(rootDir) {
     drain,
     // exposed for tests
     _pruneVersionList: pruneVersionList,
+    _blobRefs: blobRefs,
+    _purgeAside: () => enqueue('#media-aside', purgeAside),
   };
 }
 
