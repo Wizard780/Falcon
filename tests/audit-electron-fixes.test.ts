@@ -549,3 +549,113 @@ describe('ED-10: CardSearch does not show "No cards match" for <2-char queries',
     expect(box().querySelector('.pk-none')?.textContent).toBe('No cards match “zz”.');
   });
 });
+
+describe('SpeechDrop on slow wifi: no second download, Download all three at a time', () => {
+  type SdMock = { url: string; log: string[]; rooms: Map<string, { name: string; files: ({ name: string; ctime: number; bytes: Buffer } | null)[] }>; seed: (c: string, n: string, f: { name: string; bytes?: string; ctime?: number }[]) => void; close: () => Promise<void> };
+  const ENV = ['FALCON_SD_BASE', 'FALCON_SD_MEDIA', 'FALCON_SD_DOWNLOADS', 'FALCON_SD_WS'] as const;
+  async function sdHarness() {
+    // @ts-expect-error plain .mjs test helper
+    const { startMock } = await import('./speechdrop-mock.mjs');
+    const mock: SdMock = await startMock();
+    const prev = ENV.map((k) => process.env[k]);
+    const downloads = makeTmpDir('falcon-sd-dl-');
+    Object.assign(process.env, { FALCON_SD_BASE: mock.url, FALCON_SD_MEDIA: `${mock.url}/media/uploads/`, FALCON_SD_DOWNLOADS: downloads, FALCON_SD_WS: 'off' });
+    const restore = () => ENV.forEach((k, i) => { if (prev[i] === undefined) delete process.env[k]; else process.env[k] = prev[i]; });
+    let h: ReturnType<typeof loadMainHarness>;
+    try { h = loadMainHarness(makeTmpDir('falcon-sd-ud-')); } catch (err) { restore(); await mock.close(); throw err; }
+    const wc = Object.assign(new EventEmitter(), { send: () => {}, isDestroyed: () => false });
+    const join = async (room: string) => {
+      const r = (await h.invoke('falcon:sd-room', wc, room)) as { ok: boolean; value: { files: unknown[] } };
+      h.emitIpc('falcon:sd-unwatch', wc, room);
+      h.emitIpc('falcon:sd-watch', wc, room, r.value.files); // what the page does when it joins
+    };
+    const open = (room: string, index: number, name: string) => h.invoke('falcon:sd-open', wc, room, index, name) as Promise<{ ok: boolean; value: { path: string }; error?: string }>;
+    const done = async () => { for (const k of mock.rooms.keys()) h.emitIpc('falcon:sd-unwatch', wc, k); restore(); await mock.close(); };
+    return { h, wc, mock, downloads, join, open, done };
+  }
+
+  it('opening a file again uses the copy already saved, with no request; an edited, replaced or gone one does not', async () => {
+    const { h, wc, mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('ro1234', 'Round 1', [{ name: 'Aff 1AC.docx', bytes: 'aff' }, { name: 'Neg 1NC.docx', bytes: 'neg' }]);
+      await join('ro1234');
+      const first = await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(first.ok).toBe(true);
+      const p = first.value.path;
+      expect(p).toBe(path.join(downloads, 'ro1234', 'Aff 1AC.docx'));
+      let n = mock.log.length;
+      expect((await open('ro1234', 0, 'Aff 1AC.docx')).value.path).toBe(p);
+      expect(await h.invoke('falcon:sd-download', wc, 'ro1234', 0, 'Aff 1AC.docx')).toEqual({ ok: true, value: p });
+      expect(mock.log.slice(n)).toEqual([]); // no list, no download
+
+      // a different name for that slot is a different file: the room is asked, as before
+      expect((await open('ro1234', 0, 'Other.docx')).error).toBe('gone');
+
+      // edited and saved in Falcon: download again, never over the edit
+      fs.writeFileSync(p, 'aff with my edits');
+      n = mock.log.length;
+      const again = await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index', 'GET /media/uploads/ro1234/0/Aff%201AC.docx']);
+      expect(again.value.path).toBe(path.join(downloads, 'ro1234', 'Aff 1AC (2).docx'));
+      expect(fs.readFileSync(p, 'utf8')).toBe('aff with my edits');
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe('aff');
+
+      // the slot now lists a different upload time (replaced on the server): download again
+      await open('ro1234', 1, 'Neg 1NC.docx');
+      mock.rooms.get('ro1234')!.files[1] = { name: 'Neg 1NC.docx', ctime: Date.now() + 5000, bytes: Buffer.from('neg v2') };
+      await join('ro1234');
+      n = mock.log.length;
+      const replaced = await open('ro1234', 1, 'Neg 1NC.docx');
+      expect(mock.log.length - n).toBe(2);
+      expect(fs.readFileSync(replaced.value.path, 'utf8')).toBe('neg v2');
+
+      // the slot is gone from the list: asked again, and gone
+      mock.rooms.get('ro1234')!.files[1] = null;
+      await join('ro1234');
+      expect((await open('ro1234', 1, 'Neg 1NC.docx')).error).toBe('gone');
+
+      // a deleted copy downloads again
+      fs.rmSync(again.value.path);
+      fs.rmSync(p);
+      n = mock.log.length;
+      expect(fs.readFileSync((await open('ro1234', 0, 'Aff 1AC.docx')).value.path, 'utf8')).toBe('aff');
+      expect(mock.log.length - n).toBe(2);
+
+      // no room list held (the room was left): asked again, as before
+      h.emitIpc('falcon:sd-unwatch', wc, 'ro1234');
+      n = mock.log.length;
+      await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(mock.log.length - n).toBe(2);
+    } finally { await done(); }
+  });
+
+  it('Download all fetches up to three files at a time and zips them in the room\'s order, skipping one that fails', async () => {
+    const { h, wc, mock, downloads, done } = await sdHarness();
+    const realFetch = globalThis.fetch;
+    let inFlight = 0, most = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/media/')) return realFetch(url, init);
+      inFlight++; most = Math.max(most, inFlight);
+      try {
+        await new Promise((ok) => setTimeout(ok, 40));
+        return String(url).includes('Block') ? new Response('', { status: 404 }) : await realFetch(url, init); // listed, no longer served
+      } finally { inFlight--; }
+    }) as typeof fetch;
+    try {
+      const names = ['1AC.docx', '1NC.docx', '2AC.docx', 'Block.docx', '1AR.docx', '2NR.docx', '2AR.docx'];
+      mock.seed('zp1234', 'Finals', names.map((name) => ({ name, bytes: `doc ${name}` })));
+      const r = (await h.invoke('falcon:sd-archive', wc, 'zp1234', 'Finals')) as { ok: boolean; value: { path: string; count: number; skipped: number } };
+      expect(r.ok).toBe(true);
+      expect(r.value).toMatchObject({ path: path.join(downloads, 'Finals.zip'), count: 6, skipped: 1 });
+      expect(most).toBe(3);
+      const zip = fs.readFileSync(r.value.path);
+      const inZip: string[] = [];
+      for (let at = 0; zip.readUInt32LE(at) === 0x04034b50;) {
+        const size = zip.readUInt32LE(at + 18), nl = zip.readUInt16LE(at + 26);
+        inZip.push(zip.subarray(at + 30, at + 30 + nl).toString());
+        at += 30 + nl + size;
+      }
+      expect(inZip).toEqual(names.filter((x) => x !== 'Block.docx'));
+    } finally { globalThis.fetch = realFetch; await done(); }
+  });
+});

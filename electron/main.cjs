@@ -751,12 +751,26 @@ const SD_OPENS = new Set(['.pdf', '.txt', '.odt', '.pages']);
 const sdSafe = (f) => async (_e, ...a) => {
   try { return { ok: true, value: await f(_e, ...a) }; } catch (err) { return { ok: false, error: String(err?.message || err) }; }
 };
+// files saved this session, by room and slot: opening one again reuses the copy on disk instead of downloading it again
+const sdSaved = new Map(); // `${room}/${index}` -> { name, ctime, path, size, mtimeMs }
 /** Download one file the room lists in that slot (never a name the page made up) into the room's folder. */
 async function sdFetch(room, index, name) {
+  const key = `${room}/${index}`, had = sdSaved.get(key);
+  // reuse only while the list the room's watcher already holds (no request here) still shows the same upload in that slot,
+  // and the copy is as it was saved: an edited, moved or deleted copy downloads again (saveUnique never overwrites an edit)
+  const now = had && sdWatches.get(room)?.w.files()?.find((f) => f.index === index);
+  if (now && now.name === name && had.name === name && had.ctime && now.ctime === had.ctime) {
+    const st = await fs.stat(had.path).catch(() => null);
+    if (st?.isFile() && st.size === had.size && st.mtimeMs === had.mtimeMs) return had.path;
+  }
   const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
   if (!entry) throw new Error('gone');
   const bytes = await sd.download({ room, index, name: entry.name });
-  return speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
+  const p = await speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
+  const st = await fs.stat(p).catch(() => null);
+  if (st) sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, size: st.size, mtimeMs: st.mtimeMs });
+  else sdSaved.delete(key);
+  return p;
 }
 ipcMain.handle('falcon:sd-room', sdSafe((_e, room) => sd.room(String(room))));
 ipcMain.handle('falcon:sd-make', sdSafe((_e, name) => sd.make(String(name))));
@@ -800,11 +814,16 @@ ipcMain.handle('falcon:sd-archive', sdSafe(async (_e, room, title) => {
   const out = await speechdrop.freeName(sdDownloads(), `${speechdrop.safeName(title || room, false)}.zip`);
   const zip = await speechdrop.createZipWriter(out);
   let skipped = 0;
+  // up to 3 downloads at a time, added to the zip in the room's order
+  const fetchOne = (f) => sd.download({ room: String(room), index: f.index, name: f.name }).catch(() => null);
+  const pending = files.slice(0, 3).map(fetchOne);
   try {
-    for (const f of files) {
-      let bytes;
-      try { bytes = await sd.download({ room: String(room), index: f.index, name: f.name }); } catch { skipped++; continue; }
-      await zip.add(speechdrop.safeName(f.name), bytes);
+    for (let i = 0; i < files.length; i++) {
+      const bytes = await pending[i];
+      pending[i] = null; // let it go once it's in the zip
+      if (i + 3 < files.length) pending.push(fetchOne(files[i + 3]));
+      if (!bytes) { skipped++; continue; }
+      await zip.add(speechdrop.safeName(files[i].name), bytes);
     }
     await zip.close();
   } catch (err) { await zip.abort(); await fs.rm(out, { force: true }); throw err; }
