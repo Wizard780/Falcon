@@ -330,15 +330,17 @@ function caretAt(cursor: Cursor, doc: LoroDoc, mapping: LoroNodeMapping, top: PM
     if (!parent) return [1, undefined];
     target = parent.id; node = parent.parent()?.parent(); index = 0;
   } else {
+    const text = doc.getText(id); // first, as the binding does: it throws for a container not here yet, and no caret shows
     const pos = doc.getCursorPos(cursor);
     if (!pos) return [1, undefined];
-    update = pos.update; index += pos.offset; target = id; node = doc.getText(id).parent()?.parent();
+    update = pos.update; index += pos.offset; target = text.id; node = text.parent()?.parent();
   }
   for (; node; target = node.id, node = node.parent()?.parent(), index += 1) {
     const kids = (node as LoroMap).get('children');
     if (!(kids instanceof LoroList)) throw new Error('Unreachable code');
     const path = node.parent() ? null : doc.getPathToContainer(target), j = path?.length === 3 && path[0] === 'doc' && path[1] === 'children' ? path[2] : null;
-    if (typeof j === 'number' && j < top.childCount) { for (let i = 0; i < j; i++) index += top.child(i).nodeSize; continue; }
+    // (a caret in a top-level child that's gone, the binding's way: not found, so it counts them all)
+    if (typeof j === 'number' && j < top.childCount && (kids.get(j) as { id?: ContainerID } | undefined)?.id === target) { for (let i = 0; i < j; i++) index += top.child(i).nodeSize; continue; }
     for (const c of kids.toArray() as { id?: ContainerID }[]) {
       if (c.id === target) break;
       const m = c.id && mapping.get(c.id);
@@ -577,7 +579,7 @@ const NARROWED = 'falcon-live-narrowed';
  */
 function remoteChildren(state: EditorState, b: Binding, mapping: LoroNodeMapping, event: LoroEventBatch): Transaction | null {
   const synced = ATTACHED.getState(state) as Synced | undefined;
-  if (!synced?.holds(state.doc, mapping, versionKey(event.from))) return null;
+  if (!event.events.length || !synced?.holds(state.doc, mapping, versionKey(event.from))) return null;
   const links = state.doc.attrs.references;
   if (!Array.isArray(links)) return null;
   const kids = ((b.doc as LoroDocType).getMap('doc') as unknown as LoroMap).get('children');
@@ -653,9 +655,11 @@ function listen(view: EditorView, b: Binding, synced: (state: EditorState) => vo
     const before = view.state;
     view.dispatch(tr);
     if (view.state === before) return; // turned away (a span an AI cite holds): the doc isn't Loro's, nothing to write back
-    wroteBack(view.state, b);
-    // the doc is Loro's now, repairs included; not after an undo, when the binding writes back nothing (a clash settled)
-    if (!loroUndoPluginKey.getState(view.state)?.isUndoing.current) synced(view.state);
+    const wrote = wroteBack(view.state, b);
+    // the doc is Loro's now, repairs included, and the node map points at its nodes (the binding's write-back after the
+    // change, or wroteBack, pointed it there); not after an undo, when the binding writes back nothing (a clash settled),
+    // nor after a change that came to nothing here (the map keeps the nodes rebuilt from Loro: remoteChildren's doc stays)
+    if ((wrote || view.state.doc !== before.doc) && !loroUndoPluginKey.getState(view.state)?.isUndoing.current) synced(view.state);
   });
 }
 
@@ -664,11 +668,12 @@ function listen(view: EditorView, b: Binding, synced: (state: EditorState) => vo
  * repaired doc differs from what the editor showed, the binding writes it anyway; when it's the same (a bad value set
  * over a good one), nothing else would. Every peer writes the same values, so they agree.
  */
-function wroteBack(state: EditorState, b: Binding) {
-  if (!repaired) return;
+function wroteBack(state: EditorState, b: Binding): boolean {
+  if (!repaired) return false;
   repaired = false;
   const s = loroSyncPluginKey.getState(state);
   if (s) updateLoroToPmState(b.doc as LoroDocType, s.mapping, state);
+  return !!s;
 }
 
 /**

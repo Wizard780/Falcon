@@ -2,13 +2,17 @@
 // from it (live-doc.ts writeOne, remoteChildren), not the whole doc. The work done per key stays the same on a doc ten
 // times bigger, and every peer, both Loro docs and a fresh rebuild from Loro come out exactly as the whole-doc way leaves them.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextSelection, type EditorState } from 'prosemirror-state';
-import type { EditorView } from 'prosemirror-view';
-import { LoroList, LoroText } from 'loro-crdt';
-import { type Node as PMNode } from 'prosemirror-model';
-import { createState, createView } from '../src/editor/editor';
+import { Plugin, TextSelection, type EditorState } from 'prosemirror-state';
+import type { DecorationSet, EditorView } from 'prosemirror-view';
+import { LoroDoc, LoroList, LoroMap, LoroText } from 'loro-crdt';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
+import { addColumnAfter, addRowAfter } from 'prosemirror-tables';
+import { createState, createView, swapState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
-import { docOf, liveState, newBinding, seed, type Binding } from '../src/collab/live-doc';
+import { bulkMarks, type MarkEdit } from '../src/editor/bulk-marks';
+import { replaceAll, setQuery } from '../src/editor/find';
+import { redo, undo } from '../src/editor/live-hooks';
+import { applyRemote, docOf, liveState, newBinding, seed, type Binding } from '../src/collab/live-doc';
 
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -87,5 +91,243 @@ describe('work per key', () => {
     expect(slowBig.local).toBeGreaterThan(5 * slowSmall.local);
     expect(slowBig.remote).toBeGreaterThan(5 * slowSmall.remote);
     if (process.env.SHOW) process.stderr.write(`reads ${JSON.stringify({ small, big, slowSmall, slowBig })}\n`);
+  });
+});
+
+/** A small seeded random source, so a failing sequence can be replayed (LIVE_NARROW_SEEDS=list). */
+function rng(seed: number) { return () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }; }
+
+/**
+ * One peer of a world: its binding, editor, outgoing updates, whether it's connected, whether its editor turns remote
+ * changes away (as an AI cite's held span does), and its tab put away (kept up to date as ui/Live.tsx keeps it).
+ */
+type Peer = Side & { online: boolean; hold: boolean; shown: boolean; stored: EditorState | null; off: (() => void) | null; other: EditorState };
+const PIC = 'data:image/png;base64,iVBORw0KGgo=';
+const MARKS = () => [
+  schema.marks.cite.create(), schema.marks.size.create({ pt: 8 }), schema.marks.underline.create(), schema.marks.emphasis.create(),
+  schema.marks.highlight.create(), schema.marks.highlight.create({ color: 'green' }), schema.marks.shading.create(), schema.marks.color.create({ color: '#C00000' }),
+  schema.marks.bold.create(), schema.marks.unbold.create(), schema.marks.italic.create(), schema.marks.strike.create(),
+  schema.marks.link.create({ href: 'https://example.com/a' }), schema.marks.sup.create(), schema.marks.sub.create(),
+];
+const cell = (t: string) => schema.nodes.table_cell.create(null, P('normal', t));
+const table = (t: string) => schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell(`${t}1`), cell(`${t}2`)]), schema.nodes.table_row.create(null, [cell(`${t}3`), cell(`${t}4`)])]);
+
+/** Three peers on `doc`, each whole-doc or narrow as `whole` says, with the same peer ids in every world. */
+async function world(doc: PMNode, whole: boolean[]): Promise<Peer[]> {
+  const peers: Peer[] = [];
+  const host = newBinding(withPeer(1)); host.whole = whole[0]; seed(host, doc);
+  for (let i = 0; i < whole.length; i++) {
+    const b = i ? newBinding(withPeer(i + 1)) : host;
+    if (i) { b.whole = whole[i]; b.doc.import(host.doc.export({ mode: 'snapshot' })); }
+    peers.push(attach(b, i ? docOf(b)! : doc, `P${i}`));
+  }
+  await tick();
+  await deliver(peers);
+  return peers;
+}
+/** A Loro doc with its peer id set before the binding is made, so carets go by the same id in every world. */
+function withPeer(id: number) { const d = new LoroDoc(); d.setPeerId(BigInt(id)); return d; }
+function attach(b: Binding, doc: PMNode, name: string): Peer {
+  const out: Uint8Array[] = [];
+  b.doc.subscribeLocalUpdates((u) => out.push(u));
+  const el = document.createElement('div');
+  document.body.append(el);
+  const holder = new Plugin({ filterTransaction: (tr) => !p.hold || !tr.docChanged });
+  const base = createState(doc);
+  const view = createView(el, () => {}, liveState(base.reconfigure({ plugins: [...base.plugins, holder] }), b, { name, color: '#3b82f6' }));
+  view.hasFocus = () => true; // the binding sends a caret only from a focused editor, and jsdom's never is
+  views.push(view);
+  const p: Peer = { b, view, out, online: true, hold: false, shown: true, stored: null, off: null, other: createState(schema.node('doc', null, [P('tag', 'Another file')])) };
+  b.shown = (shown, last) => { // ui/Live.tsx follow
+    p.off?.(); p.off = null;
+    if (shown) return;
+    p.stored = last;
+    p.off = b.doc.subscribe((e) => { const next = p.stored && applyRemote(p.stored, b, e); if (next) p.stored = next; });
+  };
+  return p;
+}
+/** Everything queued between the connected peers, carets included, until nothing more moves. */
+async function deliver(peers: Peer[]) {
+  for (let round = 0; round < 3; round++) {
+    for (const from of peers) {
+      if (!from.online) continue;
+      const batch = from.out.splice(0);
+      for (const to of peers) if (to !== from && to.online) for (const u of batch) to.b.doc.import(u);
+    }
+    // what a connected peer still lacks, from whoever has it (a reconnect's catch-up: a peer gone for good took some along)
+    for (const from of peers) for (const to of peers) {
+      if (to === from || !to.online || !from.online) continue;
+      const u = from.b.doc.export({ mode: 'update', from: to.b.doc.oplogVersion() });
+      if (to.b.doc.oplogVersion().compare(from.b.doc.oplogVersion()) !== 0) to.b.doc.import(u);
+    }
+    for (const from of peers) if (from.online) for (const to of peers) if (to !== from && to.online) to.b.presence.apply(from.b.presence.encodeAll());
+    await tick();
+  }
+}
+/** The others' carets as drawn: where, and whose. */
+function caretsOf(s: EditorState) {
+  const set = s.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!.getState(s) as DecorationSet;
+  return set.find().map((d) => [d.from, d.to, ((d as unknown as { type: { toDOM?: HTMLElement } }).type.toDOM)?.dataset?.peer ?? 'sel']).sort((x, y) => String(x).localeCompare(String(y)));
+}
+function snapshot(peers: Peer[]) {
+  return peers.map((p) => ({
+    doc: p.view.state.doc.toJSON(), stored: p.stored?.doc.toJSON() ?? null, loro: p.b.doc.toJSON(),
+    version: p.b.doc.frontiers().map((f) => `${f.peer}:${f.counter}`).sort().join(), carets: p.shown ? caretsOf(p.view.state) : null,
+  }));
+}
+/** Paragraph `i`'s start, and a place in its text (`f` of the way along). */
+function place(s: EditorState, fi: number, f: number) {
+  const i = Math.floor(fi * s.doc.childCount); let p = 0;
+  for (let k = 0; k < i; k++) p += s.doc.child(k).nodeSize;
+  const c = s.doc.child(i);
+  return { i, start: p, at: c.isTextblock ? p + 1 + Math.floor(f * (c.content.size + 1)) : p + 1 };
+}
+
+type Op = { kind: string; peer: number; f: number[] };
+/** What `op` does to `p`'s editor: the same transaction for the same state in every world. */
+function run(p: Peer, op: Op) {
+  const v = p.view, s = v.state, [a, b2, c, d] = op.f;
+  const { i, start, at } = place(s, a, b2);
+  const tr = s.tr;
+  switch (op.kind) {
+    case 'type': v.dispatch(tr.insertText(['x', 'hello ', 'ab', 'Card '][Math.floor(c * 4)], at)); return;
+    case 'del': { const to = Math.min(at + 1 + Math.floor(c * 6), s.doc.content.size - 1); if (to > at) v.dispatch(tr.delete(at, to)); return; }
+    case 'mark': {
+      const to = Math.min(at + 1 + Math.floor(c * (d < 0.3 ? 80 : 10)), s.doc.content.size - 1);
+      const m = MARKS()[Math.floor(d * 15)];
+      if (d > 0.85) tr.removeMark(at, to, m.type); else tr.addMark(at, to, m);
+      // a mark on a picture never reaches Loro (the binding keeps marks on text only), on main as here: left out
+      tr.doc.nodesBetween(at, to, (n, q) => { if (n.type === schema.nodes.image) tr.removeMark(q, q + 1); });
+      v.dispatch(tr); return;
+    }
+    case 'split': if (s.doc.child(i).isTextblock) v.dispatch(tr.split(at)); return;
+    case 'join': if (i + 1 < s.doc.childCount && s.doc.child(i).isTextblock && s.doc.child(i + 1).isTextblock) v.dispatch(tr.join(start + s.doc.child(i).nodeSize)); return;
+    case 'move': {
+      if (s.doc.childCount < 3) return;
+      const n = s.doc.child(i);
+      tr.delete(start, start + n.nodeSize);
+      const j = Math.floor(c * tr.doc.childCount);
+      let to = 0;
+      for (let k = 0; k < j; k++) to += tr.doc.child(k).nodeSize;
+      v.dispatch(tr.insert(to, n)); return;
+    }
+    case 'delblock': if (s.doc.childCount > 4) v.dispatch(tr.delete(start, start + s.doc.child(i).nodeSize)); return;
+    case 'table': v.dispatch(tr.insert(start, table(`t${Math.floor(c * 99)}`))); return;
+    case 'cell': {
+      const cells: number[] = [];
+      s.doc.descendants((n, q) => { if (n.type === schema.nodes.table_cell) cells.push(q + 2); return true; });
+      if (cells.length) v.dispatch(tr.insertText(c < 0.5 ? 'z' : 'cell ', cells[Math.floor(c * cells.length)]));
+      return;
+    }
+    case 'row': {
+      const cells: number[] = [];
+      s.doc.descendants((n, q) => { if (n.type === schema.nodes.table_cell) cells.push(q + 2); return true; });
+      if (!cells.length) return;
+      v.dispatch(tr.setSelection(TextSelection.create(s.doc, cells[Math.floor(c * cells.length)])));
+      (d < 0.5 ? addRowAfter : addColumnAfter)(v.state, v.dispatch);
+      return;
+    }
+    case 'pic': if (s.doc.child(i).isTextblock) v.dispatch(tr.insert(at, schema.nodes.image.create({ src: PIC }))); return;
+    case 'paste': {
+      const to = Math.min(at + Math.floor(c * 30), s.doc.content.size - 1);
+      const slice = new Slice(Fragment.from([P('normal', `pasted ${Math.floor(d * 99)} one`), P('tag', 'pasted two'), P('normal', 'pasted three')]), 1, 1);
+      v.dispatch(tr.setSelection(TextSelection.create(s.doc, at, Math.max(at, to))).replaceSelection(slice).setMeta('uiEvent', 'paste'));
+      return;
+    }
+    case 'bulk': {
+      const edits: MarkEdit[] = [];
+      // not over a picture: a mark on one never reaches Loro, on main as here (see 'mark')
+      const pic = (n: PMNode) => { let has = false; n.descendants((x) => { has ||= x.type === schema.nodes.image; return !has; }); return has; };
+      s.doc.forEach((n, q, k) => { if (n.isTextblock && n.content.size && !pic(n) && (k + Math.floor(c * 3)) % 3 === 0) edits.push({ from: q + 1, to: q + 1 + n.content.size, mark: MARKS()[Math.floor(d * 15)], add: d < 0.8 }); });
+      if (edits.length) v.dispatch(bulkMarks(tr, edits));
+      return;
+    }
+    case 'replaceAll': setQuery(v, c < 0.5 ? 'Paragraph' : 'Para'); replaceAll(v, c < 0.5 ? 'Para' : 'Paragraph'); return;
+    case 'undo': undo(s, v.dispatch, v); return;
+    case 'redo': redo(s, v.dispatch, v); return;
+    case 'caret': v.dispatch(tr.setSelection(c < 0.7 ? TextSelection.create(s.doc, at) : TextSelection.create(s.doc, at, Math.min(at + 9, s.doc.content.size - 1)))); return;
+  }
+}
+
+describe('random edits from three peers at once: exactly what the whole-doc way does', () => {
+  // three worlds, the same steps: every peer narrow; every peer the whole-doc way (as before); one peer the whole-doc way
+  // (still on the release before) with two narrow. After every step all hold the same docs, the same Loro docs at the
+  // same versions (so the same ops, and the same undo steps) and the same carets.
+  const seeds = process.env.LIVE_NARROW_SEEDS ? process.env.LIVE_NARROW_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 10 }, (_, i) => i + 1);
+  const KINDS = ['type', 'type', 'type', 'type', 'del', 'mark', 'mark', 'split', 'join', 'move', 'delblock', 'table', 'cell', 'row', 'pic', 'paste', 'bulk', 'replaceAll', 'undo', 'undo', 'redo', 'caret', 'caret', 'drop', 'hold', 'switch', 'damage', 'late', 'tick'];
+  for (const seedN of seeds) it(`seed ${seedN}`, async () => {
+    let clock = 1_700_000_000_000;
+    // a clock that moves a millisecond each time it's read: caret updates keep their order, and a step's edits stay one
+    // undo step (far under 500 ms apart) while each step starts a new one
+    vi.spyOn(Date, 'now').mockImplementation(() => clock++);
+    vi.spyOn(performance, 'now').mockImplementation(() => clock++ - 1_699_999_000_000);
+    const r = rng(seedN);
+    const start = schema.node('doc', null, [...Array.from({ length: 14 }, (_, i) => P(i % 4 ? 'normal' : 'tag', `Paragraph ${i} with some words in it`)), table('s'), P('normal', 'After the table')]);
+    const worlds = [await world(start, [false, false, false]), await world(start, [true, true, true]), await world(start, [true, false, false])];
+    const errors = worlds.map(() => [] as string[]);
+    const check = (step: number, what: string) => {
+      const [n, w, m] = worlds.map(snapshot);
+      // which part differs, to replay a failing seed with SHOW=1
+      if (process.env.SHOW) for (const [i, x] of n.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${JSON.stringify(x[k]).slice(0, 600)}\n whole  ${JSON.stringify(w[i][k]).slice(0, 600)}\n`);
+      for (const [name, x] of [['all whole', w], ['one whole', m]] as const) expect(n, `seed ${seedN} step ${step} ${what}: narrow vs ${name}`).toEqual(x);
+      expect(errors[0], `seed ${seedN} step ${step}: errors`).toEqual(errors[1]);
+      expect(errors[2]).toEqual(errors[1]);
+    };
+    for (let step = 0; step < 45; step++) {
+      clock += 100_000; // every step its own undo step
+      const op: Op = { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * 3), f: [r(), r(), r(), r()] };
+      for (const [wi, peers] of worlds.entries()) {
+        const p = peers[op.peer];
+        try {
+          if (op.kind === 'drop') p.online = !p.online;
+          else if (op.kind === 'hold') p.hold = true;
+          else if (op.kind === 'switch') {
+            const q = peers[1];
+            if (q.shown) { swapState(q.view, q.other); q.shown = false; } else {
+              swapState(q.view, q.stored!); q.shown = true;
+            }
+          }
+          else if (op.kind === 'damage') {
+            // another Falcon writes a node nobody can build: at the top level, or inside a paragraph
+            const H = new LoroDoc(); H.setPeerId(90n + BigInt(step)); H.import(peers[0].b.doc.export({ mode: 'snapshot' }));
+            const kids = H.getMap('doc').get('children') as unknown as LoroList;
+            const target = op.f[2] < 0.5 ? kids : ((kids.get(Math.floor(op.f[3] * kids.length)) as unknown as { get(k: string): unknown }).get('children') as LoroList);
+            target.insertContainer(0, new LoroMap()).set('nodeName', 42);
+            H.commit();
+            const u = H.export({ mode: 'update', from: peers[0].b.doc.oplogVersion() });
+            peers[0].out.push(u);
+            peers[0].b.doc.import(u);
+          } else if (op.kind === 'late') {
+            // the third peer leaves for good, and a new one joins late from the host's snapshot
+            const old = peers[2]; old.online = false; old.off?.(); old.view.destroy();
+            const b = newBinding(withPeer(20 + step)); b.whole = wi === 1;
+            b.doc.import(peers[0].b.doc.export({ mode: 'snapshot' }));
+            peers[2] = attach(b, docOf(b)!, 'Late');
+            await tick();
+          } else if (op.kind === 'tick') await tick(5);
+          else if (p.shown && !p.hold) run(p, op);
+        } catch (e) { errors[wi].push(`${step}: ${(e as Error).message}`); }
+      }
+      for (const peers of worlds) await deliver(peers);
+      for (const peers of worlds) for (const p of peers) p.hold = false;
+      check(step, `${op.kind} by ${op.peer}`);
+    }
+    // everyone back, connected and shown; each peer's doc then is its Loro doc rebuilt, and all agree
+    for (const peers of worlds) {
+      for (const p of peers) p.online = true;
+      if (!peers[1].shown) { swapState(peers[1].view, peers[1].stored!); peers[1].shown = true; }
+      await tick();
+      await deliver(peers);
+      for (const p of peers) { swapState(p.view, p.other); swapState(p.view, p.stored!); }
+      await tick();
+      await deliver(peers);
+    }
+    check(99, 'end');
+    for (const peers of worlds) for (const p of peers) {
+      expect(p.view.state.doc.toJSON()).toEqual(peers[0].view.state.doc.toJSON());
+      expect(p.b.doc.toJSON()).toEqual(peers[0].b.doc.toJSON());
+      expect(p.view.state.doc.eq(docOf(p.b)!)).toBe(true);
+      p.view.state.doc.check();
+    }
   });
 });
