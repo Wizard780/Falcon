@@ -540,6 +540,43 @@ describe('the changes index', () => {
     }
   });
 
+  it('through the real folder walk, nested folders: a saved file is searched as a full rebuild would, from the changes index when the walk keeps its order', async () => {
+    const { scan } = req('../electron/indexer.cjs');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-walk-')), store = path.join(root, '.index.bin');
+    const dirs = ['', 'aff', 'aff/k', 'aff/k/old', 'aff/policy', 'neg', 'neg/da', 'neg/da/econ', 'neg/da/econ/2025', 'neg/cp', 'zz', 'zz/a/b/c'];
+    const write = async (p: string, cards: [string, string][], t: number) => {
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make(cards.flatMap(([tag, cite]) => [['tag', tag], ['normal', cite]] as Parameters<typeof make>[0])).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    let t = 1000;
+    for (const d of dirs) {
+      fs.mkdirSync(path.join(root, d), { recursive: true });
+      // every folder: a file of its own, and the same shared card (copies, the newest copy) in a file named alike
+      for (const n of ['one', 'two']) await write(path.join(root, d, `${n}.docx`), [[`Walk ${d || 'root'} ${n}`, `Walkcite ${n} 20`], ['Shared walk card', 'Sharedcite 21']], (t += 1000));
+    }
+    const walks: string[][] = [];
+    const list = async () => { const fl = await scan(root); walks.push(fl.map((f: { path: string }) => f.path)); return fl; };
+    const show = async (idx: { search: (q: string, limit?: number) => Promise<{ hits: { path: string; ordinal: number; tag: string; copies: number }[] }> }) => {
+      const out = [];
+      for (const q of ['walk', 'shared walk', 'walkcite one', 'sharedcite', 'econ', 'saved']) for (const limit of [60, 3]) out.push(q, ...(await idx.search(q, limit)).hits.map((h) => `${h.path}#${h.ordinal}#${h.tag}#${h.copies}`));
+      return out;
+    };
+    await createCardIndex(store, list).scan();
+    // a deep file saved: new cards, the shared one kept (now its newest copy)
+    await write(path.join(root, 'neg/da/econ/2025/two.docx'), [['Saved walk card', 'Savedcite 22'], ['Shared walk card', 'Sharedcite 21']], (t += 1000));
+    const idx = createCardIndex(store, list);
+    await idx.scan();
+    const kept = walks.at(-1)!.filter((p) => walks[0].includes(p)), sameOrder = JSON.stringify(kept) === JSON.stringify(walks[0].filter((p) => kept.includes(p)));
+    // the changes index is used exactly when the walk gave the files in the order it did before (else: a full write)
+    expect(!!CS.openAll(store).base).toBe(sameOrder);
+    const fresh = path.join(root, '.fresh.bin');
+    const once = createCardIndex(fresh, async () => (await scan(root)).sort((a: { path: string }, b: { path: string }) => walks.at(-1)!.indexOf(a.path) - walks.at(-1)!.indexOf(b.path)));
+    await once.scan();
+    expect(await show(idx)).toEqual(await show(once));
+    expect((await show(idx)).some((h) => h.includes('Saved walk card'))).toBe(true);
+    fs.rmSync(root, { recursive: true });
+  });
+
   it('a changes index that can\'t be deleted (held open, on Windows) doesn\'t stop a full write, and isn\'t used after it', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-'));
     const store = path.join(dir, 'index.bin'), names = ['A', 'B', 'C'];
