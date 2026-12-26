@@ -579,6 +579,44 @@ describe('far paragraphs are empty placeholders', () => {
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
+  it('draws about a screen\'s worth of tall paragraphs around the screen, not 48 of them; short ones still step by 48', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    // laid out by hand: `tall` px a paragraph (a condensed card is one paragraph of thousands of words) in a 900 px scroller
+    let off = 0, tall = 4000;
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: 900, height: 900, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    try {
+      off = 200 * tall + 1000; // a scrollbar drag or outline jump to the middle of card 200
+      drawNear(v);
+      // the screen and a screen above and below it are card 200; 201 starts just past them
+      expect(drawn()).toEqual([200, 201]);
+      // scrolling within the card redraws nothing
+      const state = v.state;
+      off += 500;
+      drawNear(v);
+      expect(v.state).toBe(state);
+      // short paragraphs: the margins hold far more than 48, so the range still snaps to 48
+      tall = 20;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()[0] % 48).toBe(0);
+      expect(drawn().length % 48).toBe(0);
+      expect(drawn()).toContain(200);
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
   it('swapState puts another doc in, with the DOM selection let go of first', () => {
     const v = view(paras(300));
     getSelection()!.collapse(v.dom.firstChild!.firstChild!, 1);
