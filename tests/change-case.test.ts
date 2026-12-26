@@ -124,7 +124,7 @@ const step = (s: EditorState, cmd: typeof undo) => { let out = s; cmd(s, (t) => 
 describe('Shift-F3 in one step against the old one step per text node', () => {
   it('random docs, selections and cases: the same doc, selection, marks, undo, redo and journal', () => {
     let bulk = 0, plain = 0, none = 0;
-    for (let seed = 1; seed <= 500; seed++) {
+    try { for (let seed = 1; seed <= 500; seed++) {
       const r = rng(seed);
       chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
       const doc = randomDoc(r);
@@ -152,12 +152,24 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
       const rNew = step(uNew, redo), rOld = step(uOld, redo);
       same(rNew.doc, rOld.doc);
       expect(rNew.selection.toJSON()).toEqual(rOld.selection.toJSON());
+      // quick edits around it join or split the undo as they did: press twice, type then press, press then type
+      const rangesOf = (s: EditorState) => s.selection.ranges.map((x) => ({ from: x.$from.pos, to: x.$to.pos }));
+      const pressOld = (s: EditorState) => { const o = oldToggleCase(s, rangesOf(s)); return o ? s.apply(o) : s; };
+      const pressNew = (s: EditorState) => { let o = s; toggleCase(s, (x) => { o = s.apply(x); }); return o; };
+      const typeAt = (s: EditorState) => s.apply(s.tr.insertText('q', s.selection.to));
+      const cases = [['press, press', pressOld, pressNew], ['type, press', (s: EditorState) => pressOld(typeAt(s)), (s: EditorState) => pressNew(typeAt(s))]] as const;
+      // (where an edit leaves a caret, the old copy here can't find the word the command would)
+      for (const [name, a, b] of cases.filter(([name]) => !(name === 'press, press' ? sOld : typeAt(s0)).selection.empty)) {
+        const o = step(a(name === 'press, press' ? sOld : s0), undo), n = step(b(name === 'press, press' ? sNew : s0), undo);
+        same(n.doc, o.doc);
+        expect(n.selection.toJSON(), `${name}, seed ${seed}`).toEqual(o.selection.toJSON());
+      }
+      same(step(typeAt(sNew), undo).doc, step(typeAt(sOld), undo).doc);
       // the version history and crash journal replay it from JSON
       const json = JSON.parse(JSON.stringify(t.steps.map((x) => x.toJSON())));
       for (const j of json) expect(Step.fromJSON(schema, j).toJSON()).toEqual(j);
       same(replayJournal(s0.doc, [{ ts: 1, steps: json }]).doc, oldTr.doc);
-    }
-    chunk.perStep = 0;
+    } } finally { chunk.perStep = 0; }
     // every path came up, not only the easy ones
     expect(bulk).toBeGreaterThan(50);
     expect(plain).toBeGreaterThan(50);
@@ -176,6 +188,19 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
       seen.push(s.doc.child(7).textContent);
     }
     expect(seen).toEqual(['THE WAR 7 STATE PLAN', 'The War 7 State Plan', 'the war 7 state plan', 'THE WAR 7 STATE PLAN']);
+  });
+
+  it('ß, whose capital is two letters, stays as it is and keeps UPPER from coming round, as before', () => {
+    const paras = Array.from({ length: 30 }, () => schema.nodes.paragraph.create(null, [schema.text('die '), schema.text('straße', [M.bold.create()])]));
+    let s = createState(schema.nodes.doc.create(null, paras));
+    s = s.apply(s.tr.setSelection(new AllSelection(s.doc)));
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const old = oldToggleCase(s, s.selection.ranges.map((x) => ({ from: x.$from.pos, to: x.$to.pos })))!;
+      toggleCase(s, (t) => { same(t.doc, old.doc); s = s.apply(t); });
+      seen.push(s.doc.child(4).textContent);
+    }
+    expect(seen).toEqual(['DIE STRAßE', 'die straße', 'DIE STRAßE']);
   });
 
   it('the word at the caret still changes, in plain steps', () => {
@@ -199,7 +224,7 @@ describe('Shift-F3 on a big selection', () => {
     const t = tr! as Transaction;
     const parts = t.steps.reduce((n, x) => n + (x instanceof ReplaceRangesStep ? x.parts.length : 1), 0);
     expect(parts).toBe(6000);
-    expect(t.steps.length).toBe(2); // one for all but the last, and the last on its own
+    expect(t.steps.length).toBe(3); // the first and the last on their own, and one for all between
     const s1 = s.apply(t);
     expect(s1.doc.child(1999).textContent).toBe('LINE 1999 OF THE FILE');
     same(step(s1, undo).doc, s.doc);

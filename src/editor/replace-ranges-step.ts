@@ -277,19 +277,27 @@ const PLAIN_MAX = 8;
 
 /**
  * tr.step for each of `parts`, in order: ReplaceSteps that don't overlap, each inside one paragraph and counting
- * positions in tr.doc as it is now. The same doc, but one step when there are many. The last part stays a plain step
- * of its own, made last, so typing next to it joins the undo as it did.
+ * positions in tr.doc as it is now. The same doc, but one step for all the middle ones when there are many. The first
+ * and last stay plain steps of their own, made first and last: undo history joins an edit to the one before it by
+ * comparing the first change of one with the last of the other, so quick edits around this group or split as before.
  */
 export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP): Transaction {
   const start = tr.mapping.maps.length;
-  const put = (p: ReplaceStep) => { const s = p.map(tr.mapping.slice(start)); if (s) tr.step(s); };
-  const sorted = parts.slice(0, -1).sort((a, b) => a.from - b.from), last = parts[parts.length - 1];
+  const moved = (p: ReplaceStep) => p.map(tr.mapping.slice(start));
+  const put = (p: ReplaceStep) => { const s = moved(p); if (s) tr.step(s); };
+  const first = parts[0], last = parts[parts.length - 1], middle = parts.slice(1, -1).sort((a, b) => a.from - b.from);
   const apart = (a: ReplaceStep, b: ReplaceStep) => a.to <= b.from || b.to <= a.from;
-  if (parts.length <= PLAIN_MAX || sorted.some((p, i) => (i && !apart(sorted[i - 1], p)) || !apart(p, last))) {
+  if (parts.length <= PLAIN_MAX || !apart(first, last) || middle.some((p, i) => (i && !apart(middle[i - 1], p)) || !apart(p, first) || !apart(p, last))) {
     parts.forEach(put);
     return tr;
   }
-  for (let i = sorted.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(sorted.slice(Math.max(0, i - perStep), i)));
+  put(first);
+  // a part that keeps its size moves nothing after it, so the rest need no mapping (changing case keeps every size)
+  const kept = first.slice.size === first.to - first.from && middle.every((p) => p.slice.size === p.to - p.from);
+  for (let i = middle.length; i > 0; i -= perStep) {
+    const chunk = middle.slice(Math.max(0, i - perStep), i);
+    tr.step(new ReplaceRangesStep(kept ? chunk : chunk.map((p) => moved(p)!)));
+  }
   put(last);
   return tr;
 }
