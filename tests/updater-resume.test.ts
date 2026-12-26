@@ -1,0 +1,259 @@
+// @vitest-environment node
+// The updater's installer download on bad networks, against a local release server and a fake Electron.
+// A dropped or silent download keeps its bytes and the next check asks for the rest; the whole file is checked before
+// it's ever offered, and anything odd (a server that ignores Range, 416, another release, a bad partial) starts over.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const SIZE = 256 * 1024;
+const NAME = `Falcon-9.9.9-${process.arch}.dmg`;
+const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
+
+type Req = { url: string; range?: string; ifRange?: string };
+type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number };
+
+let server: http.Server, base = '', ud = '', reqs: Req[] = [], served = 0, serve: Serve;
+let events: ({ state: string; done?: number } | null)[] = [];
+let handlers: Record<string, () => Promise<string>> = {};
+const realPlatform = process.platform;
+const dirOf = () => path.join(ud, 'updates', '9.9.9');
+const part = () => path.join(dirOf(), NAME + '.part');
+const dmgs = () => reqs.filter((r) => r.url === '/dmg');
+
+beforeEach(async () => {
+  reqs = []; served = 0; events = []; handlers = {};
+  serve = { blob: crypto.randomBytes(SIZE), etag: '"v1"' };
+  ud = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-upd-'));
+  server = http.createServer((req, res) => {
+    reqs.push({ url: req.url!, range: req.headers.range, ifRange: req.headers['if-range'] as string | undefined });
+    const { blob, etag } = serve;
+    if (req.url === '/feed') {
+      res.end(JSON.stringify({ tag_name: 'v9.9.9', published_at: '2026-12-01', body: '', html_url: base,
+        assets: [{ name: NAME, size: blob.length, browser_download_url: `${base}/dmg` }, { name: 'SHA256SUMS.txt', browser_download_url: `${base}/sums` }] }));
+      return;
+    }
+    if (req.url === '/sums') { res.end(`${sha(blob)}  ${NAME}\n`); return; }
+    if (req.url !== '/dmg') { res.writeHead(404); res.end(); return; }
+    if (serve.stallHeaders) return; // never answers
+    const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
+    const useRange = m && !serve.ignoreRange && (!req.headers['if-range'] || req.headers['if-range'] === etag);
+    let at = 0;
+    const tag = etag ? { etag } : {};
+    if (useRange && Number(m![1]) >= blob.length) { res.writeHead(416, { 'content-range': `bytes */${blob.length}` }); res.end(); return; }
+    if (useRange) {
+      at = Number(m![1]);
+      res.writeHead(206, { ...tag, 'content-length': blob.length - at, 'content-range': `bytes ${at}-${blob.length - 1}/${blob.length}` });
+    } else if (serve.extra) res.writeHead(200, tag); // no length: a body longer than the release says
+    else res.writeHead(200, { ...tag, 'content-length': blob.length });
+    const body = serve.extra ? Buffer.concat([blob, Buffer.alloc(serve.extra, 7)]) : blob;
+    const cut = serve.dropAt ?? serve.stallAt;
+    serve.dropAt = undefined; // only the first download breaks off
+    const stall = serve.stallAt !== undefined; serve.stallAt = undefined;
+    const chunk = body.subarray(at, cut !== undefined ? Math.max(at, cut) : body.length);
+    served += chunk.length;
+    if (cut === undefined) { res.end(chunk); return; }
+    res.write(chunk, () => { if (!stall) setTimeout(() => res.destroy(), 20); }); // a stall just goes quiet
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.FALCON_UPDATE_FEED = `${base}/feed`;
+  process.env.FALCON_UPDATE_IDLE_MS = '300';
+  Object.defineProperty(process, 'platform', { value: 'darwin' }); // the .dmg is this machine's installer
+  const app = { getVersion: () => '0.0.1', isPackaged: false, getPath: (k: string) => (k === 'userData' ? ud : '/nowhere/Falcon.app/Contents/MacOS/Falcon') };
+  require.cache[require.resolve('electron')] = { exports: {
+    app, shell: {}, net: { fetch: (u: string, init: RequestInit) => fetch(u, init) },
+    ipcMain: { handle: (ch: string, fn: () => Promise<string>) => { handlers[ch] = fn; } },
+    BrowserWindow: { getAllWindows: () => [{ webContents: { send: (_c: string, u: { state: string } | null) => events.push(u) } }] },
+  } } as never;
+  delete require.cache[require.resolve('../electron/updater.cjs')];
+  // start() schedules a check in 500 ms and every 4 hours: the tests run each check themselves
+  const [st, si] = [globalThis.setTimeout, globalThis.setInterval];
+  Object.assign(globalThis, { setTimeout: () => 0, setInterval: () => 0 });
+  try { require('../electron/updater.cjs').start(); } finally { Object.assign(globalThis, { setTimeout: st, setInterval: si }); }
+});
+
+afterEach(async () => {
+  Object.defineProperty(process, 'platform', { value: realPlatform });
+  delete process.env.FALCON_UPDATE_FEED; delete process.env.FALCON_UPDATE_IDLE_MS;
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+  fs.rmSync(ud, { recursive: true, force: true });
+});
+
+/** One check, waited on until its download is ready or has failed. A ready installer is always the release's bytes. */
+async function check() {
+  const n = events.length;
+  expect(await handlers['falcon:update-check']()).toBe('ready');
+  for (let i = 0; i < 400; i++) {
+    const last = events.at(-1);
+    if (events.length > n && (last === null || last?.state === 'ready')) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const last = events.at(-1);
+  if (last?.state === 'ready') expect(sha(fs.readFileSync(path.join(dirOf(), NAME)))).toBe(sha(serve.blob));
+  return last === null ? 'failed' : last?.state;
+}
+/** A partial from an earlier try, with its note. */
+function seed(bytes: Buffer, note: object | null = { sha: sha(serve.blob), size: SIZE, etag: '"v1"' }) {
+  fs.mkdirSync(dirOf(), { recursive: true });
+  fs.writeFileSync(part(), bytes);
+  if (note) fs.writeFileSync(part() + '.json', JSON.stringify(note));
+}
+
+describe('update download on bad networks', () => {
+  it('a good network takes one request for the installer, with no Range', async () => {
+    expect(await check()).toBe('ready');
+    expect(reqs.map((r) => r.url)).toEqual(['/feed', '/sums', '/dmg']);
+    expect(dmgs()[0].range).toBeUndefined();
+    expect(fs.readdirSync(dirOf())).toEqual([NAME]);
+  });
+
+  it('a dropped download continues where it stopped on the next check, fetching nothing twice', async () => {
+    serve.dropAt = Math.round(SIZE * 0.6);
+    expect(await check()).toBe('failed');
+    expect(fs.statSync(part()).size).toBe(Math.round(SIZE * 0.6));
+    const before = reqs.length;
+    await new Promise((r) => setTimeout(r, 400)); // no retry of its own: it waits for the next check
+    expect(reqs.length).toBe(before);
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => [r.range, r.ifRange])).toEqual([[undefined, undefined], [`bytes=${Math.round(SIZE * 0.6)}-`, '"v1"']]);
+    expect(served).toBe(SIZE);
+  });
+
+  it('a download that goes quiet stops after the idle limit, keeps its bytes and continues', async () => {
+    serve.stallAt = SIZE / 2;
+    const t0 = Date.now();
+    expect(await check()).toBe('failed');
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(fs.statSync(part()).size).toBe(SIZE / 2);
+    expect(await check()).toBe('ready');
+    expect(served).toBe(SIZE);
+  });
+
+  it('a server that never answers fails after the idle limit', async () => {
+    serve.stallHeaders = true;
+    const t0 = Date.now();
+    expect(await check()).toBe('failed');
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it('a server that ignores Range sends it whole, and that is used from the start', async () => {
+    serve.dropAt = SIZE / 2;
+    expect(await check()).toBe('failed');
+    serve.ignoreRange = true;
+    expect(await check()).toBe('ready');
+    expect(dmgs()[1].range).toBe(`bytes=${SIZE / 2}-`);
+  });
+
+  it('a 416 from the server starts over without Range in the same check', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    let first = true;
+    server.prependListener('request', (req, res) => { // this once, the server can't give the range
+      if (req.url === '/dmg' && req.headers.range && first) { first = false; res.writeHead(416); res.end(); res.end = () => res; res.writeHead = () => res; }
+    });
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('a changed release under the same name is never glued onto the old bytes', async () => {
+    serve.dropAt = SIZE / 2;
+    expect(await check()).toBe('failed');
+    serve.blob = crypto.randomBytes(SIZE); // same name and size, new build, new checksum
+    serve.etag = '"v2"';
+    expect(await check()).toBe('ready');
+    expect(dmgs()[1].range).toBeUndefined(); // the partial's note names the old checksum
+  });
+
+  it('a file the server changed (new ETag) is sent whole for If-Range, and that is used from the start', async () => {
+    serve.dropAt = SIZE / 2;
+    expect(await check()).toBe('failed');
+    serve.etag = '"v2"';
+    expect(await check()).toBe('ready');
+    expect(dmgs()[1]).toMatchObject({ range: `bytes=${SIZE / 2}-`, ifRange: '"v1"' });
+    expect(served).toBe(SIZE * 1.5);
+  });
+
+  it('without an ETag, a partial from another release (checksum changed) is never continued', async () => {
+    serve.etag = undefined;
+    serve.dropAt = SIZE / 2;
+    expect(await check()).toBe('failed');
+    serve.blob = crypto.randomBytes(SIZE);
+    expect(await check()).toBe('ready');
+    expect(dmgs()[1].range).toBeUndefined();
+  });
+
+  it('a damaged ETag in the note is left out, and the partial still continues', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2), { sha: sha(serve.blob), size: SIZE, etag: '"v1"\r\nX-Evil: 1' });
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => [r.range, r.ifRange])).toEqual([[`bytes=${SIZE / 2}-`, undefined]]);
+  });
+
+  it('a partial longer than the file starts over without asking for a range', async () => {
+    seed(Buffer.concat([serve.blob, Buffer.alloc(10)]));
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined]);
+  });
+
+  it('a corrupt partial fails the checksum, is thrown away and downloads clean once', async () => {
+    seed(Buffer.alloc(SIZE / 2, 1));
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
+    expect(fs.readdirSync(dirOf())).toEqual([NAME]);
+  });
+
+  it('a whole but corrupt partial is checked without a request, then downloads clean once', async () => {
+    seed(Buffer.alloc(SIZE, 1));
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined]);
+  });
+
+  it('a clean download with the wrong checksum is thrown away and waits for the next check', async () => {
+    const real = serve.blob;
+    server.prependListener('request', (req) => { if (req.url === '/sums') serve.blob = real; });
+    server.prependListener('request', (req) => { if (req.url === '/dmg') serve.blob = crypto.randomBytes(SIZE); });
+    expect(await check()).toBe('failed');
+    expect(dmgs()).toHaveLength(1);
+    expect(fs.readdirSync(dirOf())).toEqual([]);
+  });
+
+  it('a body longer than the release says is cut off and thrown away', async () => {
+    serve.extra = 64 * 1024;
+    expect(await check()).toBe('failed');
+    expect(fs.readdirSync(dirOf())).toEqual([]);
+  });
+
+  it('a full disk throws the partial away, and the next check starts clean', async () => {
+    const real = fs.createWriteStream;
+    fs.createWriteStream = ((p: string, o: object) => {
+      const s = real(p, o);
+      s._write = (_c: unknown, _e: unknown, cb: (e: Error) => void) => cb(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' }));
+      return s;
+    }) as typeof fs.createWriteStream;
+    try { expect(await check()).toBe('failed'); } finally { fs.createWriteStream = real; }
+    expect(fs.readdirSync(dirOf())).toEqual([]);
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined, undefined]);
+  });
+
+  it('partials from older versions and older Falcons are cleaned up, not continued', async () => {
+    fs.mkdirSync(path.join(ud, 'updates', '9.9.8'), { recursive: true });
+    fs.writeFileSync(path.join(ud, 'updates', '9.9.8', 'Falcon-9.9.8.dmg.part'), Buffer.alloc(1000));
+    seed(serve.blob.subarray(0, SIZE / 2), null); // today's Falcon leaves no note
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([undefined]);
+    expect(fs.readdirSync(path.join(ud, 'updates'))).toEqual(['9.9.9']);
+  });
+
+  it('two windows checking at once download it once', async () => {
+    const [a, b] = await Promise.all([handlers['falcon:update-check'](), handlers['falcon:update-check']()]);
+    expect([a, b]).toEqual(['ready', 'ready']);
+    expect(await check()).toBe('ready');
+    expect(dmgs()).toHaveLength(1);
+  });
+});

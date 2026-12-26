@@ -67,15 +67,70 @@ async function json(url) {
   return r.json();
 }
 
-// streams the file to disk, hashing as it goes
-async function download(url, to, onBytes) {
-  const r = await get(url, 20 * 60_000);
-  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status} for ${url}`);
-  const hash = crypto.createHash('sha256');
-  let bytes = 0;
-  const tap = new Transform({ transform(chunk, _enc, done) { hash.update(chunk); onBytes(bytes += chunk.length); done(null, chunk); } });
-  await pipeline(Readable.fromWeb(r.body), tap, fs.createWriteStream(to)); // rejects on a network or disk error
-  return { sha: hash.digest('hex'), size: (await fsp.stat(to)).size };
+// A download is limited by silence, not length: slow wifi can take an hour over an installer. A test feed may shorten it.
+const IDLE = (TEST_FEED && Number(process.env.FALCON_UPDATE_IDLE_MS)) || 60_000;
+// an ETag If-Range can use: a strong one, and nothing a damaged note could slip into a header
+const strong = (tag) => typeof tag === 'string' && /^"[\x21\x23-\x7e]{1,200}"$/.test(tag);
+/** Throw a partial download away, with the note saying which release it is. */
+const discard = (part) => Promise.all([part, part + '.json'].map((f) => fsp.rm(f, { force: true }))).catch(() => {});
+
+// Streams the installer to `part`. A download that breaks off or goes quiet keeps what came, and `part`.json beside it
+// says which release that is (checksum, size, and the server's ETag), so the next try asks only for the rest (Range).
+// Anything else unexpected (an HTTP error, a range that doesn't line up, a full disk) throws the partial away, as before.
+// Returns whether it continued an earlier try's bytes; the caller checks the whole file either way.
+async function download(url, part, want, size, onBytes) {
+  const saved = await fsp.readFile(part + '.json', 'utf8').then(JSON.parse).catch(() => null);
+  const have = await fsp.stat(part).then((s) => s.size, () => 0);
+  const ok = size > 0 && saved?.sha === want && saved.size === size && have > 0 && have <= size;
+  if (!ok) await discard(part); // none, from another release, from an older Falcon, or longer than the file
+  else if (have === size) return true;
+  const from = ok ? have : 0;
+  // retry: a range the server can't give from our partial (416, or a Content-Range that doesn't line up) starts over at once
+  const bad = (msg, retry = false) => Object.assign(new Error(msg), { drop: true, retry: retry && from > 0 });
+  const headers = { 'User-Agent': HEADERS['User-Agent'] };
+  if (from) {
+    headers.Range = `bytes=${from}-`;
+    if (strong(saved.etag)) headers['If-Range'] = saved.etag; // the release changed under the same name: the server sends it whole (200)
+  }
+  const ctl = new AbortController();
+  let idle;
+  const wait = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), IDLE); idle.unref?.(); };
+  let disk = false;
+  wait(); // covers the wait for the headers too
+  try {
+    const r = await net.fetch(url, { headers, cache: 'no-store', signal: ctl.signal });
+    if (!r.ok || !r.body) throw bad(`HTTP ${r.status} for ${url}`, r.status === 416);
+    let at = 0;
+    if (r.status === 206) {
+      const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get('content-range') || '');
+      if (!from || !m || +m[1] !== from || +m[2] !== size - 1 || +m[3] !== size) throw bad(`unexpected range for ${url}`, true);
+      at = from;
+      onBytes(at);
+    } else if (size) { // the whole file, from the start: a server that ignores Range, or a changed release
+      const etag = r.headers.get('etag');
+      const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}) });
+      await fsp.writeFile(part + '.json', note).catch((e) => { disk = true; throw e; });
+    }
+    // pipeline passes a network error on to the file too: only an error the file raised first is the disk's
+    const src = Readable.fromWeb(r.body);
+    let netErr = false;
+    src.once('error', () => { netErr = true; });
+    const out = fs.createWriteStream(part, { flags: at ? 'a' : 'w' });
+    out.once('error', () => { if (!netErr) disk = true; });
+    let long = false;
+    const tap = new Transform({ transform(chunk, _enc, done) {
+      wait();
+      at += chunk.length;
+      if (size && at > size) { long = true; done(new Error(`download is longer than ${size} bytes`)); return; }
+      onBytes(at);
+      done(null, chunk);
+    } });
+    await pipeline(src, tap, out).catch((e) => { if (long) e.drop = true; throw e; });
+    return from > 0;
+  } catch (e) {
+    if (e.drop || disk) await discard(part); // a dropped or silent connection keeps its bytes for the next try
+    throw e;
+  } finally { clearTimeout(idle); }
 }
 
 /** The SHA-256 of a file on disk, or null if it isn't there. */
@@ -132,23 +187,39 @@ async function fetchInstaller(info, asset, sums) {
     // integrity (a whole, uncorrupted download), not authenticity: both files come from the same release
     if (await shaOf(to) !== want) { // an earlier launch may already have it
       await fsp.mkdir(path.dirname(to), { recursive: true });
+      // only the latest release is wanted: other versions' partials go (the ready one the button points at stays)
+      await sweep((n) => n === info.version || (!!file && n === path.basename(path.dirname(file))));
       let shown = 0;
-      const got = await download(asset.browser_download_url, to + '.part', (done) => {
+      const onBytes = (done) => {
         if (update?.state !== 'downloading' || Date.now() - shown < 250) return;
         shown = Date.now();
         publish({ ...update, done });
-      });
-      if (asset.size && got.size !== asset.size) throw new Error(`download was ${got.size} bytes, expected ${asset.size}`);
-      if (got.sha !== want) throw new Error(`checksum mismatch for ${asset.name}`);
-      await fsp.rename(to + '.part', to);
+      };
+      const part = to + '.part';
+      for (let clean = false; ; clean = true) { // an earlier try's bytes that don't check out start over, once
+        let resumed;
+        try { resumed = await download(asset.browser_download_url, part, want, asset.size, onBytes); } catch (e) {
+          if (e.retry && !clean) continue;
+          throw e;
+        }
+        // the whole file on disk, checked before it's ever offered or opened
+        const size = (await fsp.stat(part)).size;
+        const wrong = asset.size && size !== asset.size ? `download was ${size} bytes, expected ${asset.size}`
+          : await shaOf(part) !== want ? `checksum mismatch for ${asset.name}` : null;
+        if (!wrong) break;
+        await discard(part);
+        if (resumed && !clean) continue;
+        throw new Error(wrong);
+      }
+      await fsp.rm(part + '.json', { force: true });
+      await fsp.rename(part, to);
     }
     if (update?.state === 'installing') return; // an older one is going in now; this one waits for next launch
     file = to;
     publish({ ...info, state: 'ready' });
     void sweep((n) => n === info.version);
   } catch (e) {
-    console.error('[falcon] update download failed:', e.message); // the next check starts it over
-    fsp.rm(to + '.part', { force: true }).catch(() => {});
+    console.error('[falcon] update download failed:', e.message); // the next check continues or starts it over
     if (update?.state === 'downloading') publish(null);
   }
 }
