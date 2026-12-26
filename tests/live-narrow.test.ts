@@ -272,12 +272,14 @@ describe('random edits from three peers at once: exactly what the whole-doc way 
     vi.spyOn(performance, 'now').mockImplementation(() => clock++ - 1_699_999_000_000);
     const r = rng(seedN);
     const start = schema.node('doc', null, [...Array.from({ length: 14 }, (_, i) => P(i % 4 ? 'normal' : 'tag', `Paragraph ${i} with some words in it`)), table('s'), P('normal', 'After the table')]);
-    const worlds = [await world(start, [false, false, false]), await world(start, [true, true, true]), await world(start, [true, false, false])];
+    // each world its own nodes: the binding keeps a node-to-container map for every node object it has seen, shared by all
+    const own = () => schema.nodeFromJSON(start.toJSON());
+    const worlds = [await world(own(), [false, false, false]), await world(own(), [true, true, true]), await world(own(), [true, false, false])];
     const errors = worlds.map(() => [] as string[]);
     const check = (step: number, what: string) => {
       const [n, w, m] = worlds.map(snapshot);
       // which part differs, to replay a failing seed with SHOW=1
-      if (process.env.SHOW) for (const [i, x] of n.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${JSON.stringify(x[k]).slice(0, 600)}\n whole  ${JSON.stringify(w[i][k]).slice(0, 600)}\n`);
+      if (process.env.SHOW) for (const [i, x] of n.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) { const a = JSON.stringify(x[k]), z = JSON.stringify(w[i][k]); let q = 0; while (q < a.length && a[q] === z[q]) q++; process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${a.slice(Math.max(0, q - 300), q + 300)}\n whole  ${z.slice(Math.max(0, q - 300), q + 300)}\n`); }
       for (const [name, x] of [['all whole', w], ['one whole', m]] as const) expect(n, `seed ${seedN} step ${step} ${what}: narrow vs ${name}`).toEqual(x);
       expect(errors[0], `seed ${seedN} step ${step}: errors`).toEqual(errors[1]);
       expect(errors[2]).toEqual(errors[1]);
@@ -315,7 +317,7 @@ describe('random edits from three peers at once: exactly what the whole-doc way 
             await tick();
           } else if (op.kind === 'tick') await tick(5);
           else if (p.shown && !p.hold) run(p, op);
-        } catch (e) { errors[wi].push(`${step}: ${(e as Error).message}`); }
+        } catch (e) { errors[wi].push(`${step}: ${(e as Error).message ?? String(e)}`); }
       }
       for (const peers of worlds) await deliver(peers);
       for (const peers of worlds) for (const p of peers) p.hold = false;
