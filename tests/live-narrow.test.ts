@@ -42,8 +42,8 @@ function mount(b: Binding, doc: PMNode, name: string): Side {
   return { b, view, out };
 }
 async function pair(doc: PMNode, whole = false) {
-  const hb = newBinding(); hb.doc.setPeerId(1n); hb.whole = whole; seed(hb, doc);
-  const jb = newBinding(); jb.doc.setPeerId(2n); jb.whole = whole; jb.doc.import(hb.doc.export({ mode: 'snapshot' }));
+  const hb = newBinding(withPeer(1)); hb.whole = whole; seed(hb, doc);
+  const jb = newBinding(withPeer(2)); jb.whole = whole; jb.doc.import(hb.doc.export({ mode: 'snapshot' }));
   const A = mount(hb, doc, 'Avery'), B = mount(jb, docOf(jb)!, 'Blake');
   await tick();
   await flush(A, B);
@@ -58,11 +58,19 @@ async function flush(...s: Side[]) {
 /** The start of paragraph `i`'s text. */
 const at = (s: EditorState, i: number) => { let p = 1; for (let k = 0; k < i; k++) p += s.doc.child(k).nodeSize; return p; };
 
+const carets = (s: Side) => (s.view.state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith('loro-ephemeral-cursor$'))!.getState(s.view.state) as DecorationSet).find().length;
+
 describe('work per key', () => {
   /** Loro reads of one key typed by A (A's write) and of its arrival at B (B's rebuild and write-back). */
   async function reads(n: number, whole: boolean) {
     const { A, B } = await pair(docN(n), whole);
     const mid = n >> 1;
+    // each has the other's caret, as in a real session (placing carets read every top-level child too)
+    for (const s of [A, B]) s.view.hasFocus = () => true;
+    A.view.dispatch(A.view.state.tr.setSelection(TextSelection.create(A.view.state.doc, at(A.view.state, mid) + 3)));
+    B.view.dispatch(B.view.state.tr.setSelection(TextSelection.create(B.view.state.doc, at(B.view.state, mid + 3) + 1)));
+    B.b.presence.apply(A.b.presence.encodeAll()); A.b.presence.apply(B.b.presence.encodeAll());
+    await tick();
     // one key first, so both sides are in their steady state (the first edit after attaching can differ)
     A.view.dispatch(A.view.state.tr.insertText('w', at(A.view.state, mid) + 3));
     await flush(A, B);
@@ -78,6 +86,7 @@ describe('work per key', () => {
     await flush(A, B);
     expect(B.view.state.doc.eq(A.view.state.doc)).toBe(true);
     expect(B.view.state.doc.eq(docOf(B.b)!)).toBe(true);
+    expect(carets(B)).toBe(1); // A's caret is drawn
     return { local, remote };
   }
 
