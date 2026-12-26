@@ -55,7 +55,7 @@ function mount(s: Session, doc: PMNode) {
 function start(doc: PMNode, opts: { preview?: boolean; old?: boolean } = {}) {
   const make = opts.old ? released.host : host;
   let view: EditorView | undefined;
-  const s = make({ relay: ROOMS, doc: 'Econ DA', name: 'Avery', onChange: noop, ...(opts.preview !== false && !opts.old && { preview: () => view?.state.doc ?? null }) }, doc);
+  const s = make({ relay: ROOMS, doc: 'Econ DA', name: 'Avery', onChange: noop, ...(opts.preview !== false && !opts.old && { preview: true }) }, doc);
   open.push({ s });
   view = mount(s, doc);
   // the snapshot comes a moment after the preview, as over a real link (here it would land in the same millisecond)
@@ -262,7 +262,7 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     const A = start(d);
     await until(() => A.s.status.kind === 'live');
     let cView: EditorView | undefined;
-    const c = join({ relay: ROOMS, name: 'Casey', onChange: noop, preview: () => cView?.state.doc ?? null }, A.s.invite());
+    const c = join({ relay: ROOMS, name: 'Casey', onChange: noop, preview: true }, A.s.invite());
     open.push({ s: c });
     await c.ready;
     cView = mount(c, docOf(c.binding)!);
@@ -330,6 +330,27 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     const view = mount(s, docOf(s.binding)!);
     await until(() => s.status.kind === 'live', 12_000, 'live after the drop');
     expect(mm(view.state.doc)).toBe(mm(A.view.state.doc));
+  });
+
+  it('the connection drops after the whole preview came in: once it is back, a preview can show again', async () => {
+    const d = bigDoc(300);
+    const A = start(d);
+    await until(() => A.s.status.kind === 'live');
+    const o = A.s as unknown as { answerNow: (...a: unknown[]) => void }, now = o.answerNow.bind(A.s);
+    let first = true;
+    o.answerNow = (...a) => { if (first) { first = false; return; } now(...a); }; // the first answer is lost with the connection
+    const shown: number[] = [];
+    let dropped = -1;
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop, onPreview: (x) => { shown.push(x.childCount); if (shown.length === 2) { dropped = 2; drop(); } } }, A.s.invite());
+    // only the joiner's link drops: the host stays in the room, so the joiner asks it again once back (were both to drop, whoever
+    // came back first would decide whether there's anyone to ask, and a preview)
+    const drop = () => (s as unknown as { ws: { drop: () => void } }).ws.drop();
+    open.push({ s });
+    await s.ready;
+    mount(s, docOf(s.binding)!);
+    await until(() => s.status.kind === 'live', 12_000, 'live after the drop');
+    expect(dropped).toBe(2);
+    expect(shown.length).toBeGreaterThan(2); // the new round's previews were shown
   });
 
   it('a host with nothing to preview from (its tab not there) answers as before', async () => {

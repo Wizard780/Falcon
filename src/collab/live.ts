@@ -95,8 +95,9 @@ export type SessionOpts = { relay: string; room: string; key: Uint8Array; doc: s
   host?: boolean;
   /** how long an ask waits for its answer before trying the next peer (tests shorten it) */
   askWait?: number;
-  /** the doc as this peer's editor has it now, for a joiner's preview (null: none to give) */
-  preview?: () => PMNode | null;
+  /** this peer gives a joiner with nothing yet a preview, made from the session's own Loro doc: what the snapshot after it
+   *  holds, never a tab's doc (a tab can come to hold another file, private to this peer) */
+  preview?: boolean;
   /** a joiner shows this until ready (the top of the doc, then all of it); never called once Loro holds a doc */
   onPreview?: (doc: PMNode) => void };
 
@@ -342,6 +343,7 @@ export class LiveSession {
     this.meDirty = true;
     this.caretDirty = true;
     this.ask = { attempt: 0, timer: 0, peers: peers.length, longer: 0 };
+    this.previewBlocks = 0; // a new round of asking (joined, or back after a drop): a preview may show again
     if (peers.length) { this.set({ kind: 'syncing' }); this.sendAsk(); }
     else { this.sentAt = this.binding.doc.oplogVersion(); this.synced(); }
   }
@@ -487,7 +489,8 @@ export class LiveSession {
    */
   private answer(to: number, version: Uint8Array, wantsPreview = false) {
     const theirs = VersionVector.decode(version);
-    const view = wantsPreview && !theirs.length() && holdsDoc(this.binding) && canPreview() ? this.o.preview?.() : null;
+    let view: PMNode | null = null;
+    try { view = wantsPreview && this.o.preview && !theirs.length() && holdsDoc(this.binding) && canPreview() ? docOf(this.binding) : null; } catch { /* no preview */ }
     if (!view) { this.answerNow(to, theirs); return; }
     // only to whoever asked: should they leave and someone else get their slot meanwhile, it goes to nobody
     const who = this.names.get(to)?.peer, still = () => !!who && this.names.get(to)?.peer === who && !this.stopped;
