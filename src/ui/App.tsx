@@ -357,6 +357,9 @@ export function App() {
   const [docs, setDocs] = useState<OpenDoc[]>(() => [{ id: 1, meta: { name: 'Untitled' }, dirty: false, state: null, scroll: 0 }]);
   const [activeId, setActiveId] = useState(1);
   const activeRef = useRef(1);
+  // Functions in here read docsRef.current, never `docs`: every function made in one render shares that render's
+  // variables, so one reading `docs` made each kept hook (an effect last re-run at an open) hold that render's tab list,
+  // closed files' documents and all, until the next open (tests/close-frees.test.ts)
   const docsRef = useRef(docs);
   docsRef.current = docs;
   const active = docs.find((d) => d.id === activeId) ?? docs[0];
@@ -699,7 +702,7 @@ export function App() {
   useEffect(() => { if (viewRef.current) whenIdle(() => { backup(); }); }, [docs, activeId, speechId, backup]);
   // a file closed or another one shows: what it held (its old page, the import, the backup's copy) can go
   const shown = useRef('');
-  useEffect(() => { const k = `${activeId} ${docs.length}`; if (k !== shown.current) { shown.current = k; trimSoon(); } }, [docs.length, activeId]);
+  useEffect(() => { const k = `${activeId} ${docsRef.current.length}`; if (k !== shown.current) { shown.current = k; trimSoon(); } }, [docs.length, activeId]);
   // nothing clears the crash-recovery copy on the way out, so with it on these changes come back
   const unsavedFate = () => (pref(P.crashRecovery) ? "They won't be saved to the file, but Falcon brings them back next time it opens." : "They'll be lost.");
   // quitting or closing the window with unsaved docs: the page blocks it, the main process passes
@@ -1370,7 +1373,7 @@ export function App() {
   }, [switchTo]);
   // a doc opened, closed or switched to some other way under the switcher: its list is stale, so it closes
   useEffect(() => { if (swRef.current && swRef.current.ids[0] !== activeId) endSw(false); }, [activeId, endSw]);
-  useEffect(() => { if (swRef.current && swRef.current.ids.length !== docs.length) endSw(false); }, [docs.length, endSw]);
+  useEffect(() => { if (swRef.current && swRef.current.ids.length !== docsRef.current.length) endSw(false); }, [docs.length, endSw]);
   useEffect(() => {
     const up = (e: KeyboardEvent) => { const s = swRef.current; if (s && !s.mods.some((m) => e[m])) endSw(true); };
     const blur = () => endSw(false);
@@ -2205,7 +2208,7 @@ export function App() {
   const sections = useMemo((): OutlineSectionData[] | null => {
     if (!splitOn || !group) return null;
     return group.filter((id) => panes.current.has(id)).map((id) => {
-      const v = panes.current.get(id)!.view, focused = id === activeId, d = docs.find((x) => x.id === id);
+      const v = panes.current.get(id)!.view, focused = id === activeId, d = docsRef.current.find((x) => x.id === id);
       const items = outlineOf(v.state.doc), nums = outlineNumbers(v.state);
       return {
         active: id, name: tidy(d?.meta.name || 'Untitled'), focused, items, depth: paneDepth[id] ?? depth,
@@ -2246,7 +2249,7 @@ export function App() {
   const linkedFrom = view ? canGoBack(view.state) : false;
   const name = meta.name || 'Untitled';
   const docList = useMemo(
-    () => docs.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId })),
+    () => docsRef.current.map((d) => ({ id: d.id, name: d.meta.name || 'Untitled', path: d.meta.path, dirty: d.dirty, speech: d.id === speechId })),
     [docs, speechId],
   );
 
@@ -2331,9 +2334,9 @@ export function App() {
   const loadingPath = useRef(start.backup ? undefined : start.path);
   const reportRef = useRef(() => {});
   reportRef.current = () => {
-    const paths = docs.flatMap((d) => (d.meta.path ? [d.meta.path] : []));
+    const paths = docsRef.current.flatMap((d) => (d.meta.path ? [d.meta.path] : []));
     if (!bridge.reportWindow) { safeSet('falcon.session', JSON.stringify(paths)); return; }
-    bridge.reportWindow({ paths: loadingPath.current ? [loadingPath.current, ...paths] : paths, speech: docs.find((d) => d.id === speechId) ? docs.find((d) => d.id === speechId)!.meta.name || 'Speech' : null, unsaved: docs.filter((d) => d.dirty).map((d) => d.meta.name || 'Untitled') });
+    bridge.reportWindow({ paths: loadingPath.current ? [loadingPath.current, ...paths] : paths, speech: docsRef.current.find((d) => d.id === speechId) ? docsRef.current.find((d) => d.id === speechId)!.meta.name || 'Speech' : null, unsaved: docsRef.current.filter((d) => d.dirty).map((d) => d.meta.name || 'Untitled') });
   };
   useEffect(() => { if (hasView) reportRef.current(); }, [docs, speechId, hasView]);
   useEffect(() => bridge.onWindows?.((w) => {
@@ -2350,7 +2353,7 @@ export function App() {
   // Open files in new windows: every doc past the first moves to a window of its own, unsaved edits and all
   const spreading = !!bridge.openWindow && pref(P.fileWindows);
   useEffect(() => {
-    if (!spreading || !hasView || docs.length < 2) return;
+    if (!spreading || !hasView || docsRef.current.length < 2) return;
     if (panes.current.size) { setGroup(null); arrange(null, activeRef.current); return; } // comes back here once they've come apart
     const moved = new Set<number>();
     for (const d of docsRef.current) {
@@ -2381,7 +2384,7 @@ export function App() {
       }
       return;
     }
-    const ids = docs.map((d) => d.id), was = slotsRef.current;
+    const ids = docsRef.current.map((d) => d.id), was = slotsRef.current;
     const st = was.map((x) => x.filter((y) => ids.includes(y)));
     if (!st.some((x) => x.length) && groupRef.current && panes.current.size) groupRef.current.slice(0, 3).forEach((id, i) => st[i].push(id));
     const home = Math.max(0, st.findIndex((x) => x.includes(activeRef.current)));
@@ -2535,10 +2538,10 @@ export function App() {
         <div ref={splitBox} className="split" />
       </div>
       {splitOn && [...panes.current].map(([id, p]) => {
-        const d = docs.find((x) => x.id === id);
+        const d = docsRef.current.find((x) => x.id === id);
         if (!d) return null;
         const stack = slotsOn ? slots.find((x) => x[0] === id) : undefined, name = tidy(d.meta.name || 'Untitled');
-        return createPortal(<>{stack && stack.length > 1 && <SlotStack files={stack.map((x) => ({ id: x, name: tidy(docs.find((y) => y.id === x)?.meta.name || 'Untitled') }))} onPick={switchTo} onClose={closeDoc} />}
+        return createPortal(<>{stack && stack.length > 1 && <SlotStack files={stack.map((x) => ({ id: x, name: tidy(docsRef.current.find((y) => y.id === x)?.meta.name || 'Untitled') }))} onPick={switchTo} onClose={closeDoc} />}
           <span className="nm">{name}</span>{d.dirty && <i className="dot" aria-label="unsaved" />}{id === speechId && <i className="spk" aria-hidden="true">S</i>}
           {panes.current.size > 1 && <button className="pane-max" aria-pressed={maxed === id} title={titled(maxed === id ? 'Back to side by side' : 'Full screen this file', 'maxPane', maxed === id ? 'show the split again' : 'hide the other files for now')} aria-label={maxed === id ? 'Back to side by side' : `Full screen ${name}`} onClick={() => { focusPane(id); setMax(maxed === id ? null : id); }}><SvgIcon name={maxed === id ? 'shrink' : 'expand'} /></button>}
           {stack ? <button className="pane-x" title={titled('Close', 'close', 'close this file')} aria-label={`Close ${name}`} onClick={() => closeDoc(id)}><SvgIcon name="x" /></button>
@@ -2610,7 +2613,7 @@ export function App() {
         onSettings={() => { setSettingsPage('search'); setSettingsQuery(undefined); setSettingsOpen(true); }} />
       {sw?.shown && <Switcher sel={sw.sel} onHover={(i) => { if (swRef.current) setSw({ ...swRef.current, sel: i }); }} onPick={(i) => endSw(true, i)} onCancel={() => endSw(false)}
         docs={sw.ids.flatMap((id) => {
-          const d = docs.find((x) => x.id === id), doc = liveState(id)?.doc;
+          const d = docsRef.current.find((x) => x.id === id), doc = liveState(id)?.doc;
           return d && doc ? [{ id, name: d.meta.name || 'Untitled', dirty: d.dirty, doc, top: tops.current.get(id) ?? 0 }] : [];
         })} />}
       <CommandCenter open={ccOpen} onClose={closeCc} ctx={ccCtx} flash={flash} saveScroll={saveScroll} start={ccStart} />
@@ -2629,7 +2632,7 @@ export function App() {
       <SendCard label={sendLabel} onClose={closeSendCard} onSend={(c) => void sendCardTo(c)} onManage={() => { closeSendCard(); setShareTab('cards'); }} />
       <Confirm ask={ask} />
       {slotAsk && <SlotAsk name={tidy(slotAsk.name)} done={slotAsk.done}
-        slots={slots.map((x) => ({ top: x.length ? tidy(docs.find((d) => d.id === x[0])?.meta.name || 'Untitled') : null, under: Math.max(0, x.length - 1) }))} />}
+        slots={slots.map((x) => ({ top: x.length ? tidy(docsRef.current.find((d) => d.id === x[0])?.meta.name || 'Untitled') : null, under: Math.max(0, x.length - 1) }))} />}
       <SaveAs name={saveAsName} onSave={saveCopy} onClose={closeSaveAs} />
       <ComparePanel open={compareWith} onClose={closeCompare} readSelection={readSelection} />
       <NewSpeech open={speechAsk} onMake={makeSpeech} onClose={closeNewSpeech} />
