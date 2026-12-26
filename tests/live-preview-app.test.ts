@@ -178,6 +178,25 @@ async function previewShowing(bridge: Record<string, unknown> = {}, before?: (ap
   return { app, v, hidden, preview, sentText, sc };
 }
 
+describe('a dropped connection while the preview shows', { timeout: 20_000 }, () => {
+  it('the preview goes while the link is down, and shows again once it is back (they had not taken it away)', async () => {
+    let mine: { drop: () => void } | undefined;
+    const { app, preview } = await previewShowing({}, async () => {
+      // the joiner's socket: the one that asks (the host outside the App never does); the relay's own WebSocket by now
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (this: WebSocket, data: never) { if (typeof data !== 'string' && (data as Uint8Array)[0] === 2) mine = this as never; send.call(this, data); };
+      stops.push(() => { WebSocket.prototype.send = send; });
+    });
+    expect(preview()?.textContent).toContain('PUBLIC CARD');
+    expect(mine).toBeTruthy();
+    await app.act(() => mine!.drop(), 300);
+    expect(preview()).toBeNull();
+    const end = Date.now() + 5000;
+    while (!preview() && Date.now() < end) await app.act(() => {}, 100);
+    expect(preview()?.textContent).toContain('PUBLIC CARD');
+  });
+});
+
 describe('no preview goes up over something that has their keys and clicks', { timeout: 20_000 }, () => {
   it('joined from the Sharing dialog, which stays open: no preview, and its Close works on the first click', async () => {
     const { app, preview } = await previewShowing({}, async (a) => { await a.click(document.querySelector('.share-b') as HTMLElement); });
