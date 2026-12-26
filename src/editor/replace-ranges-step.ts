@@ -102,6 +102,18 @@ function eachBlock(doc: PMNode, ranges: readonly Range[], edit: (block: PMNode, 
   return at === ranges.length ? out : null;
 }
 
+/**
+ * Whether every range starts and ends between two of the doc's own blocks (whole paragraphs, Auto-Format's), so the
+ * doc can take them all the way a paragraph takes ranges of its text: the doc's content counts from position 0.
+ */
+function betweenBlocks(doc: PMNode, ranges: readonly Range[]) {
+  const cuts = cutsOf(ranges, 0, 0, ranges.length);
+  let c = 0;
+  doc.forEach((_, off) => { while (c < cuts.length && cuts[c] === off) c++; });
+  while (c < cuts.length && cuts[c] === doc.content.size) c++;
+  return c === cuts.length;
+}
+
 /** The nodes of `content` between each two cuts (sorted offsets), in one pass. */
 function pieces(content: Fragment, cuts: readonly number[]): PMNode[][] {
   let piece: PMNode[] = [], c = 0;
@@ -149,7 +161,7 @@ export class ReplaceRangesStep extends Step {
 
   apply(doc: PMNode) {
     let ok = this.parts.every((p) => !p.slice.openStart && !p.slice.openEnd);
-    const next = ok && eachBlock(doc, this.parts, (block, start, lo, hi) => {
+    const fill = (block: PMNode, start: number, lo: number, hi: number) => {
       const kept = pieces(block.content, cutsOf(this.parts, start, lo, hi)), nodes = kept[0];
       for (let i = lo; i < hi; i++) {
         this.parts[i].slice.content.forEach((n) => { nodes.push(n); });
@@ -158,7 +170,8 @@ export class ReplaceRangesStep extends Step {
       const content = Fragment.from(nodes);
       ok &&= block.type.validContent(content);
       return block.copy(content);
-    });
+    };
+    const next = ok && (eachBlock(doc, this.parts, fill) ?? (betweenBlocks(doc, this.parts) ? fill(doc, 0, 0, this.parts.length) : null));
     if (ok && next) return StepResult.ok(next);
     // an edit undo skips over split a paragraph inside one of the ranges: replace them one at a time
     for (let i = this.parts.length - 1; i >= 0; i--) {
@@ -174,11 +187,12 @@ export class ReplaceRangesStep extends Step {
 
   invert(doc: PMNode) {
     const old: Slice[] = [], share = sharer();
-    const whole = eachBlock(doc, this.parts, (block, start, lo, hi) => {
+    const keep = (block: PMNode, start: number, lo: number, hi: number) => {
       const cut = pieces(block.content, cutsOf(this.parts, start, lo, hi));
       for (let i = lo; i < hi; i++) old[i] = share(cut[(i - lo) * 2 + 1]);
       return block;
-    });
+    };
+    const whole = eachBlock(doc, this.parts, keep) ?? (betweenBlocks(doc, this.parts) ? keep(doc, 0, 0, this.parts.length) : null);
     let shift = 0;
     return new ReplaceRangesStep(this.parts.map((p, i) => {
       const from = p.from + shift;
@@ -264,10 +278,17 @@ export function replaceRanges(tr: Transaction, ranges: readonly Range[], text: s
     }
     return block;
   });
-  // The first match gets a plain step of its own, last: typing next to what the last step of an undo changed soon enough
-  // joins that undo, so typing by any other match would.
-  for (let i = parts.length; i > 1; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - perStep), i)));
-  if (parts.length) tr.step(parts[0]);
+  stepParts(tr, parts, perStep);
   // insertText leaves a caret where a selection ended in or at the end of what it replaced
   if (collapse && !tr.selection.empty) tr.setSelection(Selection.near(tr.selection.$to));
+}
+
+/**
+ * Puts sorted, non-overlapping `parts` (positions in `tr.doc`) in as few steps as hold them, with the same result and
+ * mapping as one ReplaceStep each from the last one back. The first part gets a plain step of its own, last: typing
+ * next to what the last step of an undo changed soon enough joins that undo, so typing by any other part would.
+ */
+export function stepParts(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP) {
+  for (let i = parts.length; i > 1; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - perStep), i)));
+  if (parts.length) tr.step(parts[0]);
 }
