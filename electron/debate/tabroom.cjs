@@ -2578,13 +2578,35 @@ function createTimeoutSignal(timeoutMs = FETCH_TIMEOUT_MS) {
 let tabroomQueue = Promise.resolve();
 let lastTabroomFetchAt = 0;
 
+// After a request times out or the connection fails, Tabroom requests fail at once for this long instead of
+// each waiting out its own timeout. The first request after it is a single probe through the normal queue.
+const TABROOM_COOLDOWN_MS = 30_000;
+let tabroomDownUntil = 0;
+
+function isNetworkError(err) {
+  if (!err) return false;
+  if (err.message === 'tabroom_unreachable') return true;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+  if (err.name === 'TypeError' && err.message === 'fetch failed') return true;
+  const code = String(err.code || err.cause?.code || '');
+  return /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|UND_ERR)/.test(code);
+}
+
+function noteTabroomFailure(err) {
+  if (isNetworkError(err) && err.message !== 'tabroom_unreachable') {
+    tabroomDownUntil = Date.now() + TABROOM_COOLDOWN_MS;
+  }
+}
+
 function resetTabroomQueue() {
   tabroomQueue = Promise.resolve();
   lastTabroomFetchAt = 0;
+  tabroomDownUntil = 0;
 }
 
 function enqueueTabroomFetch(fn, { minGapMs = 350 } = {}) {
   const run = tabroomQueue.then(async () => {
+    if (Date.now() < tabroomDownUntil) throw new Error('tabroom_unreachable');
     const gap = Math.max(0, minGapMs - (Date.now() - lastTabroomFetchAt));
     if (gap > 0) await delay(gap);
     lastTabroomFetchAt = Date.now();
@@ -2606,7 +2628,12 @@ async function fetchTabroomPage(
     if (cookies) headers.Cookie = cookies;
     const { signal, cleanup } = createTimeoutSignal(timeoutMs);
     try {
-      return await fetchImpl(url, { method: 'GET', headers, redirect: 'follow', signal });
+      const res = await fetchImpl(url, { method: 'GET', headers, redirect: 'follow', signal });
+      tabroomDownUntil = 0;
+      return res;
+    } catch (err) {
+      noteTabroomFailure(err);
+      throw err;
     } finally {
       cleanup();
     }
@@ -2678,7 +2705,7 @@ async function fetchJudgeParadigm(
     if (res.status === 401 || res.status === 403) throw new Error('login_expired');
     if (!res.ok) throw new Error(`tabroom_http_${res.status}`);
 
-    const html = await res.text();
+    const html = await res.text().catch((err) => { noteTabroomFailure(err); throw err; });
     const finalUrl = res.url || targetUrl;
     const parsed = parseParadigmHtml(html, finalUrl);
 
@@ -2796,7 +2823,7 @@ async function fetchTabroomHtmlChecked(url, { auth, fetchImpl = fetch, minGapMs 
   if (res.status === 429) throw new Error('rate_limited');
   if (res.status === 401 || res.status === 403) throw new Error('login_expired');
   if (!res.ok) throw new Error(`tabroom_http_${res.status}`);
-  const html = await res.text();
+  const html = await res.text().catch((err) => { noteTabroomFailure(err); throw err; });
   const finalUrl = res.url || url;
   return { html, finalUrl };
 }
@@ -3037,6 +3064,7 @@ async function resolveTeamDecisionsFromTabroom(
   const fetchedLifetimes = new Set();
   const fetchedEntries = new Set();
   let authRequired = false;
+  let unreachable = false;
   let checkedCount = 0;
 
   const opts = { auth, store, fetchImpl, minGapMs, retryBackoffMs, refresh };
@@ -3117,7 +3145,13 @@ async function resolveTeamDecisionsFromTabroom(
       if (err && err.message === 'rate_limited') {
         break;
       }
-      // Transient/missing tournament errors are non-fatal; leave those rounds unresolved (N/A)
+      // Timeout or dropped connection: say so, but go on. The cool-down makes every later uncached request fail
+      // at once, while tournaments whose pages are saved still resolve from the cache.
+      if (isNetworkError(err)) {
+        unreachable = true;
+        continue;
+      }
+      // Missing tournament or an error page is non-fatal; leave those rounds unresolved (N/A)
     }
   }
 
@@ -3129,7 +3163,8 @@ async function resolveTeamDecisionsFromTabroom(
 
   return {
     decisions,
-    tabroomChecked: !authRequired,
+    tabroomChecked: !authRequired && !unreachable,
+    tabroomUnreachable: unreachable,
     authRequired,
   };
 }
@@ -3380,6 +3415,7 @@ module.exports = {
   fetchEntryRecord,
   fetchLifetimeRecord,
   resolveTeamDecisionsFromTabroom,
+  TABROOM_COOLDOWN_MS,
   fetchTabroomPage,
   loginTabroom,
   openInteractiveTabroomLogin,
