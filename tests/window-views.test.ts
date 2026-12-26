@@ -579,7 +579,7 @@ describe('far paragraphs are empty placeholders', () => {
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
   });
 
-  it('draws about a screen\'s worth of tall paragraphs around the screen, not 48 of them; short ones still step by 48', () => {
+  it('draws a few screens of tall paragraphs around the screen, not 48 of them; shorter ones keep one screen and step by 48', () => {
     const sc = document.createElement('div');
     sc.className = 'f-scroll';
     document.body.append(sc);
@@ -600,13 +600,18 @@ describe('far paragraphs are empty placeholders', () => {
     try {
       off = 200 * tall + 1000; // a scrollbar drag or outline jump to the middle of card 200
       drawNear(v);
-      // the screen and a screen above and below it are card 200; 201 starts just past them
-      expect(drawn()).toEqual([200, 201]);
+      // tall blocks: three screens above and below (199..201), snapped to a step of the 3 blocks that holds
+      expect(drawn()).toEqual([198, 199, 200, 201, 202, 203]);
       // scrolling within the card redraws nothing
       const state = v.state;
       off += 500;
       drawNear(v);
       expect(v.state).toBe(state);
+      // 200 px paragraphs: 14 fill the one-screen margins, so they keep them: 195..209, snapped to steps of 14
+      tall = 200;
+      off = 200 * tall;
+      drawNear(v);
+      expect(drawn()).toEqual(Array.from({ length: 28 }, (_, i) => 182 + i));
       // short paragraphs: the margins hold far more than 48, so the range still snaps to 48
       tall = 20;
       off = 200 * tall;

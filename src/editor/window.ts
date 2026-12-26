@@ -30,6 +30,7 @@ const FIRST_CHARS = 30000; // ...or fewer, once they hold this much text (a few 
 const STEP = 48;
 const GROUP_MIN = 1000;
 const MARGIN = 1; // screens drawn above and below the visible one
+const TALL_SPAN = 6, TALL_MARGIN = 3; // ...or three, when no more than TALL_SPAN blocks fill those three screens
 
 const offsetCache = new WeakMap<PMNode, Int32Array>();
 
@@ -410,7 +411,15 @@ function nearRange(view: EditorView, sc: HTMLElement) {
     }
     return lo;
   };
-  const a = search(top, 'bottom'), end = search(bottom, 'top'), b = Math.min(count, end + 1);
+  let a = search(top, 'bottom'), end = search(bottom, 'top');
+  // blocks so tall that a few fill the margins (condensed cards: a paragraph of thousands of words each): draw three
+  // screens either side instead of one, so a scroll of a few screens at once (a fling, a fast wheel) still lands on drawn
+  // text. Anything shorter keeps the one-screen margin
+  if (!visible && end - a <= TALL_SPAN) {
+    a = search(box.top - box.height * TALL_MARGIN, 'bottom');
+    end = search(box.bottom + box.height * TALL_MARGIN, 'top');
+  }
+  const b = Math.min(count, end + 1);
   // In Read mode a single line can cross thousands of hidden paragraphs. Count only visible ones
   // when deciding how far to overscan and when to redraw. Move each edge independently so the
   // browser needn't repaint the screen between two groups of changed paragraphs.
