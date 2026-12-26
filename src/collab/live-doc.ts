@@ -334,6 +334,18 @@ function touched(trs: readonly Transaction[], doc: PMNode): [number, number][] {
 }
 
 /**
+ * `pm` is `loro`, the node built from Loro, but for marks on pictures, footnotes and line breaks: the binding keeps marks
+ * on text only, so Loro never has those (on main too; a tab switch there dropped them from the view).
+ */
+function asLoroHasIt(loro: PMNode, pm: PMNode): boolean {
+  if (loro === pm) return true;
+  if (pm.isText) return loro.eq(pm);
+  if (!loro.hasMarkup(pm.type, pm.attrs, pm.isInline ? loro.marks : pm.marks) || loro.childCount !== pm.childCount) return false;
+  for (let i = 0; i < pm.childCount; i++) if (!asLoroHasIt(loro.child(i), pm.child(i))) return false;
+  return true;
+}
+
+/**
  * Keeps the binding's Loro subscription only while its doc is in an editor. Plugin views are made when a state goes
  * into a view and destroyed when it leaves (a tab switch swaps states), so that is where to let go.
  *
@@ -349,18 +361,6 @@ function touched(trs: readonly Transaction[], doc: PMNode): [number, number][] {
  * that was kept up to date alongside. Anything else (a change nobody applied to the state, an older state, the first
  * time a doc goes in) takes the full rebuild. Returns the sync plugin to use in place of `sync`, and this one.
  */
-/**
- * `pm` is `loro`, the node built from Loro, but for marks on pictures, footnotes and line breaks: the binding keeps marks
- * on text only, so Loro never has those (on main too; a tab switch there dropped them from the view).
- */
-function asLoroHasIt(loro: PMNode, pm: PMNode): boolean {
-  if (loro === pm) return true;
-  if (pm.isText) return loro.eq(pm);
-  if (!loro.hasMarkup(pm.type, pm.attrs, pm.isInline ? loro.marks : pm.marks) || loro.childCount !== pm.childCount) return false;
-  for (let i = 0; i < pm.childCount; i++) if (!asLoroHasIt(loro.child(i), pm.child(i))) return false;
-  return true;
-}
-
 function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   // Whether this doc is as Loro has it, so an edit to it is safe to write into Loro. In an editor, not until the binding
   // has rebuilt it from Loro after the doc went in: until then it can be the one its tab held when it was put away,
