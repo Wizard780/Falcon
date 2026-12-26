@@ -694,7 +694,16 @@ describe('far paragraphs are empty placeholders', () => {
       // the next step comes 30 ms after that slow measure ended: still fast, so drawn ahead to the next 48 as main
       scrollTo(150 * tall + 1000);
       expect(drawn().at(-1)).toBe(191);
-    } finally { HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
+      // a step 150 ms after the last (a long frame mid-drag): still fast, and the narrow range doesn't come back meanwhile
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const tick = (ms: number) => { clock += ms; vi.advanceTimersByTime(ms); };
+      scrollTo(160 * tall + 1000);
+      tick(150);
+      scrollTo(170 * tall + 1000);
+      tick(200);
+      expect(drawn().at(-1)).toBe(191);
+      expect(drawn()[0] % 48).toBe(0);
+    } finally { vi.useRealTimers(); HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
 
   it('swapState puts another doc in, with the DOM selection let go of first', () => {

@@ -562,8 +562,9 @@ export const windowPlugin = new Plugin<Win>({
       const el = e.target instanceof Element ? e.target : document.scrollingElement;
       const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
       // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
-      // than FAST_MS, and the scroll that came meanwhile would read as a pause
-      const fast = h > 0 && Math.abs(y - lastY) >= h && performance.now() - lastT < FAST_MS;
+      // than FAST_MS, and the scroll that came meanwhile would read as a pause. A big step while still fast keeps it so
+      const t = performance.now();
+      const fast = h > 0 && Math.abs(y - lastY) >= h && (t - lastT < FAST_MS || t < fastUntil);
       if (fast) fastUntil = Infinity;
       measure();
       lastY = el?.scrollTop ?? y; lastT = performance.now();
