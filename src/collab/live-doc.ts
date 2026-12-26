@@ -384,6 +384,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
       ready = false;
       // the binding's attach gives it a new node map: until then the state's map is the stale one it came in with
       let mapped: unknown = loroSyncPluginKey.getState(view.state)?.mapping, sub: (() => void) | null = null, last = view.state;
+      let redraw: ReturnType<typeof setTimeout> | undefined; // a tab switch keeps the view: the timeout must go with this doc
       const attach = () => {
         // the binding's own listener goes, and Falcon's takes its place (listen, below)
         sub?.();
@@ -396,7 +397,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
         b.shown?.(true, null);
         // the others' carets drawn again (they moved, or left, while the tab was away: the plugin wasn't listening), and
         // this peer's own sent again, as the binding's attach did by dispatching
-        setTimeout(() => { if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta(CARETS, { presenceUpdated: true })); }, 0);
+        redraw = setTimeout(() => { if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta(CARETS, { presenceUpdated: true })); }, 0);
       }
       return {
         update: () => {
@@ -412,6 +413,7 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
         },
         // view.state is the incoming doc by now: everything here comes from what update saw
         destroy: () => {
+          clearTimeout(redraw);
           sub?.();
           sub = null;
           b.presence.setLocal({}); // not in an editor: no caret to show the others

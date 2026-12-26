@@ -218,6 +218,23 @@ describe('a live doc shown again', () => {
     expect(carets()).toBe(0);
   });
 
+  it('switched away again before the quick return finished: nothing lands on the next tab', async () => {
+    const { A, B } = await pair(doc0(10));
+    away(B);
+    back(B); // the quick way: its caret redraw waits on a timeout
+    const next = B.other;
+    swapState(B.view, next); // away again before that timeout runs
+    const dispatched = vi.spyOn(B.view, 'dispatch');
+    await tick();
+    await tick();
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(B.view.state).toBe(next); // untouched
+    back(B);
+    await tick();
+    await flush(A, B);
+    same(A, B);
+  });
+
   it('an older state of the doc shown again (not the one Loro matched) takes the rebuild', async () => {
     const { A, B } = await pair(doc0(10));
     const old = B.view.state;
