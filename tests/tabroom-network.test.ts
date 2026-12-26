@@ -203,6 +203,22 @@ describe('Tabroom lookups when Tabroom does not answer', () => {
     expect(after.decisions.g4).toEqual(expect.objectContaining({ outcome: 'W' }));
   });
 
+  it('during the cool-down, a saved paradigm is still shown, as on main', async () => {
+    const mem = new Map<string, unknown>();
+    const store = {
+      getCache: async (b: string, k: string) => (mem.has(`${b}:${k}`) ? mem.get(`${b}:${k}`) : null),
+      setCache: async (b: string, k: string, v: unknown) => void mem.set(`${b}:${k}`, v),
+    };
+    const saved = await fetchJudgeParadigm({ name: 'Jane Smith' }, { ...opts(), store });
+    expect(saved.cached).toBe(false);
+    modeFor = () => 'blackhole';
+    await resolveTeamDecisionsFromTabroom(query, opts());
+    const n = requests.length;
+    const again = await fetchJudgeParadigm({ name: 'Jane Smith' }, { ...opts(), store });
+    expect(again.cached).toBe(true);
+    expect(requests).toHaveLength(n);
+  });
+
   it('a probe that fails starts another cool-down without a burst of retries', async () => {
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -314,48 +330,152 @@ describe('saved Tabroom results when Tabroom stops answering', () => {
 });
 
 describe('openCaselist team cache after a failed request', () => {
-  function makeStore() {
-    const mem = new Map<string, unknown>();
-    return {
-      getCache: async (b: string, k: string) => (mem.has(`${b}:${k}`) ? mem.get(`${b}:${k}`) : null),
-      setCache: async (b: string, k: string, v: unknown) => void mem.set(`${b}:${k}`, v),
-      mem,
-    };
-  }
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const round = { round_id: 1, tournament: 'TOC', round: '1', side: 'A', opponent: 'X', judge: 'J' };
   const cite = { cite_id: 2, round_id: 1, title: '1AC', cites: 'Smith 24', side: 'A' };
 
-  for (const part of ['rounds', 'cites'] as const) {
-    it(`does not cache an empty ${part} list when the ${part} request was dropped`, async () => {
-      const store = makeStore();
-      let dropped = true;
-      const fetchImpl = vi.fn(async (url: string) => {
-        if (url.endsWith('/rounds')) {
-          if (part === 'rounds' && dropped) throw new TypeError('fetch failed');
-          return json([round]);
-        }
-        if (url.endsWith('/cites')) {
-          if (part === 'cites' && dropped) throw new TypeError('fetch failed');
-          return json([cite]);
-        }
-        return json({ name: 'ErCh', notes: '' });
+  // Same as the team bucket in store.cjs: entries expire after 5 minutes.
+  function ttlStore() {
+    const mem = new Map<string, { v: unknown; until: number }>();
+    return {
+      getCache: async (b: string, k: string) => {
+        const e = mem.get(`${b}:${k}`);
+        return e && Date.now() < e.until ? e.v : null;
+      },
+      setCache: async (b: string, k: string, v: unknown, ttl?: number) =>
+        void mem.set(`${b}:${k}`, { v, until: Date.now() + (Number.isFinite(ttl) ? (ttl as number) : 5 * 60_000) }),
+    };
+  }
+  type Part = 'team' | 'rounds' | 'cites';
+  const PARTS: Part[] = ['team', 'rounds', 'cites'];
+  const subsets: Part[][] = [[], ['team'], ['rounds'], ['cites'], ['team', 'rounds'], ['team', 'cites'], ['rounds', 'cites'], PARTS];
+  const view = (r: { notes: string; rounds: Array<{ judge: string }>; cites: Array<{ title: string }> }) => ({
+    team: r.notes,
+    rounds: r.rounds.map((x) => x.judge),
+    cites: r.cites.map((x) => x.title),
+  });
+  const valueOf = (part: Part, ver: 'old' | 'new') =>
+    part === 'team' ? `${ver} notes` : part === 'rounds' ? [ver] : [`${ver} cite`];
+  const emptyOf = (part: Part) => (part === 'team' ? '' : []);
+
+  for (const warm of [false, true]) {
+    for (const failed of subsets) {
+      it(`${warm ? 'warm' : 'cold'} cache, ${failed.join('+') || 'nothing'} dropped: keeps what arrived and what was saved`, async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const store = ttlStore();
+        let ver: 'old' | 'new' = 'old';
+        let down: Part[] = [];
+        const fetchImpl = async (url: string) => {
+          const part: Part = url.endsWith('/rounds') ? 'rounds' : url.endsWith('/cites') ? 'cites' : 'team';
+          if (down.includes(part)) throw new TypeError('fetch failed');
+          if (part === 'rounds') return json([{ ...round, judge: ver }]);
+          if (part === 'cites') return json([{ ...cite, title: `${ver} cite` }]);
+          return json({ name: 'AB', notes: `${ver} notes` });
+        };
+        const open = async (refresh = false) => view(await getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl, refresh }));
+
+        if (warm) await open();
+        now += 1000;
+        ver = 'new';
+        down = failed;
+        const first = await open(warm);
+        // Arrived parts are new. A dropped part keeps the saved value if there was one, else it is empty, as on main.
+        const expected = Object.fromEntries(
+          PARTS.map((p) => [p, failed.includes(p) ? (warm ? valueOf(p, 'old') : emptyOf(p)) : valueOf(p, 'new')]),
+        );
+        expect(first).toEqual(expected);
+
+        // Reopen with the network down: never less than what the refresh showed (main shows the same or less).
+        down = PARTS;
+        now += 1000;
+        expect(await open()).toEqual(expected);
+
+        // A minute later, still down: still shown from the cache.
+        now += 61_000;
+        expect(await open()).toEqual(expected);
+
+        // Network back once the saved team expires (5 minutes, as on main): everything is new.
+        down = [];
+        now += 5 * 60_000;
+        expect(await open()).toEqual(Object.fromEntries(PARTS.map((p) => [p, valueOf(p, 'new')])));
       });
-      const first = await getTeam('tok', 'hspf26', 'HM', 'ErCh', { store, fetchImpl });
-      expect(first[part]).toHaveLength(0);
-      dropped = false;
-      const second = await getTeam('tok', 'hspf26', 'HM', 'ErCh', { store, fetchImpl });
-      expect(second[part]).toHaveLength(1);
-      // Once everything arrived it is cached again: a third open sends nothing.
-      const calls = fetchImpl.mock.calls.length;
-      await getTeam('tok', 'hspf26', 'HM', 'ErCh', { store, fetchImpl });
-      expect(fetchImpl.mock.calls.length).toBe(calls);
-    });
+    }
   }
 
+  it('an empty answer from a dropped request never replaces a saved list, even on refresh', async () => {
+    const store = ttlStore();
+    let drop = false;
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith('/cites')) {
+        if (drop) throw new TypeError('fetch failed');
+        return json([cite]);
+      }
+      if (url.endsWith('/rounds')) return json([round]);
+      return json({ name: 'AB', notes: 'n' });
+    };
+    await getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl });
+    drop = true;
+    const res = await getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl, refresh: true });
+    expect(res.cites).toHaveLength(1);
+    const again = await getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl });
+    expect(again.cites).toHaveLength(1);
+  });
+
+  it('a dropped team request with empty saved notes still shows the notes from the team list, as on main', async () => {
+    const store = ttlStore();
+    let drop = false;
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith('/rounds')) return json([round]);
+      if (url.endsWith('/cites')) return json([cite]);
+      if (drop) throw new TypeError('fetch failed');
+      return json({ name: 'AB', notes: '' });
+    };
+    await getTeam('tok', 'hspf26', 'HM', 'AB', { store, fetchImpl });
+    drop = true;
+    const res = await getTeam('tok', 'hspf26', 'HM', 'AB', {
+      store,
+      fetchImpl,
+      refresh: true,
+      fallbackTeam: { name: 'AB', notes: 'Email chain: ab@example.com' },
+    });
+    expect(res.notes).toBe('Email chain: ab@example.com');
+  });
+
+  it('library sync does not count saved lists that did not arrive this time as enriched, as on main', async () => {
+    const { syncRecentAndOpenEv } = caselist;
+    const mem = new Map<string, unknown>();
+    const store = {
+      getCache: async (b: string, k: string) => (mem.has(`${b}:${k}`) ? mem.get(`${b}:${k}`) : null),
+      setCache: async (b: string, k: string, v: unknown) => void mem.set(`${b}:${k}`, v),
+      upsertLocalEntries: async () => ({ total: 0 }),
+    };
+    let drop = false;
+    const teamBase = '/caselists/hspf26/schools/Cranbrook/teams/FoZh';
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith('/caselists/hspf26/recent')) {
+        return json([{ round_id: 1, tournament: 'TOC', round: '1', side: 'A', opponent: 'X', school_name: 'Cranbrook', team_name: 'FoZh', updated_at: '2026-12-18T12:00:00Z' }]);
+      }
+      if (url.endsWith(`${teamBase}/rounds`) || url.endsWith(`${teamBase}/cites`)) {
+        if (drop) throw new TypeError('fetch failed');
+        return json(url.endsWith('/rounds') ? [round] : [cite]);
+      }
+      if (url.endsWith(teamBase)) return json({ name: 'FoZh', notes: '' });
+      return json([]);
+    };
+    // Saved earlier; then a refresh where rounds and cites dropped keeps the saved lists.
+    await getTeam('tok', 'hspf26', 'Cranbrook', 'FoZh', { store, fetchImpl });
+    drop = true;
+    const refreshed = await getTeam('tok', 'hspf26', 'Cranbrook', 'FoZh', { store, fetchImpl, refresh: true });
+    expect(refreshed.rounds).toHaveLength(1);
+    const res = await syncRecentAndOpenEv('tok', { caselists: ['hspf26'] }, { store, fetchImpl });
+    expect(res.enrichedTeams).toBe(0);
+    expect(await store.getCache('meta', 'enriched:hspf26/cranbrook/fozh')).toBeNull();
+  });
+
   it('still caches a team whose rounds list the server answered with 404, as today', async () => {
-    const store = makeStore();
+    const store = ttlStore();
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith('/rounds')) return json({ message: 'Not found' }, 404);
       if (url.endsWith('/cites')) return json([cite]);

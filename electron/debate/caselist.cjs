@@ -1322,12 +1322,12 @@ async function getTeam(
   }
 
   const base = `/caselists/${encodeURIComponent(c)}/schools/${encodeURIComponent(s)}/teams/${encodeURIComponent(t)}`;
-  // Only a real answer from the server may be cached. A timeout, dropped connection or server error is not
-  // one, so the next open asks again instead of showing an empty list for the cache's lifetime.
-  let lost = false;
-  const catchNonAuth = (fallback) => (err) => {
+  // A timeout, dropped connection, rate limit or server error is not an answer: its empty fallback must not
+  // replace a saved value. When and how long the team is saved is unchanged.
+  const lost = { team: false, rounds: false, cites: false };
+  const catchNonAuth = (part, fallback) => (err) => {
     if (err && (err.message === 'login_expired' || err.message === 'not_logged_in')) throw err;
-    if (!/^caselist_http_4(?!29)\d\d$/.test(err?.message || '')) lost = true;
+    if (!/^caselist_http_4(?!29)\d\d$/.test(err?.message || '')) lost[part] = true;
     return fallback;
   };
 
@@ -1338,13 +1338,13 @@ async function getTeam(
   const [rawTeam, rawRounds, rawCites] = await Promise.all([
     caselistJson(token, base, { fetchImpl })
       .then((res) => { teamOk = true; return res; })
-      .catch(catchNonAuth(null)),
+      .catch(catchNonAuth('team', null)),
     caselistJson(token, `${base}/rounds`, { fetchImpl })
       .then((res) => { roundsOk = true; return res; })
-      .catch(catchNonAuth([])),
+      .catch(catchNonAuth('rounds', [])),
     caselistJson(token, `${base}/cites`, { fetchImpl })
       .then((res) => { citesOk = true; return res; })
-      .catch(catchNonAuth([])),
+      .catch(catchNonAuth('cites', [])),
   ]);
 
   const rawTeamObj = rawTeam && typeof rawTeam === 'object' && !Array.isArray(rawTeam) ? rawTeam : null;
@@ -1443,7 +1443,24 @@ async function getTeam(
     cites: citesList,
   };
 
-  if ((teamOk || roundsOk || citesOk) && !lost && store && typeof store.setCache === 'function') {
+  const anyLost = lost.team || lost.rounds || lost.cites;
+  if (anyLost && store && typeof store.getCache === 'function') {
+    const prev = await store.getCache('team', cacheKey).catch(() => null);
+    if (prev && typeof prev === 'object') {
+      // Saved team details win unless they are empty and main's fallback (the school's team list) has notes.
+      if (lost.team && (prev.notes || !result.notes)) {
+        result.notes = prev.notes;
+        result.teamInfo = prev.teamInfo;
+      }
+      const kept = [];
+      if (lost.rounds && Array.isArray(prev.rounds)) { result.rounds = prev.rounds; kept.push('rounds'); }
+      if (lost.cites && Array.isArray(prev.cites)) { result.cites = prev.cites; kept.push('cites'); }
+      // Library sync counts only lists that arrived now, as on main.
+      if (kept.length) result.keptFromCache = kept;
+    }
+  }
+
+  if ((teamOk || roundsOk || citesOk) && store && typeof store.setCache === 'function') {
     await store.setCache('team', cacheKey, result);
   }
 
@@ -1672,7 +1689,8 @@ async function syncRecentAndOpenEv(
       if (rateBuckets.api.remaining <= MIN_API_REMAINING_FOR_ENRICH) return;
       try {
         const res = await getTeam(token, tm.caselist, tm.school, tm.team, { store, fetchImpl });
-        if ((res.rounds && res.rounds.length > 0) || (res.cites && res.cites.length > 0)) {
+        const arrived = (k) => !(res.keptFromCache || []).includes(k) && res[k] && res[k].length > 0;
+        if (arrived('rounds') || arrived('cites')) {
           enrichedTeams++;
           if (typeof store.setCache === 'function') {
             await store.setCache('meta', tm.metaKey, Date.now(), TEAM_ENRICH_TTL_MS);
