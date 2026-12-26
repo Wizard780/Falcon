@@ -215,7 +215,8 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     priv.answer(7, new VersionVector(null).encode(), true);
     priv.names.set(7, { peer: '43' }); // someone else in that slot now
     await sleep(300);
-    expect(tags).toEqual([]);
+    // no preview (9) and no answer (it always carries T_VERSION, 3); a presence beat of its own may go out meanwhile
+    expect(tags.filter((t) => t.includes(9) || t.includes(3))).toEqual([]);
   });
 
   it('the live doc coming in before the preview is ready: the preview is not shown', async () => {
