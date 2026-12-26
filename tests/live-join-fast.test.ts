@@ -2,7 +2,7 @@
 // first import go in before the undo manager listens, and the node map made then is the one the editor keeps. Each of
 // these is checked by what it costs (Loro text reads, the order things happen in) and by what must not change: the same
 // doc on both sides, undo that never takes out the doc someone started or joined with, rejoining and reconnecting.
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -31,6 +31,8 @@ async function until(ok: () => boolean, ms = 6000, what = 'condition') {
 }
 
 let reads = 0; // LoroText.toDelta calls: each is one paragraph's text read out of Loro
+const real = { toDelta: LoroText.prototype.toDelta, import: LoroDoc.prototype.import, commit: LoroDoc.prototype.commit };
+afterAll(() => { Object.assign(LoroText.prototype, { toDelta: real.toDelta }); Object.assign(LoroDoc.prototype, { import: real.import, commit: real.commit }); });
 beforeAll(() => {
   Object.assign(document, { elementFromPoint: () => null });
   const zero = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) };
@@ -174,6 +176,38 @@ describe('joining and starting a live session', { timeout: 30_000 }, () => {
     expect(could).toBe(true);
     undoAll(B.view);
     expect(B.view.state.doc.textContent).toBe('Cardbody textafter');
+  });
+
+  it("a joiner on a doc with a table has no undo step after joining and sends nothing for it (before, the attach wrote a step of no-op deletes)", async () => {
+    const cell = (t: string) => schema.nodes.table_cell.create(null, P('normal', t));
+    const A = start('Avery', schema.node('doc', null, [P('tag', 'Card'), schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('a'), cell('b')])]), P('normal', 'after')]));
+    await until(() => A.s.status.kind === 'live');
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop }, A.s.invite());
+    open.push({ s });
+    await s.ready;
+    const sent = s.sent;
+    const view = mount(s, docOf(s.binding)!);
+    await sleep(1000); // past an edit frame and a caret frame
+    expect(s.binding.undo.canUndo()).toBe(false);
+    expect(undoAll(view)).toBe(0);
+    expect(s.sent - sent).toBeLessThanOrEqual(1); // its caret and name only
+    expect(mm(view)).toBe(mm(A.view));
+  });
+
+  it("a node a modified Falcon named wrongly, inside a table cell, shows on neither side (it now stays in Loro unseen, where the join used to delete it)", async () => {
+    const cell = (t: string) => schema.nodes.table_cell.create(null, P('normal', t));
+    const A = start('Avery', schema.node('doc', null, [P('tag', 'Card'), schema.nodes.table.create(null, [schema.nodes.table_row.create(null, [cell('a'), cell('b')])]), P('normal', 'after')]));
+    await until(() => A.s.status.kind === 'live');
+    const kids = (m: LoroMap) => m.get('children') as { get(i: number): LoroMap; insertContainer(i: number, c: LoroMap): LoroMap };
+    const c0 = kids(kids(kids(A.s.binding.doc.getMap('doc') as unknown as LoroMap).get(1)).get(0)).get(0);
+    kids(c0).insertContainer(1, new LoroMap()).set('nodeName', 'mystery');
+    A.s.binding.doc.commit();
+    await sleep(300);
+    const B = await enter('Blake', A.s);
+    await sleep(600);
+    expect(mm(B.view)).toBe(mm(A.view));
+    caret(B.view, 'a'); type(B.view, 'typed in the cell ');
+    await until(() => mm(A.view) === mm(B.view) && mm(A.view).includes('typed in the cell'), 6000, 'an edit in that cell converges');
   });
 
   it('pictures and line breaks with marks: host and joiner end up with the same doc', async () => {
