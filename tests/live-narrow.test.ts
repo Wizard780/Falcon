@@ -258,74 +258,74 @@ function run(p: Peer, op: Op) {
   }
 }
 
-describe('random edits from three peers at once: exactly what the whole-doc way does', () => {
-  // three worlds, the same steps: every peer narrow; every peer the whole-doc way (as before); one peer the whole-doc way
-  // (still on the release before) with two narrow. After every step all hold the same docs, the same Loro docs at the
-  // same versions (so the same ops, and the same undo steps) and the same carets.
-  const seeds = process.env.LIVE_NARROW_SEEDS ? process.env.LIVE_NARROW_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 10 }, (_, i) => i + 1);
-  const KINDS = ['type', 'type', 'type', 'type', 'del', 'mark', 'mark', 'split', 'join', 'move', 'delblock', 'table', 'cell', 'row', 'pic', 'paste', 'bulk', 'replaceAll', 'undo', 'undo', 'redo', 'caret', 'caret', 'drop', 'hold', 'switch', 'damage', 'late', 'tick'];
-  for (const seedN of seeds) it(`seed ${seedN}`, async () => {
-    let clock = 1_700_000_000_000;
-    // a clock that moves a millisecond each time it's read: caret updates keep their order, and a step's edits stay one
-    // undo step (far under 500 ms apart) while each step starts a new one
-    vi.spyOn(Date, 'now').mockImplementation(() => clock++);
-    vi.spyOn(performance, 'now').mockImplementation(() => clock++ - 1_699_999_000_000);
-    const r = rng(seedN);
-    const start = schema.node('doc', null, [...Array.from({ length: 14 }, (_, i) => P(i % 4 ? 'normal' : 'tag', `Paragraph ${i} with some words in it`)), table('s'), P('normal', 'After the table')]);
-    // each world its own nodes: the binding keeps a node-to-container map for every node object it has seen, shared by all
-    const own = () => schema.nodeFromJSON(start.toJSON());
-    const worlds = [await world(own(), [false, false, false]), await world(own(), [true, true, true]), await world(own(), [true, false, false])];
-    const errors = worlds.map(() => [] as string[]);
-    const check = (step: number, what: string) => {
-      const [n, w, m] = worlds.map(snapshot);
-      // which part differs, to replay a failing seed with SHOW=1
-      if (process.env.SHOW) for (const [i, x] of n.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) { const a = JSON.stringify(x[k]), z = JSON.stringify(w[i][k]); let q = 0; while (q < a.length && a[q] === z[q]) q++; process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${a.slice(Math.max(0, q - 300), q + 300)}\n whole  ${z.slice(Math.max(0, q - 300), q + 300)}\n`); }
-      for (const [name, x] of [['all whole', w], ['one whole', m]] as const) expect(n, `seed ${seedN} step ${step} ${what}: narrow vs ${name}`).toEqual(x);
-      expect(errors[0], `seed ${seedN} step ${step}: errors`).toEqual(errors[1]);
-      expect(errors[2]).toEqual(errors[1]);
-    };
-    for (let step = 0; step < 45; step++) {
-      clock += 100_000; // every step its own undo step
-      const op: Op = { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * 3), f: [r(), r(), r(), r()] };
-      for (const [wi, peers] of worlds.entries()) {
-        const p = peers[op.peer];
-        try {
-          if (op.kind === 'drop') p.online = !p.online;
-          else if (op.kind === 'hold') p.hold = true;
-          else if (op.kind === 'switch') {
-            const q = peers[1];
-            if (q.shown) { swapState(q.view, q.other); q.shown = false; } else {
-              swapState(q.view, q.stored!); q.shown = true;
-            }
-          }
-          else if (op.kind === 'damage') {
-            // another Falcon writes a node nobody can build: at the top level, or inside a paragraph
-            const H = new LoroDoc(); H.setPeerId(90n + BigInt(step)); H.import(peers[0].b.doc.export({ mode: 'snapshot' }));
-            const kids = H.getMap('doc').get('children') as unknown as LoroList;
-            const target = op.f[2] < 0.5 ? kids : ((kids.get(Math.floor(op.f[3] * kids.length)) as unknown as { get(k: string): unknown }).get('children') as LoroList);
-            target.insertContainer(0, new LoroMap()).set('nodeName', 42);
-            H.commit();
-            const u = H.export({ mode: 'update', from: peers[0].b.doc.oplogVersion() });
-            peers[0].out.push(u);
-            peers[0].b.doc.import(u);
-          } else if (op.kind === 'late') {
-            // the third peer leaves for good, and a new one joins late from the host's snapshot
-            const old = peers[2]; old.online = false; old.off?.(); old.view.destroy();
-            const b = newBinding(withPeer(20 + step)); b.whole = wi === 1;
-            b.doc.import(peers[0].b.doc.export({ mode: 'snapshot' }));
-            peers[2] = attach(b, docOf(b)!, 'Late');
-            await tick();
-          } else if (op.kind === 'tick') await tick(5);
-          else if (p.shown && !p.hold) run(p, op);
-        } catch (e) { errors[wi].push(`${step}: ${(e as Error).message ?? String(e)}`); }
-      }
-      for (const peers of worlds) await deliver(peers);
-      for (const peers of worlds) for (const p of peers) p.hold = false;
-      check(step, `${op.kind} by ${op.peer}`);
+/**
+ * Worlds that take the same steps with the same peer ids: every peer narrow; every peer the whole-doc way (as before); and
+ * the host the whole-doc way (still on the release before) with the rest narrow. `check` holds them to the same docs, the
+ * same Loro docs at the same versions (so the same ops, and the same undo steps) and the same carets.
+ */
+async function trio(n: number, label: string) {
+  let clock = 1_700_000_000_000;
+  // a clock that moves a millisecond each time it's read: caret updates keep their order, and a step's edits stay one
+  // undo step (far under 500 ms apart) while each step starts a new one
+  vi.spyOn(Date, 'now').mockImplementation(() => clock++);
+  vi.spyOn(performance, 'now').mockImplementation(() => clock++ - 1_699_999_000_000);
+  const start = schema.node('doc', null, [...Array.from({ length: 14 }, (_, i) => P(i % 4 ? 'normal' : 'tag', `Paragraph ${i} with some words in it`)), table('s'), P('normal', 'After the table')]);
+  // each world its own nodes: the binding keeps a node-to-container map for every node object it has seen, shared by all
+  const own = () => schema.nodeFromJSON(start.toJSON());
+  const modes = [Array(n).fill(false), Array(n).fill(true), [true, ...Array(n - 1).fill(false)]];
+  const worlds: Peer[][] = [];
+  for (const m of modes) worlds.push(await world(own(), m));
+  const errors = worlds.map(() => [] as string[]);
+  const until = new Map<Peer, number>(); // how long a peer keeps turning remote changes away
+  const check = (step: number, what: string) => {
+    const [a, w, m] = worlds.map(snapshot);
+    // which part differs, to replay a failing seed with SHOW=1
+    if (process.env.SHOW) for (const [i, x] of a.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) { const y = JSON.stringify(x[k]), z = JSON.stringify(w[i][k]); let q = 0; while (q < y.length && y[q] === z[q]) q++; process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${y.slice(Math.max(0, q - 300), q + 300)}\n whole  ${z.slice(Math.max(0, q - 300), q + 300)}\n`); }
+    for (const [name, x] of [['all whole', w], ['one whole', m]] as const) expect(a, `${label} step ${step} ${what}: narrow vs ${name}`).toEqual(x);
+    expect(errors[0], `${label} step ${step}: errors`).toEqual(errors[1]);
+    expect(errors[2]).toEqual(errors[1]);
+  };
+  /** One step in every world, delivered, then checked. */
+  const act = async (step: number, op: Op) => {
+    clock += 100_000; // every step its own undo step
+    for (const [wi, peers] of worlds.entries()) {
+      const p = peers[op.peer];
+      try {
+        if (op.kind === 'drop') p.online = !p.online;
+        else if (op.kind === 'hold') { p.hold = true; until.set(p, step + 1 + Math.floor(op.f[0] * 2)); } // through the next step or two
+        else if (op.kind === 'unhold') { p.hold = false; until.delete(p); }
+        else if (op.kind === 'switch') {
+          const q = peers[1];
+          if (q.shown) { swapState(q.view, q.other); q.shown = false; } else { swapState(q.view, q.stored!); q.shown = true; }
+        } else if (op.kind === 'damage') {
+          // another Falcon writes a node nobody can build: at the top level, or inside a paragraph
+          const H = new LoroDoc(); H.setPeerId(90n + BigInt(step)); H.import(peers[0].b.doc.export({ mode: 'snapshot' }));
+          const kids = H.getMap('doc').get('children') as unknown as LoroList;
+          const target = op.f[2] < 0.5 ? kids : ((kids.get(Math.floor(op.f[3] * kids.length)) as unknown as { get(k: string): unknown }).get('children') as LoroList);
+          target.insertContainer(0, new LoroMap()).set('nodeName', 42);
+          H.commit();
+          const u = H.export({ mode: 'update', from: peers[0].b.doc.oplogVersion() });
+          peers[0].out.push(u);
+          peers[0].b.doc.import(u);
+        } else if (op.kind === 'late') {
+          // the last peer leaves for good, and a new one joins late from the host's snapshot
+          const k = peers.length - 1, old = peers[k]; old.online = false; old.off?.(); old.view.destroy();
+          const b = newBinding(withPeer(20 + step)); b.whole = modes[wi][k];
+          b.doc.import(peers[0].b.doc.export({ mode: 'snapshot' }));
+          peers[k] = attach(b, docOf(b)!, 'Late');
+          await tick();
+        } else if (op.kind === 'tick') await tick(5);
+        else if (p.shown) run(p, op); // a held editor turns its own edits away too
+      } catch (e) { errors[wi].push(`${step}: ${(e as Error).message ?? String(e)}`); }
     }
-    // everyone back, connected and shown; each peer's doc then is its Loro doc rebuilt, and all agree
+    for (const peers of worlds) await deliver(peers);
+    for (const peers of worlds) for (const p of peers) if (p.hold && (until.get(p) ?? Infinity) <= step) { p.hold = false; until.delete(p); }
+    check(step, `${op.kind} by ${op.peer}`);
+  };
+  /** Everyone back, connected, shown and let go; each peer's doc then is its Loro doc rebuilt, and all agree. */
+  const end = async () => {
     for (const peers of worlds) {
-      for (const p of peers) p.online = true;
+      for (const p of peers) { p.online = true; p.hold = false; }
       if (!peers[1].shown) { swapState(peers[1].view, peers[1].stored!); peers[1].shown = true; }
       await tick();
       await deliver(peers);
@@ -340,5 +340,49 @@ describe('random edits from three peers at once: exactly what the whole-doc way 
       expect(p.view.state.doc.eq(docOf(p.b)!)).toBe(true);
       p.view.state.doc.check();
     }
+  };
+  return { act, end, worlds };
+}
+
+describe('random edits from two and three peers at once: exactly what the whole-doc way does', () => {
+  const seeds = process.env.LIVE_NARROW_SEEDS ? process.env.LIVE_NARROW_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 10 }, (_, i) => i + 1);
+  const KINDS = ['type', 'type', 'type', 'type', 'del', 'mark', 'mark', 'split', 'join', 'move', 'delblock', 'table', 'cell', 'row', 'pic', 'paste', 'bulk', 'replaceAll', 'undo', 'undo', 'redo', 'caret', 'caret', 'drop', 'hold', 'hold', 'switch', 'damage', 'late', 'tick'];
+  for (const n of [3, 2]) for (const seedN of n === 3 ? seeds : seeds.filter((x) => x % 2)) it(`seed ${seedN}, ${n} peers`, async () => {
+    const r = rng(seedN * 7 + n);
+    const { act, end } = await trio(n, `seed ${seedN} (${n} peers)`);
+    for (let step = 0; step < 45; step++) await act(step, { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * n), f: [r(), r(), r(), r()] });
+    await end();
+  });
+});
+
+describe('an editor that turns remote changes away (an AI cite holding its text)', () => {
+  it("a change turned away, then the held peer's own edits, another change and a tab switch: the same as the whole-doc way", async () => {
+    const { act, end, worlds } = await trio(3, 'held');
+    const steps: Op[] = [
+      { kind: 'hold', peer: 1, f: [0.99, 0, 0, 0] }, // held for this step and the next two
+      { kind: 'type', peer: 0, f: [0.2, 0.5, 0.3, 0] }, // turned away by 1
+      { kind: 'type', peer: 2, f: [0.6, 0.1, 0.6, 0] }, // turned away by 1
+      { kind: 'type', peer: 1, f: [0.2, 0.6, 0.1, 0] }, // its own key, turned away too
+      { kind: 'unhold', peer: 1, f: [0, 0, 0, 0] },
+      { kind: 'type', peer: 1, f: [0.2, 0.6, 0.1, 0] }, // the paragraph the turned-away change was in
+      { kind: 'type', peer: 1, f: [0.45, 0.3, 0.9, 0] }, // another paragraph
+      { kind: 'type', peer: 0, f: [0.45, 0.8, 0.5, 0] }, // a change from someone else, now taken
+      { kind: 'mark', peer: 1, f: [0.2, 0.1, 0.2, 0.4] },
+      { kind: 'hold', peer: 1, f: [0, 0, 0, 0] },
+      { kind: 'type', peer: 0, f: [0.7, 0.2, 0.2, 0] }, // turned away again
+      { kind: 'unhold', peer: 1, f: [0, 0, 0, 0] },
+      { kind: 'switch', peer: 1, f: [0, 0, 0, 0] }, // away
+      { kind: 'type', peer: 0, f: [0.7, 0.4, 0.4, 0] },
+      { kind: 'switch', peer: 1, f: [0, 0, 0, 0] }, // back
+      { kind: 'type', peer: 1, f: [0.7, 0.5, 0.7, 0] },
+      { kind: 'undo', peer: 1, f: [0, 0, 0, 0] },
+    ];
+    for (const [i, op] of steps.entries()) {
+      await act(i, op);
+      // while held, peer 1 really did turn the others' changes away (and caught up at the next change after being let go)
+      if (i === 2 || i === 10) for (const w of worlds) expect(w[1].view.state.doc.eq(w[0].view.state.doc)).toBe(false);
+      if (i === 7 || i === 14) for (const w of worlds) expect(w[1].view.state.doc.eq(w[0].view.state.doc)).toBe(true);
+    }
+    await end();
   });
 });
