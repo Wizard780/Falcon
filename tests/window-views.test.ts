@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -665,6 +665,37 @@ describe('far paragraphs are empty placeholders', () => {
       await new Promise((r) => setTimeout(r, 400));
       expect(drawn()).toEqual([108, 109, 110, 111, 112, 113]);
     } finally { HTMLElement.prototype.getBoundingClientRect = own; sc.remove(); }
+  });
+
+  it('on a slow machine, where drawing the wide range takes longer than the gap between scroll events, stays fast', () => {
+    const sc = document.createElement('div');
+    sc.className = 'f-scroll';
+    document.body.append(sc);
+    const mount = document.createElement('div');
+    sc.append(mount);
+    const v = createView(mount, () => {}, paras(400));
+    views.push(v);
+    const tall = 4000, screen = 900;
+    let off = 0, clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const own = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === sc) return { top: 0, bottom: screen, height: screen, left: 0, right: 800, width: 800 } as DOMRect;
+      if (this.parentElement !== v.dom) return own.call(this);
+      clock += 10; // each layout read costs 10 ms: drawing 48 cards takes far longer than a frame
+      const i = [...v.dom.children].indexOf(this);
+      return { top: i * tall - off, bottom: (i + 1) * tall - off, height: tall } as DOMRect;
+    };
+    const drawn = () => windowKey.getState(v.state)!.drawn;
+    const scrollTo = (y: number) => { off = y; sc.scrollTop = y; sc.dispatchEvent(new Event('scroll')); clock += 30; };
+    try {
+      scrollTo(100 * tall + 1000);
+      scrollTo(110 * tall + 1000); // fast: wide
+      expect(drawn().at(-1)).toBe(143);
+      // the next step comes 30 ms after that slow measure ended: still fast, so drawn ahead to the next 48 as main
+      scrollTo(150 * tall + 1000);
+      expect(drawn().at(-1)).toBe(191);
+    } finally { HTMLElement.prototype.getBoundingClientRect = own; now.mockRestore(); sc.remove(); }
   });
 
   it('swapState puts another doc in, with the DOM selection let go of first', () => {

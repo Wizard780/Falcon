@@ -557,16 +557,18 @@ export const windowPlugin = new Plugin<Win>({
     const onScroll = (e: Event) => {
       if (!(e.target instanceof Node && e.target.contains(view.dom))) return;
       const el = e.target instanceof Element ? e.target : document.scrollingElement;
-      if (el) {
-        const y = el.scrollTop, t = performance.now(), h = el.getBoundingClientRect().height;
-        if (h && Math.abs(y - lastY) >= h && t - lastT < FAST_MS) {
-          fastUntil = t + FAST_HOLD;
-          clearTimeout(shrink);
-          shrink = window.setTimeout(measure, FAST_HOLD + 20); // stopped: back to the narrow range
-        }
-        lastY = y; lastT = t;
-      }
+      const y = el?.scrollTop ?? 0, h = el?.getBoundingClientRect().height ?? 0;
+      // timed from the end of the last measure, not its start: on a slow machine drawing the wide range takes longer
+      // than FAST_MS, and the scroll that came meanwhile would read as a pause
+      const fast = h > 0 && Math.abs(y - lastY) >= h && performance.now() - lastT < FAST_MS;
+      if (fast) fastUntil = Infinity;
       measure();
+      lastY = el?.scrollTop ?? y; lastT = performance.now();
+      if (fast) {
+        fastUntil = lastT + FAST_HOLD;
+        clearTimeout(shrink);
+        shrink = window.setTimeout(measure, FAST_HOLD + 20); // stopped: back to the narrow range
+      }
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     // the page changed height (typing, zoom, a new window width, another doc swapped in)
