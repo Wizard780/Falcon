@@ -24,20 +24,28 @@ class RangesMap extends StepMap {
   private readonly shift: Int32Array;
   /** Ranges whose undo an outside edit took away: see ReplaceRangesStep.map. */
   readonly gone = new Set<number>();
-  constructor(private readonly flat: readonly number[], private readonly back = false) {
+  /**
+   * The ranges run from the last one back, as each ReplaceStep of a replaceEach did; `first`: from the first one on, as
+   * the undo of those steps did. Only a position where two ranges touch tells the two apart. Inverted, the order turns.
+   */
+  constructor(private readonly flat: readonly number[], private readonly back = false, private readonly first = false) {
     super(flat, back);
     this.shift = new Int32Array(flat.length / 3 + 1);
     for (let i = 0; i < flat.length; i += 3) this.shift[i / 3 + 1] = this.shift[i / 3] + this.size(i / 3, true) - this.size(i / 3, false);
   }
   private size(i: number, after: boolean) { return this.flat[i * 3 + (after === this.back ? 1 : 2)]; }
-  private start(i: number) { return this.flat[i * 3] - (this.back ? this.shift[i] : 0); }
+  private get upward() { return this.first !== this.back; }
+  /** Where range i is as it runs: the ones run before it moved the text before it, or no text before it ran yet. */
+  private at(i: number) { return this.flat[i * 3] + (this.first ? (this.back ? -1 : 1) * this.shift[i] : 0); }
+  /** Where range i is in the doc mapped from. */
+  private start(i: number) { return this.at(i) - (this.upward ? this.shift[i] : 0); }
 
   map(pos: number, assoc = 1) { return this.run(pos, assoc).pos; }
   mapResult(pos: number, assoc = 1) {
     const r = this.run(pos, assoc);
     return result(r.pos, r.flags, r.token);
   }
-  invert() { return new RangesMap(this.flat, !this.back); }
+  invert() { return new RangesMap(this.flat, !this.back, this.first); }
   /** StepMap's own adds up every range before this one, for each position it recovers. */
   recover(token: number) {
     const i = token % INDEX;
@@ -45,8 +53,8 @@ class RangesMap extends StepMap {
   }
   /** The same map as one per range, to run in turn. */
   split(): StepMap[] {
-    const out: StepMap[] = [];
-    for (let i = this.shift.length - 2; i >= 0; i--) out.push(new StepMap([this.start(i), this.size(i, false), this.size(i, true)]));
+    const out: StepMap[] = [], n = this.shift.length - 1;
+    for (let k = 0; k < n; k++) { const i = this.upward ? k : n - 1 - k; out.push(new StepMap([this.at(i), this.size(i, false), this.size(i, true)])); }
     return out;
   }
 
@@ -57,19 +65,27 @@ class RangesMap extends StepMap {
       const mid = (lo + hi) >> 1;
       if (this.start(mid) + this.size(mid, false) < pos) lo = mid + 1; else hi = mid;
     }
-    // and ones ending where it starts: the range after can bring pos back to their end (an insert before a deletion)
-    while (lo > 0 && lo < n && this.start(lo - 1) + this.size(lo - 1, false) === this.start(lo)) lo--;
-    let last = lo, flags = 0, token: number | null = null;
-    while (last < n && this.start(last) <= pos) last++;
-    // from the last one back, so the ranges still to come sit where they did
-    for (let i = last - 1; i >= lo; i--) {
-      const start = this.start(i), old = this.size(i, false), end = start + old, now = this.size(i, true);
-      if (pos > end) { pos += now - old; continue; } // a later insertion here already carried it past
+    let flags = 0, token: number | null = null;
+    const one = (i: number, pos: number) => {
+      const start = this.at(i), old = this.size(i, false), end = start + old, now = this.size(i, true);
+      if (pos > end) return pos + now - old; // a later insertion here already carried it past
       const side = !old ? assoc : pos === start ? -1 : pos === end ? 1 : assoc;
       if (old) flags |= (pos === start ? AFTER : pos === end ? BEFORE : ACROSS) | (pos === (assoc < 0 ? start : end) ? 0 : SIDE);
       if (token === null && pos !== (assoc < 0 ? start : end) && !this.gone.has(i)) token = i + (pos - start) * INDEX;
-      pos = start + (side < 0 ? 0 : now);
+      return start + (side < 0 ? 0 : now);
+    };
+    if (this.upward) {
+      // each range counts positions after the ones before it ran: one ending where the next starts hands pos on to it
+      pos += this.shift[lo];
+      for (let i = lo; i < n && this.at(i) <= pos; i++) pos = one(i, pos);
+      return { pos, flags, token };
     }
+    // and ones ending where it starts: the range after can bring pos back to their end (an insert before a deletion)
+    while (lo > 0 && lo < n && this.start(lo - 1) + this.size(lo - 1, false) === this.start(lo)) lo--;
+    let last = lo;
+    while (last < n && this.start(last) <= pos) last++;
+    // from the last one back, so the ranges still to come sit where they did
+    for (let i = last - 1; i >= lo; i--) pos = one(i, pos);
     return { pos: pos + this.shift[lo], flags, token };
   }
 }
@@ -264,6 +280,34 @@ function sharer() {
   };
 }
 
+/** `parts` (sorted, counting positions in the doc they're made on) one at a time as they run, each where it is as it runs. */
+function runs(parts: readonly ReplaceStep[], first: boolean): ReplaceStep[] {
+  if (!first) return parts.slice().reverse();
+  let shift = 0;
+  return parts.map((p) => { const q = new ReplaceStep(p.from + shift, p.to + shift, p.slice); shift += p.slice.size - (p.to - p.from); return q; });
+}
+/** The other way: parts for a ReplaceRangesStep, and its order, or null when they don't run from one end to the other. */
+function unrun(run: readonly ReplaceStep[]): { parts: ReplaceStep[]; first: boolean } | null {
+  if (run.every((p, k) => !k || p.to <= run[k - 1].from)) return { parts: run.slice().reverse(), first: false };
+  if (!run.every((p, k) => !k || p.from >= run[k - 1].from + run[k - 1].slice.size)) return null;
+  let shift = 0;
+  return { parts: run.map((p) => { const q = new ReplaceStep(p.from - shift, p.to - shift, p.slice); shift += p.slice.size - (p.to - p.from); return q; }), first: true };
+}
+/**
+ * `run` (as it runs) joined where the history joins the undo of one ReplaceStep each (ReplaceStep.merge): it goes over
+ * them in the order the steps undone were made, the reverse of this, and joins each with what came before it.
+ */
+function fold(run: readonly ReplaceStep[]): ReplaceStep[] {
+  const out: ReplaceStep[] = [];
+  let acc = run[run.length - 1];
+  for (let k = run.length - 2; k >= 0; k--) {
+    const m = run[k].merge(acc) as ReplaceStep | null;
+    if (m) acc = m; else { out.push(acc); acc = run[k]; }
+  }
+  out.push(acc);
+  return out.reverse();
+}
+
 /**
  * Many replacements in one step: `parts` are sorted, don't overlap and all count positions in the doc before the step.
  * One ReplaceStep each copies the doc's list of paragraphs once per match, and undo does it again: replacing "the" in a
@@ -274,8 +318,10 @@ export class ReplaceRangesStep extends Step {
   /**
    * `undoes` is the map of the step this one is the inverse of; `dead` the parts an outside edit emptied (see map).
    * `joins`: the history joins touching parts' undo into one, as when each was a ReplaceStep of its own (see merge).
+   * `'seams'`: each part was a ReplaceStep of its own, and the history joins the undo of two only where they touch.
+   * `first`: the parts map from the first one on, as the undo of one step each did (see RangesMap); an inverse turns it.
    */
-  constructor(readonly parts: readonly ReplaceStep[], private readonly undoes?: RangesMap, private readonly dead: ReadonlySet<number> = new Set(), readonly joins = false) { super(); }
+  constructor(readonly parts: readonly ReplaceStep[], private readonly undoes?: RangesMap, private readonly dead: ReadonlySet<number> = new Set(), readonly joins: boolean | 'seams' = false, readonly first = false) { super(); }
 
   apply(doc: PMNode) {
     let ok = this.parts.every((p) => !p.slice.openStart && !p.slice.openEnd);
@@ -303,7 +349,7 @@ export class ReplaceRangesStep extends Step {
   }
 
   // kept: the history holds on to this very map, and `map` below marks it
-  getMap() { return (this.made ??= new RangesMap(this.parts.flatMap((p) => [p.from, p.to - p.from, p.slice.size]))); }
+  getMap() { return (this.made ??= new RangesMap(this.parts.flatMap((p) => [p.from, p.to - p.from, p.slice.size]), false, this.first)); }
 
   invert(doc: PMNode) {
     const old: Slice[] = [];
@@ -317,11 +363,15 @@ export class ReplaceRangesStep extends Step {
       (betweenBlocks(doc, this.parts) ? keep((nodes) => new Slice(Fragment.from(nodes), 0, 0))(doc, 0, 0, this.parts.length) : null) ??
       (across(doc, this.parts, old) ? doc : null);
     let shift = 0;
-    return new ReplaceRangesStep(this.parts.map((p, i) => {
+    const parts = this.parts.map((p, i) => {
       const from = p.from + shift;
       shift += p.slice.size - (p.to - p.from);
       return new ReplaceStep(from, from + p.slice.size, whole ? old[i] : doc.slice(p.from, p.to));
-    }), this.getMap(), this.dead, this.joins);
+    });
+    // a part per ReplaceStep: the history would have joined the undo of ones that touch
+    const joined = this.joins === 'seams' && !this.dead.size && parts.length > 1 ? unrun(fold(runs(parts, !this.first))) : null;
+    if (joined && joined.parts.length < parts.length) return new ReplaceRangesStep(joined.parts, undefined, undefined, this.joins, joined.first);
+    return new ReplaceRangesStep(parts, this.getMap(), this.dead, this.joins, !this.first);
   }
 
   /**
@@ -339,7 +389,7 @@ export class ReplaceRangesStep extends Step {
       const pos = mapping.map(p.from);
       return new ReplaceStep(pos, pos, Slice.empty);
     });
-    return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead, this.joins) : null;
+    return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead, this.joins, this.first) : null;
   }
 
   /**
@@ -349,9 +399,13 @@ export class ReplaceRangesStep extends Step {
    * ReplaceStep after them): Replace All's matches stay apart, as they always have.
    */
   merge(step: Step): ReplaceRangesStep | null {
+    if (this.joins === 'seams') return this.seam(step);
     const plain = this.joins && step instanceof ReplaceStep && !step.slice.openStart && !step.slice.openEnd && !(step as unknown as { structure: boolean }).structure;
     const other = plain ? new ReplaceRangesStep([step], undefined, undefined, true) : step;
     if (!(other instanceof ReplaceRangesStep) || this.dead.size || other.dead.size) return null;
+    // the order only shows where parts touch, and one part has none: two of several must agree
+    if (this.first !== other.first && this.parts.length > 1 && other.parts.length > 1) return null;
+    const first = this.parts.length > 1 ? this.first : other.first;
     const joins = this.joins && other.joins;
     if (!joins && (!blocksOnly(this.parts) || !blocksOnly(other.parts))) return null;
     // other's parts count positions after this step: count them before it, where none may fall inside one of this step's
@@ -366,10 +420,20 @@ export class ReplaceRangesStep extends Step {
     const parts: ReplaceStep[] = [];
     for (const p of all) {
       const last = parts[parts.length - 1];
-      if (last && last.to === p.from) parts[parts.length - 1] = new ReplaceStep(last.from, p.to, new Slice(last.slice.content.append(p.slice.content), 0, 0));
+      if (last && last.to === p.from && !last.slice.openEnd && !p.slice.openStart) parts[parts.length - 1] = new ReplaceStep(last.from, p.to, new Slice(last.slice.content.append(p.slice.content), last.slice.openStart, p.slice.openEnd));
       else parts.push(p);
     }
-    return parts.length < INDEX ? new ReplaceRangesStep(parts, undefined, undefined, joins) : null;
+    return parts.length < INDEX ? new ReplaceRangesStep(parts, undefined, undefined, joins, first) : null;
+  }
+
+  /** merge for 'seams': this step's part that runs last joins `step`'s that runs first, as two ReplaceSteps' undo did. */
+  private seam(step: Step): ReplaceRangesStep | null {
+    const other = step instanceof ReplaceStep ? [step] : step instanceof ReplaceRangesStep && step.joins === 'seams' && !step.dead.size ? runs(step.parts, step.first) : null;
+    if (!other || this.dead.size) return null;
+    const mine = runs(this.parts, this.first);
+    const m = mine[mine.length - 1].merge(other[0]) as ReplaceStep | null;
+    const joined = m && unrun([...mine.slice(0, -1), m, ...other.slice(1)]);
+    return joined && joined.parts.length < INDEX ? new ReplaceRangesStep(joined.parts, undefined, undefined, 'seams', joined.first) : null;
   }
 
   /** `at` is [from, to, index into slices] for each part: most of them put in the same few slices. */
@@ -380,9 +444,9 @@ export class ReplaceRangesStep extends Step {
       if (i === undefined) index.set(p.slice, (i = index.size));
       at.push(p.from, p.to, i);
     }
-    return { stepType: 'falconReplaceRanges', slices: [...index.keys()].map((s) => s.toJSON()), at };
+    return { stepType: 'falconReplaceRanges', slices: [...index.keys()].map((s) => s.toJSON()), at, ...(this.first ? { first: true } : {}) };
   }
-  static fromJSON(schema: Schema, json: { slices?: unknown; at?: unknown }) {
+  static fromJSON(schema: Schema, json: { slices?: unknown; at?: unknown; first?: unknown }) {
     const { slices: raw, at } = json;
     if (!Array.isArray(raw) || !Array.isArray(at) || !at.length || at.length % 3 || at.length / 3 >= INDEX) throw new RangeError('Invalid input for ReplaceRangesStep.fromJSON');
     const slices = raw.map((s) => Slice.fromJSON(schema, s)), parts: ReplaceStep[] = [];
@@ -392,7 +456,7 @@ export class ReplaceRangesStep extends Step {
       parts.push(new ReplaceStep(from, to, slices[s]));
       end = to;
     }
-    return new ReplaceRangesStep(parts);
+    return new ReplaceRangesStep(parts, undefined, undefined, false, json.first === true);
   }
 }
 try { Step.jsonID('falconReplaceRanges', ReplaceRangesStep); } catch { /* this file ran twice (a test that resets its modules): the first one stays */ }
@@ -513,19 +577,25 @@ const GROUPS_PLAIN = 32;
  * Edits made in `groups`, one after another. Each group is sorted, as stepParts takes it, and counts positions in the doc
  * as that group starts; the same doc and mapping as one ReplaceStep each, every group from its last part back (where two
  * parts touch, the later one in the list goes first). The very first and very last of those get plain steps of their own,
- * as replaceEach does, so quick edits around this join its undo or don't, as before.
+ * with every part touching them, so quick edits around this join its undo or don't, as before. The steps between are
+ * 'seams': their undo joins where two parts touch, as the history did with one ReplaceStep each.
  */
 export function stepGroups(tr: Transaction, groups: readonly (readonly ReplaceStep[])[], perStep = PER_STEP, plain = GROUPS_PLAIN): Transaction {
   const all = groups.filter((g) => g.length);
-  if (all.reduce((n, g) => n + g.length, 0) <= plain) {
+  const first = all[0], last = all[all.length - 1];
+  // the ends stay plain with every part touching them: the history joins those parts' undo with each other and with typing
+  let a = first ? first.length - 1 : 0, b = 0;
+  while (a > 0 && first[a - 1].to === first[a].from) a--;
+  while (last && b < last.length - 1 && last[b].to === last[b + 1].from) b++;
+  if (all.reduce((n, g) => n + g.length, 0) <= plain || (all.length === 1 && a <= b + 1)) {
     for (const g of all) for (let i = g.length - 1; i >= 0; i--) tr.step(g[i]);
     return tr;
   }
-  const first = all[0], last = all[all.length - 1];
-  tr.step(first[first.length - 1]);
+  for (let i = first.length - 1; i >= a; i--) tr.step(first[i]);
   for (const g of all) {
-    const middle = g.slice(g === last ? 1 : 0, g === first ? -1 : g.length);
-    for (let i = middle.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(middle.slice(Math.max(0, i - perStep), i)));
+    const middle = g.slice(g === last ? b + 1 : 0, g === first ? a : g.length);
+    for (let i = middle.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(middle.slice(Math.max(0, i - perStep), i), undefined, undefined, 'seams'));
   }
-  return tr.step(last[0]);
+  for (let i = b; i >= 0; i--) tr.step(last[i]);
+  return tr;
 }
