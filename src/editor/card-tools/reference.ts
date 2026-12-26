@@ -9,7 +9,6 @@ import { readSetting, type SettingSpec } from '../tools';
 import { cardAt } from '../commands';
 import { P, pref } from '../prefs';
 import { READ_ALLOW_META } from '../read';
-import { mappingOf } from '../exact-mapping';
 import { LOCKED } from './edit';
 import { bodySelection } from './scope';
 import { toast } from '../../ui/toast';
@@ -233,7 +232,7 @@ export const referencePlugin = new Plugin<Pending | null>({
     apply(tr, prev) {
       if (tr.getMeta(pending)) return tr.getMeta(pending);
       if (!prev || !tr.docChanged) return prev;
-      const mapped = mapSource(prev, mappingOf(tr), tr.doc);
+      const mapped = mapSource(prev, tr.mapping, tr.doc);
       return mapped.from < mapped.to ? mapped : null;
     },
   },
@@ -276,7 +275,7 @@ export const referencePlugin = new Plugin<Pending | null>({
     const added: Link | undefined = trs[paste]?.getMeta('newReference');
     if ((!links.length && !added) || !trs.some(t => t.docChanged) || trs.some(t => isHistoryTransaction(t) || t.getMeta('remoteReferences'))) return null;
     const mapping = new Mapping();
-    for (const t of trs) mapping.appendMapping(mappingOf(t));
+    for (const t of trs) mapping.appendMapping(t.mapping);
     const edit = inlineEdit(trs, old.doc, state.doc);
     const tr = state.tr, next: Link[] = [];
     for (const link of links) {
@@ -307,7 +306,7 @@ export const referencePlugin = new Plugin<Pending | null>({
     }
     if (added) {
       const after = new Mapping();
-      for (const t of trs.slice(paste + 1)) after.appendMapping(mappingOf(t));
+      for (const t of trs.slice(paste + 1)) after.appendMapping(t.mapping);
       next.push({ ...mapSource(added, after, state.doc), start: after.map(added.start, 1), end: after.map(added.end, -1) });
     }
     const updated = tr.docChanged ? next.map(l => moved(l, tr.mapping.map(l.from, -1), tr.mapping.map(l.to, 1),

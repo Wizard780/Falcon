@@ -3,7 +3,7 @@ import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { AllSelection, EditorState, NodeSelection, TextSelection, type Command, type Selection, type Transaction } from 'prosemirror-state';
 import { redo, undo } from 'prosemirror-history';
 import { CellSelection } from 'prosemirror-tables';
-import { AddMarkStep, Mapping, RemoveMarkStep, ReplaceStep, Step } from 'prosemirror-transform';
+import { Step } from 'prosemirror-transform';
 import { createState, createView, markMap } from '../src/editor/editor';
 import { findInfo, replaceOne, setQuery } from '../src/editor/find';
 import { cardLinksKey } from '../src/editor/card-links';
@@ -12,14 +12,14 @@ import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { redo as liveRedo, undo as liveUndo } from '../src/editor/live-hooks';
 import { docOf, liveState, newBinding, seed, type Binding } from '../src/collab/live-doc';
 import { schema } from '../src/editor/schema';
-import { asOne, cardAround, cardAt, condense, isHeading, uncondense } from '../src/editor/commands';
+import { cardAround, cardAt, condense, isHeading, uncondense } from '../src/editor/commands';
 import { P, pref, resetPrefs, setPref, type CondenseMode } from '../src/editor/prefs';
 import { MultiSelection } from '../src/editor/multi';
 import { replayJournal } from '../src/editor/version-history';
 
 const M = schema.marks;
 
-afterEach(() => { asOne.after = 32; resetPrefs(); });
+afterEach(() => { resetPrefs(); });
 
 // ---- Condense and uncondense as they were before the one-step change, word for word, with the helpers they used ----
 type Range = { from: number; to: number };
@@ -205,30 +205,17 @@ const mapped = (tr: Transaction, size: number) => {
   return out;
 };
 const trOf = (s: EditorState, cmd: Command) => capture(cmd, s).tr;
-/**
- * Every position of a doc of `size` goes through `n` as through `o`, from either side, but inside the paragraphs n
- * rewrites (the top-level blocks its steps reach) when the command made one plain replace for many of o's steps: there a
- * position may reach the edge of the change instead. A caret or selection there is set by the command itself, and
- * compared on its own; the PR lists what else holds a position there.
- */
-function sameMoves(n: Transaction | null, o: Transaction | null, size: number, why: string, bulk = true) {
-  if (!o || !n) { expect(!!n, why).toBe(!!o); return 0; }
-  let lo = Infinity, hi = -Infinity;
-  if (bulk) n.steps.forEach((x, k) => {
-    const r = x as ReplaceStep, back = new Mapping(n.mapping.maps.slice(0, k)).invert();
-    lo = Math.min(lo, back.map(r.from, -1)); hi = Math.max(hi, back.map(r.to, 1));
-  });
-  if (lo <= hi) { const doc = n.docs[0] ?? n.doc, $lo = doc.resolve(lo), $hi = doc.resolve(hi); lo = $lo.depth ? $lo.before(1) : lo; hi = $hi.depth ? $hi.after(1) : hi; }
-  let inside = 0;
-  for (let pos = 0; pos <= size; pos++) for (const assoc of [-1, 1]) {
-    if (n.mapping.map(pos, assoc) === o.mapping.map(pos, assoc)) continue;
-    expect(pos >= lo && pos <= hi, `${why}: ${pos} ${assoc} moves to ${n.mapping.map(pos, assoc)}, not ${o.mapping.map(pos, assoc)} (rewritten: ${lo}-${hi})`).toBe(true);
-    inside++;
-  }
-  return inside;
+/** Every position of a doc of `size` goes through `n` exactly as through `o`, from either side, deleted or not. */
+function sameMoves(n: Transaction | null, o: Transaction | null, size: number, why: string) {
+  expect(!!n, why).toBe(!!o);
+  if (n && o) expect(mapped(n, size), why).toEqual(mapped(o, size));
 }
-const isMark = (s: Step) => s instanceof AddMarkStep || s instanceof RemoveMarkStep;
-
+/** Every top-level block the old command left the very same object is the same object here too. */
+function sameNodes(n: PMNode, o: PMNode, before: PMNode, why: string) {
+  const kept = new Set<PMNode>();
+  before.forEach((c) => kept.add(c));
+  o.forEach((c, _, i) => { if (kept.has(c)) expect(n.child(i), `${why}: block ${i}`).toBe(c); });
+}
 /** Everything a user or a plugin could see of `cmd` against `old` on `s0`: true if a step was made at all. */
 function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   const o = capture(old, s0), n = capture(cmd, s0);
@@ -237,12 +224,13 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   if (!o.tr) { expect(n.tr, name).toBe(null); return 'none'; }
   const t = n.tr!, ot = o.tr;
   same(t.doc, ot.doc, name);
+  sameNodes(t.doc, ot.doc, s0.doc, name);
   const bulk = t.steps.length < ot.steps.length;
-  if (bulk) sameMoves(t, ot, s0.doc.content.size, name);
-  else expect(mapped(t, s0.doc.content.size), name).toEqual(mapped(ot, s0.doc.content.size));
+  sameMoves(t, ot, s0.doc.content.size, name);
+  expect(t.selectionSet, name).toBe(ot.selectionSet);
   expect(t.scrolledIntoView, name).toBe(true);
-  // a few edits stay the very steps it made (but the 6 pt mark rides in the separator, so its mark steps are gone)
-  if (!bulk && !ot.steps.some(isMark)) expect(t.steps.map((x) => x.toJSON()), name).toEqual(ot.steps.filter((x) => !isMark(x)).map((x) => x.toJSON()));
+  // a few edits stay the very steps it made
+  if (!bulk) expect(t.steps.map((x) => x.toJSON()), name).toEqual(ot.steps.map((x) => x.toJSON()));
   // undo history joins an edit to the one before by the first map of one and the last non-empty map of the other
   const ranges = (m: { forEach: (f: (a: number, b: number, c: number, d: number) => void) => void }) => { const out: number[] = []; m.forEach((a, b, c, d) => out.push(a, b, c, d)); return out; };
   const lastMap = (x: Transaction) => { for (let i = x.mapping.maps.length - 1; i >= 0; i--) { const r = ranges(x.mapping.maps[i]); if (r.length) return r; } return []; };
@@ -252,17 +240,19 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   same(sNew.doc, sOld.doc, name);
   expect(sNew.selection.toJSON(), name).toEqual(sOld.selection.toJSON());
   expect(sNew.storedMarks, name).toEqual(sOld.storedMarks);
-  // positions move through undo and redo as they did, but inside the one replace
+  // positions move through undo and redo exactly as they did, and what neither touches stays the same object
   if (ot.docChanged) {
-    sameMoves(trOf(sNew, undo), trOf(sOld, undo), sNew.doc.content.size, `${name} undo map`, bulk);
-    sameMoves(trOf(step(sNew, undo), redo), trOf(step(sOld, undo), redo), s0.doc.content.size, `${name} redo map`, bulk);
+    sameMoves(trOf(sNew, undo), trOf(sOld, undo), sNew.doc.content.size, `${name} undo map`);
+    sameMoves(trOf(step(sNew, undo), redo), trOf(step(sOld, undo), redo), s0.doc.content.size, `${name} redo map`);
   }
   const uNew = step(sNew, undo), uOld = step(sOld, undo);
   same(uNew.doc, uOld.doc, name);
   same(uNew.doc, s0.doc, name);
+  sameNodes(uNew.doc, uOld.doc, sNew.doc, `${name} undo`);
   expect(uNew.selection.toJSON(), name).toEqual(uOld.selection.toJSON());
   const rNew = step(uNew, redo), rOld = step(uOld, redo);
   same(rNew.doc, rOld.doc, name);
+  sameNodes(rNew.doc, rOld.doc, uNew.doc, `${name} redo`);
   expect(rNew.selection.toJSON(), name).toEqual(rOld.selection.toJSON());
   // quick edits around it join its undo or don't, as before: press twice, type then press, press then type
   const typeAt = (s: EditorState) => s.apply(s.tr.insertText('q', s.selection.to));
@@ -278,12 +268,12 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   // typing just before or just after what it covers, then the command, or the other way round: one undo lands as it did
   const typeBefore = (s: EditorState) => s.apply(s.tr.insertText('q', s.selection.from));
   for (const type of [typeBefore, typeAt]) {
-    const typed = type(s0), bulkTyped = (trOf(typed, cmd)?.steps.length ?? 0) < (trOf(typed, old)?.steps.length ?? 0);
-    for (const [o, n, what, one] of [[type(sOld), type(sNew), 'press, type', bulk], [step(typed, old), step(typed, cmd), 'type, press', bulkTyped]] as const) {
+    const typed = type(s0);
+    for (const [o, n, what] of [[type(sOld), type(sNew), 'press, type'], [step(typed, old), step(typed, cmd), 'type, press']] as const) {
       const where = `${name} ${what} ${type === typeAt ? 'after' : 'before'}`;
       same(n.doc, o.doc, where);
       if (o.doc.eq(s0.doc) && n.doc.eq(s0.doc)) continue;
-      sameMoves(trOf(n, undo), trOf(o, undo), n.doc.content.size, where, one);
+      sameMoves(trOf(n, undo), trOf(o, undo), n.doc.content.size, where);
       const uo = step(o, undo), un = step(n, undo);
       same(un.doc, uo.doc, where);
       expect(un.selection.toJSON(), where).toEqual(uo.selection.toJSON());
@@ -296,12 +286,38 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   return bulk ? 'bulk' : 'plain';
 }
 
-describe('Condense in a few steps against the old one step per edit', () => {
+/**
+ * Outside a live doc (which has no prosemirror-history), what changes the doc outside the history between the command
+ * and its undo is a picture finishing its embed: the image node swapped for one with its data (and the same swap in a
+ * linked copy of it). Undo and redo after it end as with the old command, and move every position the same way.
+ * Returns whether there was a picture to embed.
+ */
+function between(name: string, s0: EditorState, cmd: Command, old: Command, r: Rand) {
+  const sNew = step(s0, cmd), sOld = step(s0, old);
+  if (sOld.doc.eq(s0.doc)) return false;
+  const pics: number[] = [];
+  sOld.doc.descendants((n, pos) => { if (n.type === schema.nodes.image) pics.push(pos); return true; });
+  if (!pics.length) return false;
+  // drawn once on the old command's doc (the same as the new one's), then the very same steps on both
+  const made = sOld.tr;
+  for (const at of r(2) ? pics : [some(r, pics)]) made.setNodeMarkup(at, null, { ...sOld.doc.nodeAt(at)!.attrs, src: 'data:image/png;base64,AAAA' });
+  const replay = (s: EditorState) => { const t = s.tr.setMeta('addToHistory', false); for (const x of made.steps) t.step(x); return s.apply(t); };
+  const yNew = replay(sNew), yOld = replay(sOld);
+  same(yNew.doc, yOld.doc, `${name} embedded`);
+  sameMoves(trOf(yNew, undo), trOf(yOld, undo), yNew.doc.content.size, `${name} embedded, undo map`);
+  const uNew = step(yNew, undo), uOld = step(yOld, undo);
+  same(uNew.doc, uOld.doc, `${name} embedded, undo`);
+  expect(uNew.selection.toJSON(), `${name} embedded, undo`).toEqual(uOld.selection.toJSON());
+  sameMoves(trOf(uNew, redo), trOf(uOld, redo), uNew.doc.content.size, `${name} embedded, redo map`);
+  same(step(uNew, redo).doc, step(uOld, redo).doc, `${name} embedded, redo`);
+  return true;
+}
+
+describe('Condense in a few steps against the old one step per edit: exactly the same', () => {
   it('random docs, selections, modes and stored marks: the same doc, mapping, selection, undo, redo, grouping and journal', () => {
     const seen: Record<string, number> = {};
     for (let seed = 1; seed <= 600; seed++) {
       const r = rng(seed);
-      asOne.after = seed % 4 ? 4 : 32; // small random docs reach the one-replace path too
       const mode = some(r, ['integrity', 'merge', 'pilcrows'] as const);
       setPref(P.smallPilcrows, !!r(2));
       let s0 = createState(randomDoc(r));
@@ -309,31 +325,31 @@ describe('Condense in a few steps against the old one step per edit', () => {
       // a mark switched on at the caret: the first edit typed takes it
       if (s0.selection.empty && r(2)) s0 = s0.apply(s0.tr.setStoredMarks(some(r, POOL).addToSet([M.bold.create()])));
       const kind = compare(`seed ${seed} ${mode}`, s0, condense(mode), oldCondense(mode));
+      if (between(`seed ${seed} ${mode}`, s0, condense(mode), oldCondense(mode), r)) seen.embedded = (seen.embedded ?? 0) + 1;
       const key = `${kind}${s0.selection.empty ? ' caret' : ''}${s0.storedMarks ? ' stored' : ''}`;
       seen[key] = (seen[key] ?? 0) + 1;
     }
     // every path came up, not only the easy ones
     for (const key of ['bulk', 'plain', 'bulk caret', 'plain caret', 'bulk caret stored']) expect(seen[key] ?? 0, `${key} in ${JSON.stringify(seen)}`).toBeGreaterThan(20);
     expect(seen.none ?? 0).toBeGreaterThan(5);
+    expect(seen.embedded ?? 0).toBeGreaterThan(100);
   }, 30_000);
 
   it('uncondense, the same way', () => {
     const seen: Record<string, number> = {};
     for (let seed = 1; seed <= 400; seed++) {
       const r = rng(seed * 7919);
-      asOne.after = seed % 4 ? 4 : 32;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(randomSelection(r, s0.doc)));
       const kind = compare(`seed ${seed}`, s0, uncondense, oldUncondense);
       seen[kind] = (seen[kind] ?? 0) + 1;
     }
-    for (const key of ['bulk', 'plain', 'none']) expect(seen[key] ?? 0, `${key} in ${JSON.stringify(seen)}`).toBeGreaterThan(20);
+    for (const key of ['plain', 'none']) expect(seen[key] ?? 0, `${key} in ${JSON.stringify(seen)}`).toBeGreaterThan(20); // (it is the old command)
   }, 30_000);
 
   it('condense with pilcrows, then uncondense, as before', () => {
     for (let seed = 1; seed <= 150; seed++) {
       const r = rng(seed * 104729);
-      asOne.after = seed % 2 ? 4 : 32;
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(new AllSelection(s0.doc)));
       const a = step(s0, condense('pilcrows')), b = step(s0, oldCondense('pilcrows'));
@@ -356,10 +372,11 @@ const stepsOf = (s: EditorState, cmd: Command) => trOf(s, cmd)?.steps.length ?? 
 
 describe('Condense on a big card', () => {
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
-    it(`${mode}: undo and redo move positions as the old command's did, but inside the one replace`, () => {
+    it(`${mode}: undo and redo move every position exactly as the old command's did`, () => {
       let s = createState(bigCard(300));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
       const sNew = step(s, condense(mode)), sOld = step(s, oldCondense(mode));
+      sameMoves(trOf(s, condense(mode)), trOf(s, oldCondense(mode)), s.doc.content.size, 'condense');
       sameMoves(trOf(sNew, undo), trOf(sOld, undo), sNew.doc.content.size, 'undo');
       sameMoves(trOf(step(sNew, undo), redo), trOf(step(sOld, undo), redo), s.doc.content.size, 'redo');
     });
@@ -386,32 +403,22 @@ describe('Condense on a big card', () => {
   });
 
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
-    it(`${mode}: three steps for it, its undo and its redo, not one per edit`, () => {
+    it(`${mode}: three steps for the spaces, not one per edit (the joins stay the old command's own)`, () => {
       let s = createState(bigCard(2000));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
-      expect(stepsOf(s, condense(mode))).toBe(3);
+      const n = trOf(s, condense(mode))!, o = trOf(s, oldCondense(mode))!;
+      const spaces = trOf(s, oldCondense('integrity'))!.steps.length, joins = o.steps.length - spaces;
+      expect(spaces).toBeGreaterThan(7000);
+      expect(n.steps.length).toBe(3 + joins);
       const s1 = step(s, condense(mode));
       expect(s1.doc.childCount).toBe(mode === 'integrity' ? 2002 : 4);
       same(s1.doc, step(s, oldCondense(mode)).doc);
-      expect(stepsOf(s1, undo)).toBeLessThanOrEqual(3);
       const s2 = step(s1, undo);
       same(s2.doc, s.doc);
-      expect(stepsOf(s2, redo)).toBeLessThanOrEqual(3);
       same(step(s2, redo).doc, s1.doc);
+      if (mode === 'integrity') { expect(stepsOf(s1, undo)).toBeLessThanOrEqual(3); expect(stepsOf(s2, redo)).toBeLessThanOrEqual(3); }
     });
   }
-
-  it('uncondense: the same', () => {
-    const one = schema.nodes.paragraph.create(null, Array.from({ length: 2000 }, (_, i) => schema.text(`line ${i} ¶ `)));
-    let s = createState(schema.nodes.doc.create(null, [schema.nodes.paragraph.create({ style: 'tag' }, schema.text('Tag')), one]));
-    s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 8)));
-    expect(stepsOf(s, uncondense)).toBe(3);
-    const s1 = step(s, uncondense);
-    expect(s1.doc.childCount).toBe(2002);
-    same(s1.doc, step(s, oldUncondense).doc);
-    expect(stepsOf(s1, undo)).toBeLessThanOrEqual(3);
-    same(step(s1, undo).doc, s.doc);
-  });
 
   it('what holds a place inside the card goes where it did with the old command: Find, Back, a linked excerpt', () => {
     const line = (i: number) => schema.nodes.paragraph.create(null, [schema.text(`  line ${i}  of the`), schema.text(' pdf  text ', [M.underline.create()])]);
@@ -442,12 +449,13 @@ describe('Condense on a big card', () => {
 
   it('every paragraph it doesn\'t change stays the same object', () => {
     let s = createState(bigCard(50));
-    s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + 3, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + s.doc.child(2).nodeSize + 3)));
-    asOne.after = 1;
-    const s1 = step(s, condense('merge'));
-    expect(s1.doc.childCount).toBe(51);
-    for (let i = 3; i < 51; i++) expect(s1.doc.child(i)).toBe(s.doc.child(i + 1));
-    expect(s1.doc.child(0)).toBe(s.doc.child(0));
+    const at = (i: number) => posOfIndex(s.doc, i) + 3;
+    s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, at(2), at(20))));
+    const tr = trOf(s, condense('integrity'))!;
+    expect(tr.steps.length).toBe(3);
+    const s1 = s.apply(tr);
+    for (let i = 0; i < 52; i++) if (i < 2 || i > 20) expect(s1.doc.child(i)).toBe(s.doc.child(i));
+    for (const back of [step(s1, undo)]) for (let i = 0; i < 52; i++) if (i < 2 || i > 20) expect(back.doc.child(i)).toBe(s1.doc.child(i));
   });
 });
 
@@ -565,4 +573,166 @@ describe('live: Condense beside what the other person typed meanwhile', () => {
       });
     }
   }
+});
+
+// ---- what a review found the one plain replace changed, each against the old command ----
+describe('past a few dozen edits, what else holds a place sees what it saw with the old command', () => {
+  const line = (i: number) => schema.nodes.paragraph.create(null, [schema.text(`  line ${i}  of the`), schema.text(' pdf  text ', [M.underline.create()])]);
+  const tag = (t: string) => schema.nodes.paragraph.create({ style: 'tag' }, schema.text(t));
+  const card = (mid: PMNode[] = [], n = 60) => schema.nodes.doc.create(null, [tag('Tag'), ...Array.from({ length: n }, (_, i) => line(i)).flatMap((p, i) => (i === n / 2 ? [...mid, p] : [p])), tag('Next')]);
+  const viewOf = (doc: PMNode) => createView(document.body.appendChild(document.createElement('div')), () => {}, createState(doc));
+  const textAt = (doc: PMNode, text: string) => { let at = -1; doc.descendants((n, pos) => { if (at < 0 && n.isText && n.text!.includes(text)) at = pos + n.text!.indexOf(text); return at < 0; }); return at; };
+  const keyed = (state: EditorState, name: string) => state.plugins.find((p) => (p as unknown as { key: string }).key.startsWith(`${name}$`))!.getState(state);
+  const presses: [string, Command, Command][] = [
+    ...(['merge', 'pilcrows', 'integrity'] as const).map((m) => [m, condense(m), oldCondense(m)] as [string, Command, Command]),
+    ['uncondense', uncondense, oldUncondense],
+  ];
+  const docFor = (what: string, mid: PMNode[] = []) => {
+    if (what !== 'uncondense') return card(mid);
+    const s = createState(card(mid));
+    return step(s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5))), oldCondense('pilcrows')).doc;
+  };
+
+  it('Find, undo, Replace: the same match, wherever the caret was', () => {
+    for (const [what, cmd, old] of presses) {
+      for (const at of [0.25, 0.5, 0.75]) {
+        const replaced = (press: Command) => {
+          const view = viewOf(docFor(what));
+          const caret = (d: PMNode) => TextSelection.near(d.resolve(Math.floor(d.content.size * at)));
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+          press(view.state, view.dispatch);
+          view.dispatch(view.state.tr.setSelection(caret(view.state.doc)));
+          setQuery(view, 'pdf');
+          undo(view.state, view.dispatch);
+          replaceOne(view, 'X');
+          const out = view.state.doc.textContent;
+          view.destroy();
+          return out;
+        };
+        const before = replaced(old);
+        expect(before, `${what} ${at}`).toContain('X');
+        expect(replaced(cmd), `${what} ${at}`).toBe(before);
+      }
+    }
+  });
+
+  it('a cite the AI is still writing, on a paragraph it leaves alone, doesn\'t stop it', async () => {
+    const { bridge } = await import('../src/editor/host');
+    const { formatCite } = await import('../src/editor/ai-cite');
+    setPref(P.aiOn, true);
+    const saved = bridge.aiAsk;
+    bridge.aiAsk = vi.fn(() => new Promise<{ text: string }>(() => {}));
+    try {
+      for (const [what, cmd, old] of presses) {
+        const run = (press: Command) => {
+          const doc = docFor(what, [schema.nodes.paragraph.create(null, schema.text('Plain words'))]);
+          const view = viewOf(doc);
+          const at = textAt(doc, 'Plain words');
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 11)));
+          void formatCite(view, () => {});
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+          press(view.state, view.dispatch);
+          const out = view.state.doc.toJSON();
+          view.destroy();
+          return out;
+        };
+        const before = run(old);
+        expect(before, what).not.toEqual(docFor(what, [schema.nodes.paragraph.create(null, schema.text('Plain words'))]).toJSON());
+        expect(run(cmd), what).toEqual(before);
+      }
+    } finally { bridge.aiAsk = saved; }
+  });
+
+  it('a picture that finished embedding after it stays embedded through undo', () => {
+    for (const [what, cmd, old] of presses) {
+      const run = (press: Command) => {
+        const pic = schema.nodes.paragraph.create(null, [schema.text('see  '), schema.nodes.image.create({ src: 'https://x.org/i.png' }), schema.text('   it  ')]);
+        const view = viewOf(docFor(what, [pic]));
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+        press(view.state, view.dispatch);
+        let at = -1;
+        view.state.doc.descendants((n, pos) => { if (n.type === schema.nodes.image) at = pos; return at < 0; });
+        const n = view.state.doc.nodeAt(at)!;
+        view.dispatch(view.state.tr.setNodeMarkup(at, null, { ...n.attrs, src: 'data:image/png;base64,AAAA' }).setMeta('addToHistory', false));
+        undo(view.state, view.dispatch);
+        const srcs: string[] = [];
+        view.state.doc.descendants((x) => { if (x.type === schema.nodes.image) srcs.push(x.attrs.src); return true; });
+        view.destroy();
+        return srcs;
+      };
+      expect(run(old), what).toEqual(['data:image/png;base64,AAAA']);
+      expect(run(cmd), what).toEqual(['data:image/png;base64,AAAA']);
+    }
+  });
+
+  it('a Create Reference waiting to be pasted, and Back, keep their places through it and its undo', async () => {
+    const { createReference } = await import('../src/editor/card-tools/reference');
+    for (const [what, cmd, old] of presses) {
+      const run = (press: Command) => {
+        const doc = docFor(what);
+        const view = viewOf(doc);
+        const at = textAt(doc, 'line 30');
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 7)));
+        createReference(view.state, view.dispatch);
+        view.dispatch(view.state.tr.setMeta(cardLinksKey, { push: { pos: at + 3, top: 0 } }));
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+        press(view.state, view.dispatch);
+        const seen = [keyed(view.state, 'reference'), cardLinksKey.getState(view.state)!.back];
+        undo(view.state, view.dispatch);
+        seen.push(keyed(view.state, 'reference'), cardLinksKey.getState(view.state)!.back);
+        view.destroy();
+        return JSON.parse(JSON.stringify(seen, (k, v) => (k === 'token' ? undefined : v)));
+      };
+      const before = run(old);
+      expect(before[2], what).toBeTruthy();
+      expect(run(cmd), what).toEqual(before);
+    }
+  });
+
+  it('an open footnote stays open', () => {
+    for (const [what, cmd, old] of presses) {
+      if (what === 'uncondense') continue; // (it needs the card's text, not one paragraph)
+      // the footnote's paragraph has a few dozen spaces to collapse; the selection is the footnote itself
+      const note = schema.nodes.paragraph.create(null, [...Array.from({ length: 40 }, (_, i) => schema.text(`w${i}  `)), schema.nodes.footnote.create({ content: [{ type: 'text', text: 'n' }] }), schema.text('  end')]);
+      const open = (press: Command) => {
+        const view = viewOf(card([note]));
+        let at = -1;
+        view.state.doc.descendants((n, pos) => { if (n.type === schema.nodes.footnote) at = pos; return at < 0; });
+        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)).setMeta('footnoteOpen', true));
+        press(view.state, view.dispatch);
+        const out = { open: keyed(view.state, 'footnotes').open, pos: keyed(view.state, 'footnotes').openPos, sel: view.state.selection.toJSON() };
+        view.destroy();
+        return out;
+      };
+      const before = open(old);
+      expect(before.open, what).toBe(true);
+      expect(open(cmd), what).toEqual(before);
+    }
+  });
+
+  it('two numbered headings that are one node keep both numbers', async () => {
+    const { numberingKey, numberMarks } = await import('../src/editor/nav/numbering');
+    for (const [what, cmd, old] of presses) {
+      if (what === 'uncondense') continue; // (it needs the card's text, not one paragraph)
+      // a heading put in twice (a copy shares the node), both numbered, with the card around them selected
+      const h = schema.nodes.paragraph.create({ style: 'block' }, schema.text('Block'));
+      const numbers = (press: Command) => {
+        const doc = schema.nodes.doc.create(null, [tag('Tag'), ...Array.from({ length: 30 }, (_, i) => line(i)), h, line(98), h, ...Array.from({ length: 30 }, (_, i) => line(i + 30))]);
+        const view = viewOf(doc);
+        const marks = new Map<number, { role: 'number' }>();
+        doc.forEach((n, pos) => { if (n === h) marks.set(pos, { role: 'number' }); });
+        view.dispatch(view.state.tr.setMeta(numberingKey, marks));
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5, view.state.doc.content.size - 3)));
+        press(view.state, view.dispatch);
+        const seen = [[...numberMarks(view.state)]];
+        undo(view.state, view.dispatch);
+        seen.push([...numberMarks(view.state)]);
+        view.destroy();
+        return seen;
+      };
+      const was = numbers(old);
+      expect(was[0], what).toHaveLength(2);
+      expect(numbers(cmd), what).toEqual(was);
+    }
+  });
 });

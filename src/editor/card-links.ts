@@ -5,7 +5,6 @@ import { levelOf, schema } from './schema';
 import { P, pref } from './prefs';
 import { scrollToTop } from './nav/sections';
 import { topSet } from './window';
-import { mappingOf } from './exact-mapping';
 import './card-links.css';
 
 /**
@@ -433,9 +432,8 @@ export const cardLinksPlugin = new Plugin<St>({
     init: () => ({ back: [], flash: null }),
     apply(tr, prev) {
       const m = tr.getMeta(cardLinksKey) as Meta | undefined;
-      const mapping = mappingOf(tr);
-      let back = tr.docChanged ? prev.back.map((b) => ({ ...b, pos: mapping.map(b.pos) })) : prev.back;
-      let flash = prev.flash && tr.docChanged ? { ...prev.flash, from: mapping.map(prev.flash.from), to: mapping.map(prev.flash.to) } : prev.flash;
+      let back = tr.docChanged ? prev.back.map((b) => ({ ...b, pos: tr.mapping.map(b.pos) })) : prev.back;
+      let flash = prev.flash && tr.docChanged ? { ...prev.flash, from: tr.mapping.map(prev.flash.from), to: tr.mapping.map(prev.flash.to) } : prev.flash;
       if (!m) return back === prev.back && flash === prev.flash ? prev : { back, flash };
       if (m.push != null) back = [...back, m.push].slice(-20);
       if (m.pop) back = back.slice(0, -1);
