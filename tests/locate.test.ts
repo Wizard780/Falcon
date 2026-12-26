@@ -6,7 +6,8 @@ import { createState } from '../src/editor/editor';
 import { schema } from '../src/editor/schema';
 import { falconKeys } from '../src/editor/keymap';
 import { selectSimilar } from '../src/editor/doc-tools';
-import { MultiSelection } from '../src/editor/multi';
+import { drawSpans, MultiSelection } from '../src/editor/multi';
+import { Decoration, DecorationSet } from 'prosemirror-view';
 import { nodesBetween, resolve, textBetween } from '../src/editor/locate';
 import { applySettings, randomDoc, rng, runScenario } from './format-scenarios';
 
@@ -56,6 +57,30 @@ describe('locate gives what ProseMirror gives', () => {
         pm.forEach((x, i) => expect(ours[i]).toBe(x));
         for (const [sep, leaf] of [['\n', '\n'], [' ', ' '], [undefined, '\n'], [undefined, undefined], ['|', null]] as const) expect(textBetween(doc, from, to, sep, leaf)).toBe(doc.textBetween(from, to, sep, leaf));
         expect(textBetween(doc, from, to, '\n', (n) => n.type.name)).toBe(doc.textBetween(from, to, '\n', (n) => n.type.name));
+      }
+    }
+  });
+});
+
+describe('drawing a multi-selection', () => {
+  type Shape = { local: [number, number, unknown][]; children: (number | Shape)[] };
+  const shape = (set: DecorationSet): Shape => {
+    const inner = set as unknown as { local: Decoration[]; children: (number | DecorationSet)[] };
+    return { local: inner.local.map((d) => [d.from, d.to, (d as unknown as { type: { attrs: unknown } }).type.attrs]), children: inner.children.map((c) => (typeof c === 'number' ? c : shape(c))) };
+  };
+
+  it('builds the same decoration set as DecorationSet.create, stretch by stretch', () => {
+    const r = rng(11);
+    for (const doc of [...docs(15), ...Array.from({ length: 15 }, (_, i) => randomDoc(rng(3000 + i), 2 + i))]) {
+      const size = doc.content.size;
+      for (let k = 0; k < 40; k++) {
+        const raw = Array.from({ length: 1 + r.int(k % 2 ? 6 : 80) }, () => { const a = r.int(size + 1); return { from: a, to: Math.min(size, a + 1 + r.int(k % 3 ? 10 : 300)) }; });
+        const sel = MultiSelection.create(doc, raw);
+        const spans = sel instanceof MultiSelection ? sel.spans : [{ from: sel.from, to: sel.to }];
+        const pm = DecorationSet.create(doc, spans.map((s) => Decoration.inline(s.from, s.to, { class: 'f-multisel' })));
+        const ours = drawSpans(doc, spans);
+        expect(shape(ours)).toEqual(shape(pm));
+        expect(ours === DecorationSet.empty).toBe(pm === DecorationSet.empty);
       }
     }
   });

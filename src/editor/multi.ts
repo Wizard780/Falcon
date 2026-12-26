@@ -100,12 +100,39 @@ export function spansOf(sel: Selection): Span[] {
   return sel instanceof MultiSelection ? sel.spans : sel.empty ? [] : [{ from: sel.from, to: sel.to }];
 }
 
+const multiDeco = (from: number, to: number) => Decoration.inline(from, to, { class: 'f-multisel' });
+
+/**
+ * DecorationSet.create(doc, a decoration per stretch), built paragraph by paragraph. ProseMirror's checks every stretch
+ * against every paragraph of the doc to find which ones go inside it: 45k stretches in a 16k-paragraph file took a
+ * second at each change. Spans come sorted and apart (normalize), so one walk hands each paragraph its own.
+ */
+export function drawSpans(doc: PMNode, spans: Span[]): DecorationSet {
+  const local: Decoration[] = [], children: (number | DecorationSet)[] = [];
+  let k = 0;
+  doc.forEach((child, start) => {
+    const end = start + child.nodeSize, inside: Decoration[] = [];
+    for (; k < spans.length && spans[k].from < end; k++) {
+      const s = spans[k];
+      // what lies wholly inside a node goes in its subtree, offsets from its content; the rest stays at the top
+      if (!child.isLeaf && s.from > start && s.to < end) inside.push(multiDeco(s.from - start - 1, s.to - start - 1));
+      else if (s.from < s.to) local.push(multiDeco(s.from, s.to));
+    }
+    if (inside.length) { const sub = DecorationSet.create(child, inside); if (sub !== DecorationSet.empty) children.push(start, end, sub); }
+  });
+  for (; k < spans.length; k++) if (spans[k].from < spans[k].to) local.push(multiDeco(spans[k].from, spans[k].to));
+  local.sort((a, b) => a.from - b.from || a.to - b.to);
+  if (!local.length && !children.length) return DecorationSet.empty;
+  // the constructor isn't in ProseMirror's types; tests/locate.test.ts checks the result against DecorationSet.create
+  return new (DecorationSet as unknown as new (local: Decoration[], children: (number | DecorationSet)[]) => DecorationSet)(local, children);
+}
+
 /** Draws every stretch of a multi-selection (the browser can only show one). */
 export const multiSelectionPlugin = new Plugin({
   props: {
     decorations(state: EditorState) {
       if (!(state.selection instanceof MultiSelection)) return null;
-      return DecorationSet.create(state.doc, state.selection.spans.map((s) => Decoration.inline(s.from, s.to, { class: 'f-multisel' })));
+      return drawSpans(state.doc, state.selection.spans);
     },
     handleKeyDown(view, ev) {
       const sel = view.state.selection;
