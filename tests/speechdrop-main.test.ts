@@ -193,7 +193,7 @@ describe('downloads on slow wifi', () => {
   it('a file that keeps arriving finishes, however long it takes (10 MB at 1 Mbit/s is about 80 s)', async () => {
     fakeClock();
     const s = sdm.createSpeechDrop({ media: 'http://sd.test/', fetchImpl: slowFetch({ chunks: 100, everyMs: 1000 }) as never });
-    const r = await after(s.download({ room: 'ab1234', index: 0, name: 'Big.docx' }), 110_000);
+    const r = await after(s.download({ room: 'ab1234', index: 0, name: 'Big.docx' }) as Promise<Buffer>, 110_000);
     expect(r.ok).toBe(true);
     if (r.ok) { expect(r.v.length).toBe(100 * 1024); expect(r.v[99 * 1024]).toBe(99); }
   });
