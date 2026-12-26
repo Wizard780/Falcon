@@ -275,6 +275,42 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     for (let i = 1; i < shown.length; i++) expect(shown[i]).toBeGreaterThan(shown[i - 1]);
   });
 
+  it('previews coming in from the peer asked restart the ask wait: an answer slowed by them is not asked of the next peer too', async () => {
+    const d = bigDoc(300);
+    const A = start(d);
+    await until(() => A.s.status.kind === 'live');
+    const c = join({ relay: ROOMS, name: 'Casey', onChange: noop }, A.s.invite());
+    open.push({ s: c });
+    await c.ready;
+    mount(c, docOf(c.binding)!);
+    await until(() => c.status.kind === 'live');
+    // each preview takes 0.4 s to go out, as over a slow link; the snapshot follows them (and start's 0.3 s)
+    const o = A.s as unknown as { send: (kind: number, list: [number, Uint8Array][], ...rest: unknown[]) => Promise<void> }, send = o.send.bind(A.s);
+    o.send = async (kind, list, ...rest) => { if (list.some(([t]) => t === 9)) await sleep(400); return send(kind, list, ...rest); };
+    const shown: PMNode[] = [];
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop, askWait: 600, onPreview: (x) => shown.push(x) }, A.s.invite());
+    const asks = sentTags(s);
+    open.push({ s });
+    await s.ready;
+    mount(s, docOf(s.binding)!);
+    await until(() => s.status.kind === 'live');
+    expect(shown.length).toBeGreaterThan(0); // the host answered, with its previews
+    expect(asks.filter((t) => t.includes(8)).length).toBe(1); // and nobody else was asked
+  });
+
+  it('a peer that sends previews and never its answer delays the join a bounded time, then it goes on as without one', async () => {
+    const A = start(bigDoc(60), { preview: false });
+    await until(() => A.s.status.kind === 'live');
+    (A.s as unknown as { answerNow: () => void }).answerNow = () => {}; // never answers
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop, askWait: 300, onPreview: noop }, A.s.invite());
+    open.push({ s });
+    const { whole } = await encodePreview(bigDoc(5));
+    const at = Date.now();
+    const feed = setInterval(() => (s as unknown as { onParts: (k: number, f: number, l: [number, Uint8Array][]) => void }).onParts(3, 0, [[9, whole]]), 100);
+    try { await until(() => s.status.kind === 'waiting', 4000, 'waiting'); } finally { clearInterval(feed); }
+    expect(Date.now() - at).toBeLessThan(2000);
+  });
+
   it('the connection drops while the preview comes in: the joiner gets the doc once it is back', async () => {
     const d = bigDoc(300);
     const A = start(d);

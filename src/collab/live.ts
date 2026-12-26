@@ -128,7 +128,7 @@ export class LiveSession {
   private liveAt = 0;
   private everWelcomed = false;
   private stopped = false;
-  private ask = { attempt: 0, timer: 0, peers: 0 };
+  private ask = { attempt: 0, timer: 0, peers: 0, longer: 0 };
   /** Loro's version when the socket last dropped: what's newer here than that, the room may lack (edits made offline) */
   private droppedAt: VersionVector | null = null;
   /** Loro's version as of the last frame of this peer's edits that went out whole: edits still queued (`pending`),
@@ -341,7 +341,7 @@ export class LiveSession {
     this.pending = [];
     this.meDirty = true;
     this.caretDirty = true;
-    this.ask = { attempt: 0, timer: 0, peers: peers.length };
+    this.ask = { attempt: 0, timer: 0, peers: peers.length, longer: 0 };
     if (peers.length) { this.set({ kind: 'syncing' }); this.sendAsk(); }
     else { this.sentAt = this.binding.doc.oplogVersion(); this.synced(); }
   }
@@ -360,6 +360,19 @@ export class LiveSession {
     const list: [number, Uint8Array][] = [[T_VERSION, this.binding.doc.oplogVersion().encode()], this.mePart()];
     if (this.o.onPreview && !holdsDoc(this.binding) && canPreview()) list.push([T_PREVIEW_OK, new Uint8Array()]);
     void this.send(FRAME_ASK, list, [this.ask.attempt]);
+    this.ask.longer = 0;
+    this.waitForAnswer();
+  }
+
+  /** A preview came in, so the answer is on its way behind it: the wait starts again, twice at most (the top, then all of it). */
+  private answerComing() {
+    if (!this.joined || this.status.kind !== 'syncing' || this.ask.longer >= 2) return;
+    this.ask.longer++;
+    this.waitForAnswer();
+  }
+
+  private waitForAnswer() {
+    window.clearTimeout(this.ask.timer);
     this.ask.timer = window.setTimeout(() => {
       if (!this.joined || this.status.kind !== 'syncing') return;
       // no answer: ask the next one (the first may be asleep with its socket not yet known dead)
@@ -395,7 +408,7 @@ export class LiveSession {
   private onParts(kind: number, from: number, list: [number, Uint8Array][]) {
     // a preview is a message of its own: it touches nothing else here (an older Falcon skips the tag, and is never sent one)
     const preview = list.find(([t]) => t === T_PREVIEW);
-    if (preview) { if (kind === FRAME_TO) this.showPreview(preview[1]); return; }
+    if (preview) { if (kind === FRAME_TO) { this.showPreview(preview[1]); this.answerComing(); } return; }
     const updates: Uint8Array[] = [];
     let version: Uint8Array | null = null;
     for (const [tag, bytes] of list) {
