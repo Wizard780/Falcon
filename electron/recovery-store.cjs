@@ -28,9 +28,15 @@ const sideOf = (p) => `${p}.gz`;
 const asBuffer = (t) => (typeof t === 'string' ? Buffer.from(t, 'utf8') : Array.isArray(t) ? Buffer.concat(t) : Buffer.from(t.buffer, t.byteOffset, t.byteLength));
 async function replace(p, data) {
   const tmp = `${p}.tmp`;
-  await fs.writeFile(tmp, data);
-  await fs.rename(tmp, p);
+  try {
+    await fs.writeFile(tmp, data);
+    await fs.rename(tmp, p);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {}); // what it got down takes the room the next try needs
+    throw err;
+  }
 }
+const noRoom = (err) => err?.code === 'ENOSPC' || err?.code === 'EDQUOT';
 /** The byte range the page says its pictures take, or none: a wrong one only costs size, as both copies are compared. */
 function mediaRange(media, length) {
   const [s, e] = Array.isArray(media) ? media : [];
@@ -39,6 +45,16 @@ function mediaRange(media, length) {
 
 /** Which plain copy this is: its bytes, and the file they were written as. */
 const plainId = (bytes, st) => `${sha(bytes)} ${st.ino}:${st.mtimeNs}`;
+/** The identity of the plain copy at `p` as it is on disk now. Throws when there's none. */
+async function diskId(p) {
+  const fh = await fs.open(p, 'r');
+  try { const st = await fh.stat({ bigint: true }); return plainId(await fh.readFile(), st); } finally { await fh.close(); }
+}
+/** The side copy for `bytes` against the plain copy `id`, its pictures [from, to) and this copy's [s, e) left out. */
+async function writeSide(p, id, from, to, bytes, s, e) {
+  const z = await gzip(Buffer.concat([Buffer.from(`${from} ${to} ${s}\n`, 'latin1'), bytes.subarray(0, s), bytes.subarray(e)]), { level: 1 });
+  await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${id}\n`, 'latin1'), z]));
+}
 /** The copy in `p` (with its side copy, when that one belongs to it), as text. Throws when there's no file. */
 function readCopy(p) {
   const fd = fsSync.openSync(p, 'r');
@@ -72,17 +88,44 @@ function recoveryStore(dir) {
     if (!bytes.length) { q.base = null; await fs.rm(p, { force: true }); await fs.rm(sideOf(p), { force: true }); return; }
     const [s, e] = mediaRange(op.media, bytes.length), media = bytes.subarray(s, e), base = q.base;
     const age = base ? Date.now() - base.at : 0, fresh = age >= 0 && age < PLAIN_EVERY_MS; // (a clock set back: no telling)
-    if (base && fresh && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) {
-      const z = await gzip(Buffer.concat([Buffer.from(`${base.from} ${base.to} ${s}\n`, 'latin1'), bytes.subarray(0, s), bytes.subarray(e)]), { level: 1 });
-      await replace(sideOf(p), Buffer.concat([Buffer.from(`${MAGIC} ${base.id}\n`, 'latin1'), z]));
+    // temp files a kill left take room main's one temp file (written over each time) doesn't
+    await Promise.all([`${p}.tmp`, `${sideOf(p)}.tmp`].map((t) => fs.rm(t, { force: true }).catch(() => {})));
+    const plain = async () => {
+      q.base = null; // until the new plain copy is known to be in place
+      await replace(p, bytes);
+      const st = await fs.stat(p, { bigint: true });
+      q.base = typeof op.shape === 'string' ? { at: Date.now(), id: plainId(bytes, st), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
+      // left behind (a crash first, or it can't be removed), it names the file this one replaced, so it's never read with it
+      await fs.rm(sideOf(p), { force: true }).catch(() => {});
+    };
+    let full;
+    try {
+      if (base && fresh && !op.final && typeof op.shape === 'string' && op.shape === base.shape && media.equals(base.media)) await writeSide(p, base.id, base.from, base.to, bytes, s, e);
+      else await plain();
       return;
+    } catch (err) {
+      if (!noRoom(err)) throw err;
+      full = err;
     }
-    q.base = null; // until the new plain copy is known to be in place
-    await replace(p, bytes);
-    const st = await fs.stat(p, { bigint: true });
-    q.base = typeof op.shape === 'string' ? { at: Date.now(), id: plainId(bytes, st), shape: op.shape, media: Buffer.from(media), from: s, to: e } : null;
-    // left behind (a crash first, or it can't be removed), it names the file this one replaced, so it's never read with it
-    await fs.rm(sideOf(p), { force: true }).catch(() => {});
+    // Nearly full: main's two copies (the old one and its temp file) fit, but not those plus the side copy. The plain
+    // copy on disk still stands, so this copy goes beside it, its pictures left out if they're that copy's, or whole.
+    let id = null;
+    try { id = await diskId(p); } catch { /* none */ }
+    if (id) {
+      const b = (q.base = base?.id === id ? base : null), same = b && media.equals(b.media);
+      try { await writeSide(p, id, same ? b.from : 0, same ? b.to : 0, bytes, same ? s : 0, same ? e : 0); return; } catch (err) { if (!noRoom(err)) throw err; }
+    }
+    // Not even that: when taking the side copy away makes room for a plain one (so main's would fit), do that and
+    // write it plain, as main does. A crash before that lands reads the plain copy, older; if it doesn't land, the
+    // side copy goes back. When it wouldn't make room, nothing changes, as with main.
+    let held = null;
+    try { held = await fs.readFile(sideOf(p)); } catch { /* none */ }
+    try {
+      const { bavail, bsize } = await fs.statfs(dir), block = (n) => Math.ceil(n / bsize) * bsize;
+      if (bavail * bsize + block(held?.length ?? 0) < block(bytes.length)) throw full;
+    } catch (err) { if (err === full) throw err; /* can't tell: try */ }
+    await fs.rm(sideOf(p), { force: true });
+    try { await plain(); } catch (err) { if (held) await replace(sideOf(p), held).catch(() => {}); throw err; }
   }
 
   return {

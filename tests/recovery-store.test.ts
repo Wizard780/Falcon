@@ -230,6 +230,62 @@ describe('recovery files: a plain copy, and a small one beside it', () => {
     });
   });
 
+  describe('a nearly full disk (the room main needs, not more: the whole run is in recovery-versions.test.ts)', () => {
+    /** fs.promises.writeFile failing with ENOSPC in `dir` for anything `fails` says, and statfs saying `free`. */
+    const fullDisk = (dir: string, fails: (p: string, size: number) => boolean, free: number) => {
+      const { writeFile, statfs } = fsp;
+      fsp.writeFile = (async (p: string, data: Uint8Array, ...rest: unknown[]) => {
+        if (path.dirname(p) === dir && fails(p, data.length)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        return (writeFile as (...a: unknown[]) => Promise<void>)(p, data, ...rest);
+      }) as typeof fsp.writeFile;
+      fsp.statfs = (async () => ({ bsize: 4096, bavail: Math.floor(free / 4096) })) as unknown as typeof fsp.statfs;
+      return () => Object.assign(fsp, { writeFile, statfs });
+    };
+    const longer = (c: { bytes: Uint8Array; media: [number, number] }, extra: string) => {
+      const t = dec.decode(c.bytes), at = t.indexOf('"doc":"') + 7, add = Buffer.byteLength(extra);
+      return { bytes: new Uint8Array(Buffer.from(t.slice(0, at) + extra + t.slice(at))), media: [c.media[0] + add, c.media[1] + add] as [number, number] };
+    };
+
+    it('when the plain copy can\'t be written, the copy goes beside the one on disk, its pictures still left out', async () => {
+      const r = rng(31), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
+      await store.write('', A.bytes, { shape: 'S', media: A.media });
+      const undo = fullDisk(dir, (f) => f === `${p}.tmp`, 0); // no room for a second plain copy
+      try {
+        expect(await store.write('', B.bytes, { shape: 'S', media: B.media, final: true })).toBe(true);
+      } finally { undo(); }
+      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
+      expect(fs.readFileSync(p, 'utf8')).toBe(dec.decode(A.bytes));
+      const side = fs.readFileSync(`${p}.gz`), inner = gunzipSync(side.subarray(side.indexOf(10) + 1));
+      expect(inner.subarray(0, inner.indexOf(10)).toString()).toBe(`${A.media[0]} ${A.media[1]} ${B.media[0]}`);
+    });
+
+    it('when taking the side copy away to make room doesn\'t help after all, it goes back', async () => {
+      const r = rng(37), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
+      await store.write('', A.bytes, { shape: 'S', media: A.media });
+      await store.write('', B.bytes, { shape: 'S', media: B.media });
+      const held = fs.statSync(`${p}.gz`).size, C = longer(copyOf(r, 3, PICS[0]), 'typed '.repeat(20_000));
+      const undo = fullDisk(dir, (_f, size) => size > held, 1e9); // statfs says there's room; only the side copy's size fits
+      try {
+        expect(await store.write('', C.bytes, { shape: 'S', media: C.media, final: true })).toBe(false);
+      } finally { undo(); }
+      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
+    });
+
+    it('and when it wouldn\'t make room, the side copy stays where it is', async () => {
+      const r = rng(41), dir = tmpDir(), store = recoveryStore(dir), p = store.file(''), A = copyOf(r, 1, PICS[0]), B = copyOf(r, 2, PICS[0]);
+      await store.write('', A.bytes, { shape: 'S', media: A.media });
+      await store.write('', B.bytes, { shape: 'S', media: B.media });
+      const C = longer(copyOf(r, 3, PICS[0]), 'typed '.repeat(20_000)), rm = fsp.rm, removed: string[] = [];
+      fsp.rm = (async (t: fs.PathLike, o?: fs.RmOptions) => { removed.push(String(t)); return rm(t, o); }) as typeof fsp.rm;
+      const undo = fullDisk(dir, () => true, 0);
+      try {
+        expect(await store.write('', C.bytes, { shape: 'S', media: C.media, final: true })).toBe(false);
+      } finally { undo(); fsp.rm = rm; }
+      expect(removed).not.toContain(`${p}.gz`);
+      expect(recoveryStore(dir).read('')).toBe(dec.decode(B.bytes));
+    });
+  });
+
   it('only the newest copy waits; the ones it replaced report how it went, and one marked final stays final', async () => {
     const r = rng(13), store = recoveryStore(tmpDir()), p = store.file('');
     const [a, b, c, d] = [1, 2, 3, 4].map((k) => copyOf(r, k, PICS[0]));

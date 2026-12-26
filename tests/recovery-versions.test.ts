@@ -112,3 +112,87 @@ describe.runIf(mainCjs && mainRecoveryTs)('recovery files between this version a
     expect(main.unpackList(mainProcess(dir).read())[0].doc.eq(c)).toBe(true);
   });
 });
+
+// A nearly full disk: each copy gets exactly the room main needs (its copy on disk and the new one's temp file), less
+// than that, or plenty. Run beside main's own handler when its code is in the checkout; in CI, against what main
+// must do with that room (its write lands exactly when both fit). This version must read back at least as new as
+// main after every write, and, wherever a crash stops it, nothing older than main had before the write began.
+describe('a nearly full disk: never behind main', () => {
+  const big = Array.from({ length: 2400 }, (_, i) => paragraph.create(null, i % 40 === 0 ? [schema.text(`p${i} `), image.create({ src: `data:image/png;base64,${'Q'.repeat(3000 + i)}` })] : [schema.text(`p${i} `.repeat(30))]));
+  const make = (c: string, pic = 0, name = 'Big') => list(doc.create(null, [paragraph.create(null, [schema.text(c), image.create({ src: `data:image/png;base64,${String.fromCharCode(65 + pic).repeat(20_000)}` })]), ...big]), true, name);
+  const block = (n: number) => 4096 * Math.ceil(n / 4096);
+  const size = (data: unknown) => Array.isArray(data) ? data.reduce((a: number, b: Uint8Array) => a + b.length, 0) : (data as Uint8Array | string).length;
+  const used = (d: string, except: string) => fs.readdirSync(d).map((n) => path.join(d, n)).filter((n) => n !== except).reduce((t, n) => t + block(fs.statSync(n).size), 0);
+  type Step = { c: string; min: number; pic?: number; name?: string; final?: boolean; room: 'exact' | 'short' | 'none' | 'plenty'; killed?: boolean };
+  const STEPS: Step[] = [
+    { c: 'A', min: 0, room: 'exact' }, { c: 'B', min: 1, room: 'exact' }, { c: 'P', min: 1.5, room: 'exact', killed: true },
+    { c: 'C', min: 2, pic: 1, room: 'exact' }, // its picture changed
+    { c: 'D', min: 3, pic: 1, room: 'exact', killed: true }, { c: 'E', min: 11, pic: 1, room: 'exact', killed: true }, // ten minutes on
+    { c: 'F', min: 12, pic: 1, name: 'Other', room: 'exact' }, // the docs changed
+    { c: 'G', min: 13, pic: 1, name: 'Other', final: true, room: 'exact' }, // a reload
+    { c: 'H', min: 14, pic: 1, name: 'Other', room: 'short' }, { c: 'Q', min: 14.5, pic: 2, name: 'Other', room: 'none' }, // full { c: 'I', min: 15, pic: 2, name: 'Other', room: 'short' }, // no room even for main
+    { c: 'J', min: 16, pic: 2, name: 'Other', room: 'exact' }, { c: 'K', min: 17, pic: 2, name: 'Other', room: 'plenty' }, // room again
+    { c: 'L', min: 18, pic: 2, name: 'Other', room: 'exact', killed: true }, { c: 'M', min: 40, pic: 0, room: 'exact' },
+    { c: 'N', min: 41, pic: 0, room: 'exact' }, { c: 'O', min: 42, pic: 0, final: true, room: 'exact' }, // quit
+  ];
+
+  it('with exactly main\'s room, too little, and room again: ten-minute copies, a picture changed, the docs changed, reload and quit, killed at every step', async () => {
+    const dir = tmp(), other = tmp(), store = recoveryStore(dir), old = mainCjs ? mainProcess(other) : null;
+    const io = req('node:fs/promises') as typeof fsp, { writeFile, rename, rm, statfs } = io, now = Date.now, t0 = now();
+    const room = new Map<string, number>([[dir, Infinity], [other, Infinity]]);
+    let kills: string[] | null = null; // what a crash before each of this version's file operations would read
+    const note = () => { if (kills) kills.push(recoveryStore(dir).read('')); };
+    io.writeFile = (async (p: string, data: Uint8Array, ...rest: unknown[]) => {
+      const d = path.dirname(p), limit = room.get(d);
+      if (d === dir) note();
+      if (limit !== undefined && used(d, p) + block(size(data)) > limit) { // gets down what fits, then the disk is full
+        const all = Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data as Uint8Array)]);
+        await writeFile(p, all.subarray(0, Math.max(0, limit - used(d, p) - 4096)));
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      return (writeFile as (...a: unknown[]) => Promise<void>)(p, data, ...rest);
+    }) as typeof io.writeFile;
+    io.statfs = (async (d: string) => { // the free room the same as the writes see it
+      const limit = room.get(d)!;
+      return { bsize: 4096, bavail: limit === Infinity ? 1e9 : Math.max(0, Math.floor((limit - used(d, '')) / 4096)) };
+    }) as unknown as typeof io.statfs;
+    io.rename = (async (a: string, b: string) => { if (path.dirname(a) === dir) note(); return rename(a, b); }) as typeof io.rename;
+    io.rm = (async (p: string, o: unknown) => { if (path.dirname(String(p)) === dir) note(); return (rm as (...a: unknown[]) => Promise<void>)(p, o); }) as typeof io.rm;
+    const text = (s: string) => (s ? unpackList(s)[0].doc.child(0).firstChild!.text! : '');
+    const order = (s: string) => (s ? STEPS.findIndex((st) => st.c === text(s)) : -1);
+    let mainHas = '', mainSize = 0; // main's copy: from its handler, or what it must hold
+    const sent = new Map<string, string>();
+    try {
+      for (const st of STEPS) {
+        const l = make(st.c, st.pic, st.name), copy = Buffer.from(packDisk(l, l));
+        const exact = block(mainSize) + block(copy.length);
+        const limit = st.room === 'plenty' ? Infinity : st.room === 'exact' ? exact : exact - 4096;
+        room.set(dir, st.room === 'none' ? used(dir, '') : limit); room.set(other, st.room === 'none' ? used(other, '') : limit);
+        if (st.killed) { // killed as a write was nearly done, leaving its temp files
+          const left = copy.subarray(0, copy.length - 4096);
+          fs.writeFileSync(path.join(other, 'recovery.json.tmp'), left);
+          for (const f of ['recovery.json.tmp', 'recovery.json.gz.tmp']) fs.writeFileSync(path.join(dir, f), left);
+        }
+        Date.now = () => t0 + st.min * 60_000;
+        if (old) { await old.write([copy]); expect(text(old.read()), `main at ${st.c}`).toBe(st.room === 'short' || st.room === 'none' ? mainHas : st.c); }
+        const before = mainHas;
+        if (st.room !== 'short' && st.room !== 'none') { mainHas = st.c; mainSize = copy.length; }
+        const where = { media: [0, 0] as [number, number] };
+        kills = [];
+        const pieces = [...diskPieces(l, l, where)].filter((b): b is Uint8Array => b !== null);
+        sent.set(st.c, Buffer.concat(pieces).toString('utf8'));
+        await store.write('', pieces, { shape: diskShape(l), media: where.media, final: !!st.final });
+        await store.drain();
+        const crashes = kills;
+        kills = null;
+        const got = recoveryStore(dir).read('');
+        expect(order(got), `at ${st.c}: read ${text(got)}, main has ${mainHas}`).toBeGreaterThanOrEqual(STEPS.findIndex((x) => x.c === mainHas));
+        expect(got === sent.get(text(got)), `at ${st.c}: copy ${text(got)} read back changed`).toBe(true);
+        for (const [i, k] of crashes.entries()) expect(order(k), `at ${st.c}, crash before operation ${i}: read ${text(k)}, main had ${before}`).toBeGreaterThanOrEqual(STEPS.findIndex((x) => x.c === before));
+      }
+    } finally {
+      Object.assign(io, { writeFile, rename, rm, statfs });
+      Date.now = now;
+    }
+  }, 60_000);
+});

@@ -53,7 +53,17 @@ if (require.main === module) {
     try { return fs.readFileSync(gz).subarray(0, 200).toString('latin1').split('\n')[0].split(' ')[2] === sha(fs.readFileSync(gz.slice(0, -3))); } catch { return false; }
   };
   const stop = (p) => { fs.writeFileSync(path.join(dir, '..', 'between'), SLOTS.find((sl) => p.endsWith(sl ? `recovery-${sl}.json` : 'recovery.json'))); return new Promise(() => {}); };
-  const fsp = fs.promises, rm = fsp.rm;
+  const fsp = fs.promises, rm = fsp.rm, writeFile = fsp.writeFile, rename = fsp.rename;
+  // which side copies landed after a plain copy didn't fit (../fallbacks), so the full-disk run shows they happen
+  const plainFailed = new Set();
+  fsp.writeFile = async (p, ...rest) => {
+    try { return await writeFile(p, ...rest); } catch (err) { if (/\.json\.tmp$/.test(String(p)) && err.code === 'ENOSPC') plainFailed.add(String(p).slice(0, -4)); throw err; }
+  };
+  fsp.rename = async (a, b) => {
+    await rename(a, b);
+    if (String(b).endsWith('.json')) plainFailed.delete(String(b));
+    else if (String(b).endsWith('.gz') && plainFailed.has(String(b).slice(0, -3))) fs.appendFileSync(path.join(dir, '..', 'fallbacks'), `${b}\n`);
+  };
   if (mode === 'between' || mode === 'rmfail') fsp.rm = async (p, o) => {
     if (!String(p).endsWith('.gz')) return rm(p, o);
     if (mode === 'rmfail') throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
