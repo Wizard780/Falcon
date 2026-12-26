@@ -8,10 +8,11 @@ on:
   # run by hand (Actions tab or `gh workflow run build.yml --ref main`) when a run is lost, e.g. in a GitHub outage
   workflow_dispatch:
 
-# a new push to a PR cancels that PR's older run, so stale runs don't hold the scarce macOS runners
+# a new push cancels the older run of its PR, or of main, so stale runs don't hold the scarce macOS runners.
+# A release takes main's newest build, so an overtaken one is never used.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # The unit tests, split over runners by file (vitest --shard)
