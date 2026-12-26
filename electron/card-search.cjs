@@ -1027,8 +1027,8 @@ function walk(ix, p) {
     if (!ws[k]) { touched++; if (listed <= cap) list[listed++] = k; }
     ws[k] = sc;
   };
-  // (touch() written out again here, where every posting goes: called from here, V8 stopped inlining it whenever a
-  // changes index had cards to merge, which made typing a quarter slower)
+  // (touch() written out again here, where every posting goes: called from here, it ran about 2.5 times slower once a
+  // changes index had cards to merge, for reasons inside V8, which made typing a quarter slower)
   const run = (x, i, e) => {
     for (; i < e; i++) {
       const k = x[i];
