@@ -99,6 +99,7 @@ export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
  * typing pause): each line holds every doc's header and the blocks that changed since the copy before, and a
  * checksum. Reading stops at the first line that is cut short or doesn't fit, leaving the copy as of the line before.
  */
+const LINES_MAX = 256 * 1024;
 export type OnDisk = {
   /** names the whole copy the lines go after: the desktop app adds a line only to the copy it names */
   id: string; seq: number;
@@ -112,10 +113,11 @@ export const onDisk = (list: Backup[], id: string): OnDisk => ({ id, seq: 0, siz
 /**
  * The line that takes the file from `disk` to `list`, or null when only a whole copy will do: a doc came, went or
  * moved, a picture or a table changed (picture indices count across the whole file), or the lines would outgrow an
- * eighth of the copy (at most about 15 ms more to read back at launch, for a 14 MB file).
+ * eighth of the copy or 256 KB (past that, reading them back at launch takes measurably longer than the copy alone).
  */
 export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes: Uint8Array; disk: OnDisk } | null {
   if (list.length !== disk.docs.length) return null;
+  const room = Math.min(disk.size / 8, LINES_MAX) - disk.tail;
   const parts: Uint8Array[] = [], docs: OnDisk['docs'] = [];
   let size = 0;
   const add = (bytes: Uint8Array) => { parts.push(bytes); size += bytes.length; };
@@ -136,7 +138,7 @@ export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes
       for (let k = from; k < now.length - end; k++) {
         if (k > from) add(COMMA);
         add(blockJson(now[k]));
-        if (disk.tail + size > disk.size / 8) return null;
+        if (size > room) return null;
       }
       add(utf8.encode(']'));
     }
@@ -150,7 +152,7 @@ export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes
   let at = 1;
   for (const p of parts) { line.set(p, at); at += p.length; }
   line.set(utf8.encode(' ' + crc.toString(16).padStart(8, '0')), at);
-  if (disk.tail + line.length > disk.size / 8) return null;
+  if (line.length > room) return null;
   return { bytes: line, disk: { ...disk, seq: disk.seq + 1, tail: disk.tail + line.length, docs } };
 }
 
