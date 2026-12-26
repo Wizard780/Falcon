@@ -158,7 +158,9 @@ describe('Auto-Format to Verbatim in one step', () => {
           expect(JSON.stringify(back)).toBe(json);
           expect(back.apply(from).doc!.eq(step.apply(from).doc!)).toBe(true);
         }
-        expect(inverse.apply(next).doc!.eq(doc)).toBe(true);
+        // undo puts back the very paragraph objects, as doc.slice did: plugins remember headings by node (card numbers)
+        const back = inverse.apply(next).doc!;
+        expect(back.content.content.every((n, i) => n === doc.child(i))).toBe(true);
         doc = next;
       }
       let a = state.apply(old), c = state.apply(now);
@@ -183,12 +185,15 @@ describe('Auto-Format to Verbatim in one step', () => {
 
   it('makes one step, and no per-paragraph replace, however many paragraphs change', () => {
     const r = rng(7), kids: PMNode[] = [];
-    for (let i = 0; i < 1500; i++) kids.push(paragraph.create(null, t(`Point ${i} here.`, [b(), sz(13)])), paragraph.create(null, t(`Smith ${i}.`, [b(), sz(13)])), paragraph.create(null, t(words(r, 8), [sz(8)])));
+    for (let i = 0; i < 1500; i++) kids.push(paragraph.create(null, t(`Point ${i} here.`, [b(), sz(13)])), paragraph.create(null, t(`Smith ${i}.`, [b(), sz(13)])), paragraph.create(null, t(words(r, 8), [sz(8)])), paragraph.create(null, t('The report found more.', [sz(8)])));
     let s = createState(schema.node('doc', null, kids));
     const apply = vi.spyOn(ReplaceStep.prototype, 'apply'), invert = vi.spyOn(ReplaceStep.prototype, 'invert'), slice = vi.spyOn(s.doc, 'slice');
     const tr = take(s, autoFormatVerbatim);
     expect(tr.steps.length).toBe(2); // the first paragraph alone, last, so typing beside it joins the undo as before
     expect((tr.steps[0] as ReplaceRangesStep).parts.length).toBeGreaterThan(4000);
+    // undo puts back the very paragraphs, even the many that are alike
+    const back = tr.steps[0].invert(tr.docs[0]).apply(tr.docs[1]).doc!;
+    expect(back.content.content.every((n, i) => n === tr.docs[0].child(i))).toBe(true);
     s = s.apply(tr);
     s = s.apply(take(s, undo));
     s = s.apply(take(s, redo));

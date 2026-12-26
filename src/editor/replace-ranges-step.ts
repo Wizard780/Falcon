@@ -186,13 +186,15 @@ export class ReplaceRangesStep extends Step {
   getMap() { return (this.made ??= new RangesMap(this.parts.flatMap((p) => [p.from, p.to - p.from, p.slice.size]))); }
 
   invert(doc: PMNode) {
-    const old: Slice[] = [], share = sharer();
-    const keep = (block: PMNode, start: number, lo: number, hi: number) => {
+    const old: Slice[] = [];
+    const keep = (share: (nodes: PMNode[]) => Slice) => (block: PMNode, start: number, lo: number, hi: number) => {
       const cut = pieces(block.content, cutsOf(this.parts, start, lo, hi));
       for (let i = lo; i < hi; i++) old[i] = share(cut[(i - lo) * 2 + 1]);
       return block;
     };
-    const whole = eachBlock(doc, this.parts, keep) ?? (betweenBlocks(doc, this.parts) ? keep(doc, 0, 0, this.parts.length) : null);
+    // whole paragraphs are seldom the same as each other, and undo puts back the very nodes doc.slice would
+    const whole = eachBlock(doc, this.parts, keep(sharer())) ??
+      (betweenBlocks(doc, this.parts) ? keep((nodes) => new Slice(Fragment.from(nodes), 0, 0))(doc, 0, 0, this.parts.length) : null);
     let shift = 0;
     return new ReplaceRangesStep(this.parts.map((p, i) => {
       const from = p.from + shift;
