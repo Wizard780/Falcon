@@ -1,4 +1,5 @@
-import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Mark, type MarkType, type Node as PMNode } from 'prosemirror-model';
+import { ReplaceStep } from 'prosemirror-transform';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
@@ -6,6 +7,7 @@ import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
 import { bulkAttrs } from './bulk-attrs';
+import { replaceEach } from './replace-ranges-step';
 
 const M = schema.marks;
 export const isHeading = (n: PMNode) => levelOf(n) > 0;
@@ -59,7 +61,7 @@ function targetRanges(state: EditorState, fallback: 'word' | 'none'): Range[] {
 }
 
 /** Calls fn for each text node slice inside the ranges, with its paragraph, until `done` says to skip the rest. */
-function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode) => void, done = () => false) {
+function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number, to: number, para: PMNode, pos: number) => void, done = () => false) {
   // ranges in order (nearly always): one walk, not one from the top of the doc for each
   if (ranges.length > 1 && ranges.every((r, i) => !i || r.from >= ranges[i - 1].to)) {
     let i = 0;
@@ -68,7 +70,7 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
       const end = pos + node.nodeSize;
       while (i < ranges.length && ranges[i].to <= pos) i++;
       if (i === ranges.length || ranges[i].from >= end) return false;
-      if (node.isText && parent) for (let k = i; k < ranges.length && ranges[k].from < end; k++) fn(node, Math.max(ranges[k].from, pos), Math.min(ranges[k].to, end), parent);
+      if (node.isText && parent) for (let k = i; k < ranges.length && ranges[k].from < end; k++) fn(node, Math.max(ranges[k].from, pos), Math.min(ranges[k].to, end), parent, pos);
       return true;
     });
     return;
@@ -76,7 +78,7 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
   for (const { from, to } of ranges) {
     if (!done()) doc.nodesBetween(from, to, (node, pos, parent) => {
       if (done()) return false;
-      if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent);
+      if (node.isText && parent) fn(node, Math.max(from, pos), Math.min(to, pos + node.nodeSize), parent, pos);
       return true;
     });
   }
@@ -454,21 +456,22 @@ export const toggleCase: Command = (state, dispatch) => {
     const out = isUpper ? (wordStart ? c.toUpperCase() : c.toLowerCase()) : isTitle ? c.toLowerCase() : c.toUpperCase();
     return out.length === 1 ? out : c;
   };
-  const tr = state.tr;
+  // conv keeps every length, so all the parts count positions in the doc as it is now
+  const parts: ReplaceStep[] = [];
   for (const r of ranges) {
     let prev = r.from > 0 ? state.doc.textBetween(r.from - 1, r.from, ' ', ' ') : ' ';
     let line: PMNode | null = null;
-    eachText(state.doc, [r], (node, from, to, para) => {
+    eachText(state.doc, [r], (node, from, to, para, pos) => {
       // a new paragraph starts a new word
       if (line && para !== line) prev = ' ';
       line = para;
-      const piece = state.doc.textBetween(from, to);
+      const piece = node.text!.slice(from - pos, to - pos);
       let out = '';
       for (const c of piece) { out += conv(c, prev === '' || /[\s\-–—"“([‘]/.test(prev)); prev = c; }
-      if (out !== piece) tr.replaceWith(from, to, schema.text(out, node.marks));
+      if (out !== piece) parts.push(new ReplaceStep(from, to, new Slice(Fragment.from(schema.text(out, node.marks)), 0, 0)));
     });
   }
-  return finish(state, tr, dispatch);
+  return finish(state, replaceEach(state.tr, parts), dispatch);
 };
 
 /**

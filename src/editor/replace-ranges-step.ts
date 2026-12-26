@@ -271,3 +271,25 @@ export function replaceRanges(tr: Transaction, ranges: readonly Range[], text: s
   // insertText leaves a caret where a selection ended in or at the end of what it replaced
   if (collapse && !tr.selection.empty) tr.setSelection(Selection.near(tr.selection.$to));
 }
+
+/** This many replacements or fewer stay ProseMirror's own steps, as with bulkMarks. */
+const PLAIN_MAX = 8;
+
+/**
+ * tr.step for each of `parts`, in order: ReplaceSteps that don't overlap, each inside one paragraph and counting
+ * positions in tr.doc as it is now. The same doc, but one step when there are many. The last part stays a plain step
+ * of its own, made last, so typing next to it joins the undo as it did.
+ */
+export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP): Transaction {
+  const start = tr.mapping.maps.length;
+  const put = (p: ReplaceStep) => { const s = p.map(tr.mapping.slice(start)); if (s) tr.step(s); };
+  const sorted = parts.slice(0, -1).sort((a, b) => a.from - b.from), last = parts[parts.length - 1];
+  const apart = (a: ReplaceStep, b: ReplaceStep) => a.to <= b.from || b.to <= a.from;
+  if (parts.length <= PLAIN_MAX || sorted.some((p, i) => (i && !apart(sorted[i - 1], p)) || !apart(p, last))) {
+    parts.forEach(put);
+    return tr;
+  }
+  for (let i = sorted.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(sorted.slice(Math.max(0, i - perStep), i)));
+  put(last);
+  return tr;
+}
