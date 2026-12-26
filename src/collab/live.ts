@@ -143,6 +143,7 @@ export class LiveSession {
   private hasDoc = false;
   private offs: (() => void)[] = [];
   private previews = Promise.resolve(); // decoded one after another, so the whole one comes after the top
+  private previewBlocks = 0; // the blocks of the preview shown: one with no more (another peer's top, after a re-ask) isn't
 
   /** `doc`: what the host just seeded Loro with, so ready doesn't build it again */
   constructor(private o: SessionOpts, binding: Binding, doc?: PMNode) {
@@ -462,7 +463,7 @@ export class LiveSession {
     this.previews = this.previews.then(async () => {
       const doc = await decodePreview(copy);
       // the live doc may have come in meanwhile: it wins
-      if (doc && !this.stopped && !this.hasDoc && !holdsDoc(this.binding)) show(doc);
+      if (doc && doc.childCount > this.previewBlocks && !this.stopped && !this.hasDoc && !holdsDoc(this.binding)) { this.previewBlocks = doc.childCount; show(doc); }
     }).catch(() => {});
   }
 

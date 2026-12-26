@@ -249,6 +249,31 @@ describe('a preview in a session', { timeout: 30_000 }, () => {
     }
   });
 
+  it('a slow answer and an ask to the next peer: a top that comes in after all of it never replaces it', async () => {
+    const d = bigDoc(300);
+    const A = start(d);
+    await until(() => A.s.status.kind === 'live');
+    let cView: EditorView | undefined;
+    const c = join({ relay: ROOMS, name: 'Casey', onChange: noop, preview: () => cView?.state.doc ?? null }, A.s.invite());
+    open.push({ s: c });
+    await c.ready;
+    cView = mount(c, docOf(c.binding)!);
+    await until(() => c.status.kind === 'live');
+    // both answer slowly, so the joiner asks the second before the first's snapshot is in
+    for (const s of [A.s, c]) {
+      const o = s as unknown as { answerNow: (...a: unknown[]) => void }, now = o.answerNow.bind(s);
+      o.answerNow = (...a) => { setTimeout(() => now(...a), 1500); };
+    }
+    const shown: number[] = [];
+    const s = join({ relay: ROOMS, name: 'Blake', onChange: noop, askWait: 400, onPreview: (x) => shown.push(x.childCount) }, A.s.invite());
+    open.push({ s });
+    await s.ready;
+    await sleep(300);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.at(-1)).toBe(d.childCount);
+    for (let i = 1; i < shown.length; i++) expect(shown[i]).toBeGreaterThan(shown[i - 1]);
+  });
+
   it('the connection drops while the preview comes in: the joiner gets the doc once it is back', async () => {
     const d = bigDoc(300);
     const A = start(d);
