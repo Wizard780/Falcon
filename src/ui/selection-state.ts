@@ -5,7 +5,7 @@ import { readSplit, type ReadSplit } from '../editor/outline';
 
 type SelResult = { style: ParaStyle; marks: Set<string>; size: number | null };
 const cache = new WeakMap<EditorState, SelResult>();
-let lastRange: { doc: PMNode; from: number; to: number; res: SelResult } | null = null;
+const lastRange = new WeakMap<PMNode, { from: number; to: number; res: SelResult }>(); // each doc's last range: a closed file's doc isn't held
 
 /** What the toolbar lights up: the paragraph style at the cursor and the marks the selection fully carries. */
 export function selectionState(state: EditorState): SelResult {
@@ -28,9 +28,10 @@ export function selectionState(state: EditorState): SelResult {
     return res;
   }
   const { from, to } = selection;
-  if (lastRange && lastRange.doc === doc && lastRange.from === from && lastRange.to === to) {
-    cache.set(state, lastRange.res);
-    return lastRange.res;
+  const last = lastRange.get(doc);
+  if (last && last.from === from && last.to === to) {
+    cache.set(state, last.res);
+    return last.res;
   }
   let first = true;
   const marks = new Set<string>();
@@ -78,7 +79,7 @@ export function selectionState(state: EditorState): SelResult {
   });
   const size = hasSize && !multipleSizes ? commonSize : null;
   const res: SelResult = { style, marks, size };
-  lastRange = { doc, from, to, res };
+  lastRange.set(doc, { from, to, res });
   cache.set(state, res);
   return res;
 }

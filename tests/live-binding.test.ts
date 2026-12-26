@@ -721,6 +721,34 @@ it('syncs a big Replace All and its undo, beside what the other person typed mea
   expect(mm(A)).toBe(before.replace('untouched', 'untouched (B)'));
 });
 
+it('syncs a big Shift-F3 and its undo, beside what the other person typed meanwhile', async () => {
+  const u = schema.marks.underline.create();
+  const { A, B } = await pair(schema.node('doc', null, Array.from({ length: 251 }, (_, i) => i === 100 ? P('normal', 'untouched')
+    : schema.node('paragraph', { style: 'normal' }, [schema.text(`the line ${i} `), schema.text('of the', [u]), schema.text(' file')]))));
+  const before = mm(A);
+  // every paragraph but the untouched one, so its 750 text nodes change in one step
+  let end = 0;
+  for (let i = 0; i < 100; i++) end += A.view.state.doc.child(i).nodeSize;
+  A.view.dispatch(A.view.state.tr.setSelection(TextSelection.create(A.view.state.doc, 1, end - 1)));
+  run(A, K['Shift-F3']);
+  caret(B, 'untouched', 9);
+  type(B, ' (B)');
+  await flush(A, B);
+  const both = () => {
+    expect(A.view.state.doc.child(100).textContent).toBe('untouched (B)');
+    expect(mm(B)).toBe(mm(A));
+    return B.view.state.doc.child(98).textContent;
+  };
+  expect(both()).toBe('THE LINE 98 OF THE FILE');
+  for (const [cmd, line] of [[undo, 'the line 98 of the file'], [redo, 'THE LINE 98 OF THE FILE'], [undo, 'the line 98 of the file']] as const) {
+    run(A, cmd);
+    await tick(10);
+    await flush(A, B);
+    expect(both()).toBe(line);
+  }
+  expect(mm(A)).toBe(before.replace('untouched', 'untouched (B)'));
+});
+
 it("keeps the other person's caret in its table cell through a big Replace All", async () => {
   const { table, table_row, table_cell } = schema.nodes;
   const cell = () => table_cell.create(null, [1, 2, 3].map(() => P('normal', 'x the')));
@@ -765,4 +793,21 @@ it('syncs linked excerpts and their positions across edits and Loro undo', async
   type(B, '?');
   await flush(A, B);
   expect(A.view.state.doc.lastChild?.textContent).toBe('Trips rose?');
+});
+
+it('typing above a link in a live session keeps the other paragraphs drawn on both sides', async () => {
+  const tag = P('tag', 'Transit'), cite = P('normal', 'Smith'), body = P('normal', 'Trips rose');
+  const from = tag.nodeSize + cite.nodeSize + 1, to = from + body.content.size;
+  const start = to + 1, end = start + body.nodeSize;
+  const references = [{ from, to, start, end, by: 0, hl: 'keep', heading: false }];
+  const { A, B } = await pair(schema.node('doc', { references }, [tag, cite, body, P('normal', 'Trips rose')]));
+  const kept = [A, B].map((s) => s.view.nodeDOM(start));
+  caret(B, 'Transit');
+  type(B, 'New ');
+  await flush(A, B);
+  for (const [i, s] of [A, B].entries()) {
+    expect(s.view.state.doc.attrs.references[0].start).toBe(start + 4);
+    expect(s.view.nodeDOM(start + 4)).toBe(kept[i]);
+    expect(s.view.dom.textContent).toBe('New TransitSmithTrips roseTrips rose');
+  }
 });
