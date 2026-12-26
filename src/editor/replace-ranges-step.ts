@@ -57,6 +57,8 @@ class RangesMap extends StepMap {
       const mid = (lo + hi) >> 1;
       if (this.start(mid) + this.size(mid, false) < pos) lo = mid + 1; else hi = mid;
     }
+    // and ones ending where it starts: the range after can bring pos back to their end (an insert before a deletion)
+    while (lo > 0 && lo < n && this.start(lo - 1) + this.size(lo - 1, false) === this.start(lo)) lo--;
     let last = lo, flags = 0, token: number | null = null;
     while (last < n && this.start(last) <= pos) last++;
     // from the last one back, so the ranges still to come sit where they did
@@ -140,6 +142,115 @@ const cutsOf = (ranges: readonly Range[], start: number, lo: number, hi: number)
   return cuts;
 };
 
+/**
+ * The doc with every part put in at once, for parts the other paths don't take: one may also run from inside a paragraph
+ * to inside a later one beside it (Condense joining them), sit between blocks, or put in a slice open one level at either
+ * end (splitting a paragraph: uncondense, and the undo of a join). Each touched paragraph is rebuilt once and the rest stay
+ * the same objects. The result is ProseMirror's own for each of these shapes; anything else is null, and apply falls back
+ * to one part at a time. `old`, when given, gets what each part replaces, as doc.slice gives it.
+ */
+function across(doc: PMNode, parts: readonly ReplaceStep[], old?: Slice[]): PMNode | null {
+  let at = 0;
+  const level = (node: PMNode, start: number): PMNode | null => {
+    const end = start + node.content.size, out: PMNode[] = [];
+    // child i starts at cs; everything before pos is in out, or in the paragraph being rebuilt
+    let i = 0, cs = start, pos = start;
+    let open: { node: PMNode; content: PMNode[] } | null = null;
+    const close = () => {
+      const content = Fragment.from(open!.content);
+      if (!open!.node.type.validContent(content)) return false;
+      out.push(open!.node.copy(content));
+      open = null;
+      return true;
+    };
+    const copy = (to: number) => {
+      while (pos < to) {
+        const child = node.child(i), ce = cs + child.nodeSize;
+        if (pos === cs && !open && to >= ce) { out.push(child); pos = cs = ce; i++; continue; }
+        if (!child.isTextblock || (pos === cs) === !!open) return false;
+        if (pos === cs) { open = { node: child, content: [] }; pos++; }
+        const stop = Math.min(to, ce - 1);
+        if (stop > pos) child.content.cut(pos - cs - 1, stop - cs - 1).forEach((n) => { open!.content.push(n); });
+        pos = stop;
+        if (to < ce) break;
+        if (!close()) return false;
+        pos = cs = ce;
+        i++;
+      }
+      return true;
+    };
+    const put = (slice: Slice) => {
+      const { content, openStart, openEnd } = slice, n = content.childCount;
+      if (!n) return !openStart && !openEnd;
+      if (!openStart && !openEnd && content.firstChild!.isInline) {
+        if (!open) return false;
+        content.forEach((c) => { open!.content.push(c); });
+        return true;
+      }
+      for (let k = 0; k < n; k++) {
+        const b = content.child(k), first = k === 0 && openStart > 0, last = k === n - 1 && openEnd > 0;
+        if (b.isInline || ((first || last) && !b.isTextblock) || !open !== !first) return false;
+        // the open first block's text goes on the end of the paragraph it lands in, the open last one starts a paragraph
+        if (!first && last) open = { node: b, content: [] };
+        if (first || last) b.content.forEach((c) => { open!.content.push(c); });
+        else out.push(b);
+        if (first && !last && !close()) return false;
+      }
+      return true;
+    };
+    while (at < parts.length && parts[at].from >= start && parts[at].to <= end) {
+      const p = parts[at];
+      if (p.slice.openStart > 1 || p.slice.openEnd > 1) return null;
+      // the child holding p.from, or starting at it
+      let j = i, s = cs;
+      while (j < node.childCount && s + node.child(j).nodeSize <= p.from) s += node.child(j++).nodeSize;
+      const holder = j < node.childCount && s < p.from ? node.child(j) : null;
+      if (holder && !holder.isTextblock) {
+        // inside a table: its own level takes this part and the ones after it there
+        if (p.to >= s + holder.nodeSize || !copy(s) || open) return null;
+        const kid = level(holder, s + 1);
+        if (!kid) return null;
+        out.push(kid);
+        pos = cs = s + holder.nodeSize;
+        i = j + 1;
+        continue;
+      }
+      if (!copy(p.from)) return null;
+      // where p.to falls: the child holding it, or past the last one it covers
+      let k = i, e = cs;
+      while (k < node.childCount && e + node.child(k).nodeSize <= p.to) e += node.child(k++).nodeSize;
+      const into = k < node.childCount && e < p.to ? node.child(k) : null;
+      if (into && !into.isTextblock) return null;
+      const fromIn = pos > cs ? 1 : 0, toIn = into ? 1 : 0;
+      if (fromIn - p.slice.openStart !== toIn - p.slice.openEnd) return null;
+      // a join today's tr.join made only goes between two paragraphs side by side, with nothing between
+      if ((p as unknown as { structure: boolean }).structure && p.from < p.to && !(fromIn && toIn && k === i + 1 && p.from === e - 1 && p.to === e + 1)) return null;
+      if (old) {
+        const sameBlock = fromIn && toIn && k === i;
+        if (sameBlock) old[at] = new Slice(node.child(i).content.cut(p.from - cs - 1, p.to - cs - 1), 0, 0);
+        else {
+          const nodes: PMNode[] = [];
+          for (let m = i, ms = cs; m < node.childCount && ms < p.to; ms += node.child(m++).nodeSize) {
+            const c = node.child(m), me = ms + c.nodeSize;
+            if (me > p.from) nodes.push(c.cut(Math.max(0, p.from - ms - 1), Math.min(c.content.size, p.to - ms - 1)));
+          }
+          old[at] = new Slice(Fragment.from(nodes), fromIn, toIn);
+        }
+      }
+      if (!put(p.slice)) return null;
+      i = k;
+      cs = e;
+      pos = p.to;
+      at++;
+    }
+    if (!copy(end) || open) return null;
+    const content = Fragment.from(out);
+    return node.type.validContent(content) ? node.copy(content) : null;
+  };
+  const out = level(doc, 0);
+  return out && at === parts.length ? out : null;
+}
+
 /** One object for each of the few slices that keep coming up: a replace keeps one per match for undo, and journals them. */
 function sharer() {
   const seen: Slice[] = [];
@@ -179,6 +290,8 @@ export class ReplaceRangesStep extends Step {
     };
     const next = ok && (eachBlock(doc, this.parts, fill) ?? (betweenBlocks(doc, this.parts) ? fill(doc, 0, 0, this.parts.length) : null));
     if (ok && next) return StepResult.ok(next);
+    const joined = across(doc, this.parts);
+    if (joined) return StepResult.ok(joined);
     // an edit undo skips over split a paragraph inside one of the ranges: replace them one at a time
     for (let i = this.parts.length - 1; i >= 0; i--) {
       const r = this.parts[i].apply(doc);
@@ -200,7 +313,8 @@ export class ReplaceRangesStep extends Step {
     };
     // whole paragraphs are seldom the same as each other, and undo puts back the very nodes doc.slice would
     const whole = eachBlock(doc, this.parts, keep(sharer())) ??
-      (betweenBlocks(doc, this.parts) ? keep((nodes) => new Slice(Fragment.from(nodes), 0, 0))(doc, 0, 0, this.parts.length) : null);
+      (betweenBlocks(doc, this.parts) ? keep((nodes) => new Slice(Fragment.from(nodes), 0, 0))(doc, 0, 0, this.parts.length) : null) ??
+      (across(doc, this.parts, old) ? doc : null);
     let shift = 0;
     return new ReplaceRangesStep(this.parts.map((p, i) => {
       const from = p.from + shift;
@@ -386,4 +500,25 @@ export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perS
   if (capped) tr.step(new ReplaceRangesStep([moved(end[0])!], undefined, undefined, true));
   else end.forEach(put);
   return tr;
+}
+
+/**
+ * Edits made in `groups`, one after another. Each group is sorted, as stepParts takes it, and counts positions in the doc
+ * as that group starts; the same doc and mapping as one ReplaceStep each, every group from its last part back (where two
+ * parts touch, the later one in the list goes first). The very first and very last of those get plain steps of their own,
+ * as replaceEach does, so quick edits around this join its undo or don't, as before.
+ */
+export function stepGroups(tr: Transaction, groups: readonly (readonly ReplaceStep[])[], perStep = PER_STEP): Transaction {
+  const all = groups.filter((g) => g.length);
+  if (all.reduce((n, g) => n + g.length, 0) <= PLAIN_MAX) {
+    for (const g of all) for (let i = g.length - 1; i >= 0; i--) tr.step(g[i]);
+    return tr;
+  }
+  const first = all[0], last = all[all.length - 1];
+  tr.step(first[first.length - 1]);
+  for (const g of all) {
+    const middle = g.slice(g === last ? 1 : 0, g === first ? -1 : g.length);
+    for (let i = middle.length; i > 0; i -= perStep) tr.step(new ReplaceRangesStep(middle.slice(Math.max(0, i - perStep), i)));
+  }
+  return tr.step(last[0]);
 }
