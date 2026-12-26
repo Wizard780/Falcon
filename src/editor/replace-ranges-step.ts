@@ -200,7 +200,8 @@ function across(doc: PMNode, parts: readonly ReplaceStep[], old?: Slice[]): PMNo
     };
     while (at < parts.length && parts[at].from >= start && parts[at].to <= end) {
       const p = parts[at];
-      if (p.slice.openStart > 1 || p.slice.openEnd > 1) return null;
+      // (one starting inside a table the level above already rebuilt: ProseMirror decides that one)
+      if (p.from < pos || p.slice.openStart > 1 || p.slice.openEnd > 1) return null;
       // the child holding p.from, or starting at it
       let j = i, s = cs;
       while (j < node.childCount && s + node.child(j).nodeSize <= p.from) s += node.child(j++).nodeSize;

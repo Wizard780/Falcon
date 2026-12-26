@@ -223,6 +223,11 @@ function compare(name: string, s0: EditorState, cmd: Command, old: Command) {
   const bulk = t.steps.some((x) => x instanceof ReplaceRangesStep);
   // a few edits stay the very steps it made (but the 6 pt mark rides in the separator, so its mark steps are gone)
   if (!bulk && !ot.steps.some(isMark)) expect(t.steps.map((x) => x.toJSON()), name).toEqual(ot.steps.filter((x) => !isMark(x)).map((x) => x.toJSON()));
+  // undo history joins an edit to the one before by the first map of one and the last non-empty map of the other
+  const ranges = (m: { forEach: (f: (a: number, b: number, c: number, d: number) => void) => void }) => { const out: number[] = []; m.forEach((a, b, c, d) => out.push(a, b, c, d)); return out; };
+  const lastMap = (x: Transaction) => { for (let i = x.mapping.maps.length - 1; i >= 0; i--) { const r = ranges(x.mapping.maps[i]); if (r.length) return r; } return []; };
+  if (ot.steps.length) expect(ranges(t.mapping.maps[0]), name).toEqual(ranges(ot.mapping.maps[0]));
+  expect(lastMap(t), name).toEqual(lastMap(ot));
   const sNew = s0.apply(t), sOld = s0.apply(ot);
   same(sNew.doc, sOld.doc, name);
   expect(sNew.selection.toJSON(), name).toEqual(sOld.selection.toJSON());
@@ -355,27 +360,34 @@ describe('Condense on a big card', () => {
 
 describe('ReplaceRangesStep: joins and splits in one pass give ProseMirror\'s own result', () => {
   it('random joins, splits, block inserts and deletes against one ReplaceStep at a time', () => {
-    let fast = 0;
-    for (let seed = 1; seed <= 400; seed++) {
+    let fast = 0, refused = 0;
+    for (let seed = 1; seed <= 1000; seed++) {
       const r = rng(seed * 31337);
       const doc = randomDoc(r);
       // the gaps between and inside paragraphs, in order, each made into a part of some shape
       const spots: { pos: number; inside: PMNode | null; start: number }[] = [];
       doc.descendants((n, pos) => {
-        if (n.isTextblock) { for (let k = 0; k <= n.content.size; k++) spots.push({ pos: pos + 1 + k, inside: n, start: pos + 1 }); return false; }
+        // the gap before each block too, and after the last in its parent
+        spots.push({ pos, inside: null, start: pos });
+        if (n.isTextblock) { for (let k = 0; k <= n.content.size; k++) spots.push({ pos: pos + 1 + k, inside: n, start: pos + 1 }); spots.push({ pos: pos + n.nodeSize, inside: null, start: pos }); return false; }
         return true;
       });
+      spots.sort((x, y) => x.pos - y.pos || (x.inside ? 1 : 0) - (y.inside ? 1 : 0));
       const parts: ReplaceStep[] = [];
       let end = 0;
       for (const sp of spots) {
-        if (sp.pos < end || r(5)) continue;
-        const para = sp.inside!;
-        const kind = r(4);
-        if (kind === 0) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from([para.copy(), schema.nodes.paragraph.create({ style: 'undertag' })]), 1, 1), true));
+        if (sp.pos < end || r(5) || (!sp.inside && r(3))) continue;
+        const para = sp.inside ?? schema.nodes.paragraph.create();
+        // shapes PM refuses in places (blocks in text, joins with no paragraph after): now and then, so most sets still apply
+        const kind = sp.inside ? (r(8) ? r(4) : 4 + r(2)) : r(3) ? 2 : 4 + r(2);
+        if (kind === 4) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from(randomPara(r, 'normal')), r(2), r(2))));
+        else if (kind === 5) parts.push(new ReplaceStep(sp.pos, sp.pos + 2, Slice.empty, true)); // a join, if a paragraph ends here
+        else if (kind === 0) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from([para.copy(), schema.nodes.paragraph.create({ style: 'undertag' })]), 1, 1), true));
         else if (kind === 1) parts.push(new ReplaceStep(sp.pos, sp.pos, new Slice(Fragment.from(schema.text('¶', [some(r, POOL)])), 0, 0)));
         else {
           // to some later gap: within the paragraph, or into one after it (joining)
-          const later = spots.filter((x) => x.pos >= sp.pos && x.pos <= sp.pos + 30);
+          // mostly gaps of the same kind (text to text, block to block), so ProseMirror takes most sets
+          const later = spots.filter((x) => x.pos >= sp.pos && x.pos <= sp.pos + 30 && (!!x.inside === !!sp.inside || !r(20)));
           const to = some(r, later).pos;
           parts.push(new ReplaceStep(sp.pos, to, kind === 2 ? Slice.empty : new Slice(Fragment.from(schema.text('j')), 0, 0)));
         }
@@ -386,13 +398,22 @@ describe('ReplaceRangesStep: joins and splits in one pass give ProseMirror\'s ow
       for (let i = parts.length - 1; i >= 0 && slow; i--) slow = parts[i].apply(slow).doc;
       const step = new ReplaceRangesStep(parts);
       const [res, calls] = countApplies(() => step.apply(doc));
-      if (!slow) { expect(res.doc, `seed ${seed}`).toBe(null); continue; }
+      if (!slow) { expect(res.doc, `seed ${seed}`).toBe(null); refused++; continue; }
       same(res.doc!, slow, `seed ${seed}`);
       if (!calls) fast++;
       // and the undo puts it back
       same(step.invert(doc).apply(res.doc!).doc!, doc, `seed ${seed} undo`);
     }
-    expect(fast).toBeGreaterThan(150);
+    expect(fast).toBeGreaterThan(100);
+    expect(refused).toBeGreaterThan(20);
+  });
+
+  it('a part from inside a table to after it fails as ProseMirror does, not dropping the edit in the table', () => {
+    const { table, table_row, table_cell, paragraph } = schema.nodes;
+    const doc = schema.nodes.doc.create(null, [table.create(null, table_row.create(null, table_cell.create(null, paragraph.create(null, schema.text('ab'))))), paragraph.create(null, schema.text('cd'))]);
+    const parts = [new ReplaceStep(4, 5, Slice.empty), new ReplaceStep(5, 10, Slice.empty)];
+    expect(parts[1].apply(doc).doc).toBe(null);
+    expect(new ReplaceRangesStep(parts).apply(doc).doc).toBe(null);
   });
 });
 

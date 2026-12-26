@@ -533,7 +533,7 @@ export function condense(mode: CondenseMode): Command {
     after.reverse();
     // Then the joins, last to first, never across a heading between two paragraphs: each a tr.join and the separator's
     // insertText, or deleting an empty paragraph, counted in the doc the whitespace edits left.
-    const joins: ReplaceStep[] = [];
+    const joins: ReplaceStep[] = [], marked = new Set<number>();
     if (mode !== 'integrity') {
       const at: number[] = [];
       let shift = 0;
@@ -551,7 +551,9 @@ export function condense(mode: CondenseMode): Command {
         if (prev) {
           // $from.marks() between the two joined paragraphs
           let marks: readonly Mark[] = prev.marks.filter((m) => m.type.spec.inclusive !== false || m.isInSet(cur.marks));
-          if (small) marks = M.size.create({ pt: 6 }).addToSet(marks);
+          const six = M.size.create({ pt: 6 });
+          // addMark made its steps after the separator unless the 6 pt was there already
+          if (small && !six.isInSet(marks)) { marks = six.addToSet(marks); marked.add(joins.length); }
           joins.push(new ReplaceStep(at[i] - 1, at[i] - 1, new Slice(Fragment.from(schema.text(sep, marks)), 0, 0)));
           typed = true;
         }
@@ -559,7 +561,7 @@ export function condense(mode: CondenseMode): Command {
       }
     }
     const tr = stepGroups(state.tr, [[...spaces].reverse(), [...joins].reverse()]);
-    const sel = typed && selectionAfter(state, [...spaces, ...joins], tr.doc);
+    const sel = typed && selectionAfter(state, [...spaces, ...joins], tr.doc, marked.has(joins.length - 1));
     return finish(state, sel ? tr.setSelection(sel) : tr, dispatch);
   };
 }
@@ -569,12 +571,12 @@ export function condense(mode: CondenseMode): Command {
  * each one with text read the selection, which settles a MultiSelection's stretches, and left a caret where it ended at
  * the end of the text put in. Null where it simply maps through the edits, as the transaction's own does.
  */
-function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: PMNode): Selection | null {
+function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: PMNode, markedLast: boolean): Selection | null {
   const sel = state.selection;
   let spans = sel instanceof MultiSelection ? sel.spans : null;
   if (!spans && !(sel instanceof TextSelection)) return null; // whole doc, a picture or table cells never end at typed text
-  let { anchor, head } = sel, size = state.doc.content.size, caret = false;
-  for (const e of edits) {
+  let { anchor, head } = sel, size = state.doc.content.size, caret = false, settledAt = -1;
+  for (const [k, e] of edits.entries()) {
     const map = e.getMap();
     if (spans) spans = spans.map((s) => ({ from: map.map(s.from, 1), to: map.map(s.to, -1) }));
     else { anchor = map.map(anchor); head = map.map(head); }
@@ -586,6 +588,7 @@ function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: 
       else {
         [anchor, head] = clean.length ? [clean[0].from, clean[0].to] : [Math.min(spans[spans.length - 1]?.from ?? 1, size), Math.min(spans[spans.length - 1]?.from ?? 1, size)];
         spans = null;
+        settledAt = k;
       }
     }
     if ((spans || anchor !== head) && (spans ? spans[0].to : Math.max(anchor, head)) === e.from + e.slice.size) {
@@ -596,6 +599,8 @@ function selectionAfter(state: EditorState, edits: readonly ReplaceStep[], doc: 
   }
   if (spans) return MultiSelection.create(doc, spans);
   if (sel instanceof TextSelection && !caret) return null;
+  // stretches settled into a TextSelection by the very last step stay as made: nothing after it mapped them
+  if (!caret && settledAt === edits.length - 1 && !markedLast) return TextSelection.create(doc, anchor, head);
   // TextSelection.map
   const $head = doc.resolve(head), $anchor = doc.resolve(anchor);
   return $head.parent.inlineContent ? new TextSelection($anchor.parent.inlineContent ? $anchor : $head, $head) : Selection.near($head);
