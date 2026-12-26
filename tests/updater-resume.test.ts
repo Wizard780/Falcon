@@ -16,7 +16,7 @@ const NAME = `Falcon-9.9.9-${process.arch}.dmg`;
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 
 type Req = { url: string; range?: string; ifRange?: string };
-type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number; plan?: (number | 'kill' | null)[]; onRange?: (res: http.ServerResponse, from: number) => void };
+type Serve = { blob: Buffer; etag?: string; dropAt?: number; stallAt?: number; stallHeaders?: boolean; ignoreRange?: boolean; extra?: number; plan?: (number | 'kill' | null)[]; pauseAt?: [number, number]; onRange?: (res: http.ServerResponse, from: number) => void };
 
 let server: http.Server, base = '', ud = '', reqs: Req[] = [], served = 0, serve: Serve;
 let events: ({ state: string; done?: number } | null)[] = [];
@@ -61,6 +61,12 @@ beforeEach(async () => {
     const stall = serve.stallAt !== undefined; serve.stallAt = undefined;
     const chunk = body.subarray(at, cut !== undefined ? Math.max(at, cut) : body.length);
     served += chunk.length;
+    if (serve.pauseAt && cut === undefined) { // goes quiet for a while, then sends the rest
+      const [byte, ms] = serve.pauseAt;
+      res.write(chunk.subarray(0, byte - at));
+      setTimeout(() => res.end(chunk.subarray(byte - at)), ms);
+      return;
+    }
     if (cut === undefined) { res.end(chunk); return; }
     res.write(chunk, () => { if (!stall) setTimeout(() => res.destroy(), 20); }); // a stall just goes quiet
   });
@@ -68,6 +74,7 @@ beforeEach(async () => {
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   process.env.FALCON_UPDATE_FEED = `${base}/feed`;
   process.env.FALCON_UPDATE_IDLE_MS = '300';
+  process.env.FALCON_UPDATE_WHOLE_MS = '0'; // only silence counts, unless a test gives the 20 minutes a length
   Object.defineProperty(process, 'platform', { value: 'darwin' }); // the .dmg is this machine's installer
   const app = { getVersion: () => '0.0.1', isPackaged: false, getPath: (k: string) => (k === 'userData' ? ud : '/nowhere/Falcon.app/Contents/MacOS/Falcon') };
   require.cache[require.resolve('electron')] = { exports: {
@@ -75,16 +82,21 @@ beforeEach(async () => {
     ipcMain: { handle: (ch: string, fn: () => Promise<string>) => { handlers[ch] = fn; } },
     BrowserWindow: { getAllWindows: () => [{ webContents: { send: (_c: string, u: { state: string } | null) => events.push(u) } }] },
   } } as never;
+  load();
+});
+
+/** A fresh updater, reading the environment again. */
+function load() {
   delete require.cache[require.resolve('../electron/updater.cjs')];
   // start() schedules a check in 500 ms and every 4 hours: the tests run each check themselves
   const [st, si] = [globalThis.setTimeout, globalThis.setInterval];
   Object.assign(globalThis, { setTimeout: () => 0, setInterval: () => 0 });
   try { require('../electron/updater.cjs').start(); } finally { Object.assign(globalThis, { setTimeout: st, setInterval: si }); }
-});
+}
 
 afterEach(async () => {
   Object.defineProperty(process, 'platform', { value: realPlatform });
-  delete process.env.FALCON_UPDATE_FEED; delete process.env.FALCON_UPDATE_IDLE_MS;
+  delete process.env.FALCON_UPDATE_FEED; delete process.env.FALCON_UPDATE_IDLE_MS; delete process.env.FALCON_UPDATE_WHOLE_MS;
   server.closeAllConnections();
   await new Promise((r) => server.close(r));
   fs.rmSync(ud, { recursive: true, force: true });
@@ -256,7 +268,7 @@ describe('update download on bad networks', () => {
   });
 
   // Whatever a proxy does to Range requests, plain requests that work finish the update within a few checks, as on main.
-  const KINDS = ['206 drop', '206 nothing', '200 drop', '416', 'bad range', 'silence'] as const;
+  const KINDS = ['206 drop', '206 nothing', '200 drop', '416', '500', 'bad range', 'silence'] as const;
   const rand = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
   it.each(Array.from({ length: 40 }, (_, i) => i + 1))('random Range trouble, seed %i: done within five checks', async (seedN) => {
     const r = rand(seedN);
@@ -268,7 +280,7 @@ describe('update download on bad networks', () => {
       const cut = (lo: number) => lo + Math.floor(r() * (SIZE - lo));
       const brk = () => setTimeout(() => res.destroy(), 20);
       if (kind === 'silence') return;
-      if (kind === '416') { res.writeHead(416); res.end(); return; }
+      if (kind === '416' || kind === '500') { res.writeHead(Number(kind)); res.end(); return; }
       if (kind === 'bad range') { res.writeHead(206, { 'content-range': `bytes 0-${SIZE - 1}/${SIZE}` }); res.end(serve.blob); return; }
       if (kind === '200 drop') { res.writeHead(200, { 'content-length': SIZE }); res.write(serve.blob.subarray(0, cut(0)), brk); return; }
       res.writeHead(206, { 'content-length': SIZE - from, 'content-range': `bytes ${from}-${SIZE - 1}/${SIZE}` });
@@ -278,6 +290,50 @@ describe('update download on bad networks', () => {
     let checks = 0, state;
     do state = await check(); while (state !== 'ready' && ++checks < 5);
     expect({ state, kinds }).toMatchObject({ state: 'ready' });
+  });
+
+  it('a pause longer than the silence limit within the first 20 minutes waits, as main did', async () => {
+    process.env.FALCON_UPDATE_WHOLE_MS = '1500'; // the 20 minutes, scaled
+    load();
+    serve.pauseAt = [SIZE / 2, 800]; // quiet for 800 ms, past the 300 ms silence limit
+    expect(await check()).toBe('ready');
+    expect(dmgs()).toHaveLength(1);
+  });
+
+  it('silence after the first 20 minutes still ends the try', async () => {
+    process.env.FALCON_UPDATE_WHOLE_MS = '400';
+    load();
+    serve.stallAt = SIZE / 2;
+    const t0 = Date.now();
+    expect(await check()).toBe('failed');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(390);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(fs.statSync(part()).size).toBe(SIZE / 2);
+  });
+
+  it('an HTTP error to a Range request starts over with a plain request in the same check', async () => {
+    seed(serve.blob.subarray(0, SIZE / 2));
+    serve.onRange = (res) => { res.writeHead(500); res.end(); };
+    expect(await check()).toBe('ready');
+    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
+  });
+
+  it('a 206 to a plain request is taken as main takes it: the size and checksum decide', async () => {
+    server.prependListener('request', (req, res) => {
+      if (req.url !== '/dmg' || req.headers.range) return;
+      res.writeHead(206, { 'content-length': SIZE, 'content-range': `bytes 0-${SIZE - 1}/${SIZE}` });
+      res.end(serve.blob);
+      res.writeHead = () => res; res.end = () => res; res.write = () => true;
+    });
+    expect(await check()).toBe('ready');
+    expect(dmgs()).toHaveLength(1);
+  });
+
+  it('a note that cannot be written does not stop the download', async () => {
+    const real = fs.promises.writeFile;
+    fs.promises.writeFile = ((f: string, ...a: unknown[]) => (String(f).endsWith('.part.json') ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' })) : (real as (...x: unknown[]) => Promise<void>)(f, ...a))) as typeof real;
+    try { expect(await check()).toBe('ready'); } finally { fs.promises.writeFile = real; }
+    expect(dmgs()).toHaveLength(1);
   });
 
   it('a changed release under the same name is never glued onto the old bytes', async () => {

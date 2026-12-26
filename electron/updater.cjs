@@ -67,8 +67,10 @@ async function json(url) {
   return r.json();
 }
 
-// A download is limited by silence, not length: slow wifi can take an hour over an installer. A test feed may shorten it.
+// A download gets 20 minutes, as it always had, and then as long as bytes keep coming: slow wifi can take an hour over
+// an installer. Only silence past both limits ends it. A test feed may shorten them.
 const IDLE = (TEST_FEED && Number(process.env.FALCON_UPDATE_IDLE_MS)) || 60_000;
+const WHOLE = TEST_FEED && process.env.FALCON_UPDATE_WHOLE_MS !== undefined ? Number(process.env.FALCON_UPDATE_WHOLE_MS) : 20 * 60_000;
 // a partial is continued this many times at most, then downloaded whole: a connection that breaks every resume can't hold
 // an update back more than a few checks longer than main's plain requests would
 const MAX_RESUMES = 4;
@@ -88,8 +90,9 @@ async function download(url, part, want, size, onBytes) {
   if (!ok) await discard(part); // none, from another release, from an older Falcon, or longer than the file
   else if (have === size) return true;
   const from = ok ? have : 0;
-  // retry: a range the server can't give from our partial (416, or a Content-Range that doesn't line up) starts over at once
-  const bad = (msg, retry = false) => Object.assign(new Error(msg), { drop: true, retry: retry && from > 0 });
+  // retry: a Range request the server refuses (416, any HTTP error, or a Content-Range that doesn't line up) starts over
+  // at once with a plain request, which is all main ever sends
+  const bad = (msg) => Object.assign(new Error(msg), { drop: true, retry: from > 0 });
   const headers = { 'User-Agent': HEADERS['User-Agent'] };
   if (from) {
     headers.Range = `bytes=${from}-`;
@@ -97,24 +100,29 @@ async function download(url, part, want, size, onBytes) {
   }
   const ctl = new AbortController();
   let idle;
-  const wait = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), IDLE); idle.unref?.(); };
+  const end = Date.now() + WHOLE;
+  const wait = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => ctl.abort(new Error(`no data for ${IDLE / 1000} s`)), Math.max(IDLE, end - Date.now()));
+    idle.unref?.();
+  };
   // at: bytes in the partial now. A 200 starts it again at 0, so only bytes past `from` are progress
   let disk = false, at = from, append = false, restarted = false;
   wait(); // covers the wait for the headers too
   try {
     const r = await net.fetch(url, { headers, cache: 'no-store', signal: ctl.signal });
-    if (!r.ok || !r.body) throw bad(`HTTP ${r.status} for ${url}`, r.status === 416);
-    if (r.status === 206) {
+    if (!r.ok || !r.body) throw bad(`HTTP ${r.status} for ${url}`);
+    if (r.status === 206 && from) {
       const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get('content-range') || '');
-      if (!from || !m || +m[1] !== from || +m[2] !== size - 1 || +m[3] !== size) throw bad(`unexpected range for ${url}`, true);
+      if (!m || +m[1] !== from || +m[2] !== size - 1 || +m[3] !== size) throw bad(`unexpected range for ${url}`);
       append = true;
       onBytes(at);
-    } else { // the whole file, from the start: a server that ignores Range, or a changed release
+    } else { // the whole file, from the start: a plain request's reply (taken as main takes it), a server that ignores Range, or a changed release
       at = 0;
       restarted = from > 0;
       const etag = r.headers.get('etag');
       const note = JSON.stringify({ sha: want, size, ...(strong(etag) ? { etag } : {}) });
-      if (size) await fsp.writeFile(part + '.json', note).catch((e) => { disk = true; throw e; });
+      if (size) await fsp.writeFile(part + '.json', note).catch(() => {}); // without it the next try just can't resume
     }
     // pipeline passes a network error on to the file too: only an error the file raised first is the disk's
     const src = Readable.fromWeb(r.body);
@@ -224,7 +232,7 @@ async function fetchInstaller(info, asset, sums) {
         if (resumed && !clean) continue;
         throw new Error(wrong);
       }
-      await fsp.rm(part + '.json', { force: true });
+      await fsp.rm(part + '.json', { force: true }).catch(() => {});
       await fsp.rename(part, to);
     }
     if (update?.state === 'installing') return; // an older one is going in now; this one waits for next launch
