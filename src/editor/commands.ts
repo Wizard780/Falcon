@@ -2,6 +2,7 @@ import type { Mark, MarkType, Node as PMNode } from 'prosemirror-model';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { P, pref, type CondenseMode } from './prefs';
+import { lookupsFor, viaProseMirror, type Lookups } from './locate';
 import type { FalconBridge } from './host';
 import { repairPdfText, type IsWord } from './pdf-repair';
 import { bulkMarks, type MarkEdit } from './bulk-marks';
@@ -84,10 +85,10 @@ function eachText(doc: PMNode, ranges: Range[], fn: (node: PMNode, from: number,
 
 /** Splits ranges so heading paragraphs are dropped (used by Cite when a selection mixes headings and body). */
 function withoutHeadings(doc: PMNode, ranges: Range[]): Range[] {
-  const out: Range[] = [];
+  const out: Range[] = [], L = lookupsFor(ranges.length);
   let hasBody = false;
   for (const { from, to } of ranges) {
-    doc.nodesBetween(from, to, (node, pos) => {
+    L.nodesBetween(doc, from, to, (node, pos) => {
       if (!node.isTextblock) return true;
       if (!isHeading(node)) {
         hasBody = true;
@@ -104,10 +105,11 @@ const isWS = (c: string) => /\s/.test(c);
 
 /** Drop whitespace at the edges of each range: F8/F9/F10 never mark the spaces around a selection. */
 function trimRanges(doc: PMNode, ranges: Range[]): Range[] {
+  const L = lookupsFor(ranges.length);
   return ranges
     .map(({ from, to }) => {
-      while (from < to && isWS(doc.textBetween(from, from + 1, '\n', '\n') || 'x')) from++;
-      while (to > from && isWS(doc.textBetween(to - 1, to, '\n', '\n') || 'x')) to--;
+      while (from < to && isWS(L.textBetween(doc, from, from + 1, '\n', '\n') || 'x')) from++;
+      while (to > from && isWS(L.textBetween(doc, to - 1, to, '\n', '\n') || 'x')) to--;
       return { from, to };
     })
     .filter((r) => r.from < r.to);
@@ -120,14 +122,14 @@ const toggleRanges = (doc: PMNode, picked: Range[]) => {
 };
 
 /** Underline cut into the middle of emphasis also takes the emphasized spaces next to it, so no box ends on a space. */
-function growOverEmphasizedSpace(doc: PMNode, r: Range): Range {
+function growOverEmphasizedSpace(doc: PMNode, r: Range, L: Lookups = viaProseMirror): Range {
   let { from, to } = r;
   const emphSpace = (pos: number) => {
     if (pos < 0 || pos >= doc.content.size) return false;
-    const $p = doc.resolve(pos + 1);
-    if ($p.parent !== doc.resolve(pos).parent) return false;
-    const ch = doc.textBetween(pos, pos + 1, '\n', '\n');
-    return isWS(ch || 'x') && !!M.emphasis.isInSet(doc.resolve(pos + 1).marks());
+    const $p = L.resolve(doc, pos + 1);
+    if ($p.parent !== L.resolve(doc, pos).parent) return false;
+    const ch = L.textBetween(doc, pos, pos + 1, '\n', '\n');
+    return isWS(ch || 'x') && !!M.emphasis.isInSet(L.resolve(doc, pos + 1).marks());
   };
   while (emphSpace(from - 1)) from--;
   while (emphSpace(to)) to++;
@@ -171,8 +173,9 @@ export function toggleCharMark(type: MarkType, opts: { fallback?: 'word' | 'none
       const off = type === M.underline && pref(P.styleOffClears) ? [type, ...OFF_CLEARS] : [type];
       return finish(state, bulkMarks(state.tr, picked.flatMap((r) => strip(r, off))), dispatch);
     }
+    const L = lookupsFor(ranges.length);
     const edits = ranges.flatMap((r): MarkEdit[] => {
-      if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r);
+      if (type === M.underline) r = growOverEmphasizedSpace(state.doc, r, L);
       return [{ ...r, mark: type.create(), add: true }, ...(named ? strip(r, STYLE_CLEARS) : [])];
     });
     return finish(state, bulkMarks(state.tr, edits), dispatch);
@@ -250,9 +253,9 @@ export const clearFormatting: Command = (state, dispatch) => {
     if (!$f.depth) return false;
     ranges = [{ from: $f.start(), to: $f.end() }];
   }
-  const plain = new Map<number, PMNode>();
+  const plain = new Map<number, PMNode>(), L = lookupsFor(ranges.length);
   for (const r of ranges) {
-    state.doc.nodesBetween(r.from, r.to, (node, pos) => {
+    L.nodesBetween(state.doc, r.from, r.to, (node, pos) => {
       if (!node.isTextblock) return true;
       const whole = r.from <= pos + 1 && r.to >= pos + 1 + node.content.size;
       if (whole && (node.attrs.style !== 'normal' || node.attrs.indent)) plain.set(pos, node);
@@ -268,10 +271,10 @@ export const clearFormatting: Command = (state, dispatch) => {
 /** Paragraphs touched by the selection, as [node, pos] pairs. */
 export function selectedParas(state: EditorState): [PMNode, number][] {
   const out: [PMNode, number][] = [];
-  const seen = new Set<number>();
+  const seen = new Set<number>(), L = lookupsFor(state.selection.ranges.length);
   // every stretch of a multi-selection, not just the last one
   for (const r of state.selection.ranges) {
-    state.doc.nodesBetween(r.$from.pos, r.$to.pos, (node, pos) => {
+    L.nodesBetween(state.doc, r.$from.pos, r.$to.pos, (node, pos) => {
       if (node.isTextblock) { if (!seen.has(pos)) { seen.add(pos); out.push([node, pos]); } return false; }
       return true;
     });
