@@ -203,6 +203,22 @@ describe('Tabroom lookups when Tabroom does not answer', () => {
     expect(after.decisions.g4).toEqual(expect.objectContaining({ outcome: 'W' }));
   });
 
+  it('during the cool-down, a saved paradigm is still shown, as on main', async () => {
+    const mem = new Map<string, unknown>();
+    const store = {
+      getCache: async (b: string, k: string) => (mem.has(`${b}:${k}`) ? mem.get(`${b}:${k}`) : null),
+      setCache: async (b: string, k: string, v: unknown) => void mem.set(`${b}:${k}`, v),
+    };
+    const saved = await fetchJudgeParadigm({ name: 'Jane Smith' }, { ...opts(), store });
+    expect(saved.cached).toBe(false);
+    modeFor = () => 'blackhole';
+    await resolveTeamDecisionsFromTabroom(query, opts());
+    const n = requests.length;
+    const again = await fetchJudgeParadigm({ name: 'Jane Smith' }, { ...opts(), store });
+    expect(again.cached).toBe(true);
+    expect(requests).toHaveLength(n);
+  });
+
   it('a probe that fails starts another cool-down without a burst of retries', async () => {
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
