@@ -102,6 +102,21 @@ function eachBlock(doc: PMNode, ranges: readonly Range[], edit: (block: PMNode, 
   return at === ranges.length ? out : null;
 }
 
+/**
+ * Whether every range starts and ends between two of the doc's own blocks (whole paragraphs, Auto-Format's), so the
+ * doc can take them all the way a paragraph takes ranges of its text: the doc's content counts from position 0.
+ */
+function betweenBlocks(doc: PMNode, ranges: readonly Range[]) {
+  const cuts = cutsOf(ranges, 0, 0, ranges.length);
+  let c = 0;
+  doc.forEach((_, off) => { while (c < cuts.length && cuts[c] === off) c++; });
+  while (c < cuts.length && cuts[c] === doc.content.size) c++;
+  return c === cuts.length;
+}
+
+/** Parts that each put in whole blocks (whole paragraphs, Auto-Format's), not text inside one. */
+const blocksOnly = (parts: readonly ReplaceStep[]) => parts.every((p) => p.slice.content.firstChild?.isBlock && !p.slice.openStart && !p.slice.openEnd);
+
 /** The nodes of `content` between each two cuts (sorted offsets), in one pass. */
 function pieces(content: Fragment, cuts: readonly number[]): PMNode[][] {
   let piece: PMNode[] = [], c = 0;
@@ -144,12 +159,15 @@ function sharer() {
  */
 export class ReplaceRangesStep extends Step {
   private made?: RangesMap;
-  /** `undoes` is the map of the step this one is the inverse of; `dead` the parts an outside edit emptied (see map). */
-  constructor(readonly parts: readonly ReplaceStep[], private readonly undoes?: RangesMap, private readonly dead: ReadonlySet<number> = new Set()) { super(); }
+  /**
+   * `undoes` is the map of the step this one is the inverse of; `dead` the parts an outside edit emptied (see map).
+   * `joins`: the history joins touching parts' undo into one, as when each was a ReplaceStep of its own (see merge).
+   */
+  constructor(readonly parts: readonly ReplaceStep[], private readonly undoes?: RangesMap, private readonly dead: ReadonlySet<number> = new Set(), readonly joins = false) { super(); }
 
   apply(doc: PMNode) {
     let ok = this.parts.every((p) => !p.slice.openStart && !p.slice.openEnd);
-    const next = ok && eachBlock(doc, this.parts, (block, start, lo, hi) => {
+    const fill = (block: PMNode, start: number, lo: number, hi: number) => {
       const kept = pieces(block.content, cutsOf(this.parts, start, lo, hi)), nodes = kept[0];
       for (let i = lo; i < hi; i++) {
         this.parts[i].slice.content.forEach((n) => { nodes.push(n); });
@@ -158,7 +176,8 @@ export class ReplaceRangesStep extends Step {
       const content = Fragment.from(nodes);
       ok &&= block.type.validContent(content);
       return block.copy(content);
-    });
+    };
+    const next = ok && (eachBlock(doc, this.parts, fill) ?? (betweenBlocks(doc, this.parts) ? fill(doc, 0, 0, this.parts.length) : null));
     if (ok && next) return StepResult.ok(next);
     // an edit undo skips over split a paragraph inside one of the ranges: replace them one at a time
     for (let i = this.parts.length - 1; i >= 0; i--) {
@@ -173,18 +192,21 @@ export class ReplaceRangesStep extends Step {
   getMap() { return (this.made ??= new RangesMap(this.parts.flatMap((p) => [p.from, p.to - p.from, p.slice.size]))); }
 
   invert(doc: PMNode) {
-    const old: Slice[] = [], share = sharer();
-    const whole = eachBlock(doc, this.parts, (block, start, lo, hi) => {
+    const old: Slice[] = [];
+    const keep = (share: (nodes: PMNode[]) => Slice) => (block: PMNode, start: number, lo: number, hi: number) => {
       const cut = pieces(block.content, cutsOf(this.parts, start, lo, hi));
       for (let i = lo; i < hi; i++) old[i] = share(cut[(i - lo) * 2 + 1]);
       return block;
-    });
+    };
+    // whole paragraphs are seldom the same as each other, and undo puts back the very nodes doc.slice would
+    const whole = eachBlock(doc, this.parts, keep(sharer())) ??
+      (betweenBlocks(doc, this.parts) ? keep((nodes) => new Slice(Fragment.from(nodes), 0, 0))(doc, 0, 0, this.parts.length) : null);
     let shift = 0;
     return new ReplaceRangesStep(this.parts.map((p, i) => {
       const from = p.from + shift;
       shift += p.slice.size - (p.to - p.from);
       return new ReplaceStep(from, from + p.slice.size, whole ? old[i] : doc.slice(p.from, p.to));
-    }), this.getMap(), this.dead);
+    }), this.getMap(), this.dead, this.joins);
   }
 
   /**
@@ -202,7 +224,37 @@ export class ReplaceRangesStep extends Step {
       const pos = mapping.map(p.from);
       return new ReplaceStep(pos, pos, Slice.empty);
     });
-    return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead) : null;
+    return dead.size < parts.length ? new ReplaceRangesStep(parts, undefined, dead, this.joins) : null;
+  }
+
+  /**
+   * The history joins the undo of whole paragraphs that touch, as it did when each was a ReplaceStep of its own
+   * (ReplaceStep.merge): `other` comes after this step, and a position inside such a run goes to the run's edge.
+   * Only for parts of whole blocks (Auto-Format's) and steps that `join` (replaceEach's, which also take in a plain
+   * ReplaceStep after them): Replace All's matches stay apart, as they always have.
+   */
+  merge(step: Step): ReplaceRangesStep | null {
+    const plain = this.joins && step instanceof ReplaceStep && !step.slice.openStart && !step.slice.openEnd && !(step as unknown as { structure: boolean }).structure;
+    const other = plain ? new ReplaceRangesStep([step], undefined, undefined, true) : step;
+    if (!(other instanceof ReplaceRangesStep) || this.dead.size || other.dead.size) return null;
+    const joins = this.joins && other.joins;
+    if (!joins && (!blocksOnly(this.parts) || !blocksOnly(other.parts))) return null;
+    // other's parts count positions after this step: count them before it, where none may fall inside one of this step's
+    const all: ReplaceStep[] = [];
+    let i = 0, shift = 0;
+    for (const p of other.parts) {
+      for (let q = this.parts[i]; q && q.from + shift + q.slice.size <= p.from; q = this.parts[++i]) { all.push(q); shift += q.slice.size - (q.to - q.from); }
+      if (i < this.parts.length && this.parts[i].from + shift < p.to) return null;
+      all.push(new ReplaceStep(p.from - shift, p.to - shift, p.slice));
+    }
+    while (i < this.parts.length) all.push(this.parts[i++]);
+    const parts: ReplaceStep[] = [];
+    for (const p of all) {
+      const last = parts[parts.length - 1];
+      if (last && last.to === p.from) parts[parts.length - 1] = new ReplaceStep(last.from, p.to, new Slice(last.slice.content.append(p.slice.content), 0, 0));
+      else parts.push(p);
+    }
+    return parts.length < INDEX ? new ReplaceRangesStep(parts, undefined, undefined, joins) : null;
   }
 
   /** `at` is [from, to, index into slices] for each part: most of them put in the same few slices. */
@@ -228,7 +280,7 @@ export class ReplaceRangesStep extends Step {
     return new ReplaceRangesStep(parts);
   }
 }
-Step.jsonID('falconReplaceRanges', ReplaceRangesStep);
+try { Step.jsonID('falconReplaceRanges', ReplaceRangesStep); } catch { /* this file ran twice (a test that resets its modules): the first one stays */ }
 
 /** How many edits a step stands for. */
 export const editsIn = (step: Step) => (step instanceof ReplaceRangesStep ? step.parts.length : step instanceof BulkMarkStep ? step.ops.length : step instanceof BulkAttrsStep ? step.edits.length : 1);
@@ -264,10 +316,74 @@ export function replaceRanges(tr: Transaction, ranges: readonly Range[], text: s
     }
     return block;
   });
-  // The first match gets a plain step of its own, last: typing next to what the last step of an undo changed soon enough
-  // joins that undo, so typing by any other match would.
-  for (let i = parts.length; i > 1; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - perStep), i)));
-  if (parts.length) tr.step(parts[0]);
+  stepParts(tr, parts, perStep);
   // insertText leaves a caret where a selection ended in or at the end of what it replaced
   if (collapse && !tr.selection.empty) tr.setSelection(Selection.near(tr.selection.$to));
+}
+
+/**
+ * Puts sorted, non-overlapping `parts` (positions in `tr.doc`) in as few steps as hold them, with the same result and
+ * mapping as one ReplaceStep each from the last one back. The first part gets a plain step of its own, last: typing
+ * next to what the last step of an undo changed soon enough joins that undo, so typing by any other part would.
+ */
+export function stepParts(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP) {
+  for (let i = parts.length; i > 1; i -= perStep) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - perStep), i)));
+  if (parts.length) tr.step(parts[0]);
+}
+
+/**
+ * Puts in sorted, non-overlapping `parts` that each replace whole top-level blocks (positions in `tr.doc`), with the
+ * mapping and undo of one ReplaceStep each from the last one back. The last part and the first get steps of their
+ * own: typing right before the edit joins its undo only beside the last one, and typing right after only beside the
+ * first, as with one step each.
+ */
+export function replaceBlocks(tr: Transaction, parts: readonly ReplaceStep[]) {
+  const n = parts.length;
+  if (n > 1) tr.step(new ReplaceRangesStep([parts[n - 1]]));
+  for (let i = n - 1; i > 1; i -= PER_STEP) tr.step(new ReplaceRangesStep(parts.slice(Math.max(1, i - PER_STEP), i)));
+  if (n) tr.step(new ReplaceRangesStep([parts[0]]));
+}
+
+/** This many replacements or fewer stay ProseMirror's own steps, as with bulkMarks. */
+const PLAIN_MAX = 8;
+/** The most touching parts at the end that replaceEach makes as plain steps (see there). */
+const TAIL_MAX = 64;
+
+/**
+ * tr.step for each of `parts`, in order (stepParts is for parts made from the last one back): ReplaceSteps that don't
+ * overlap, each inside one paragraph and counting positions in tr.doc as it is now. The same doc and the same undo,
+ * but one step for most of them when there are many.
+ * - Undo history joins an edit to the one before it by comparing the first change of one with the last of the other,
+ *   so the first part is a plain step made first, and the last one made last.
+ * - It also joins the undo of touching parts into one run, through ReplaceStep.merge, which takes only plain steps:
+ *   the joining steps here do the same (ReplaceRangesStep.merge), and the run of touching parts at the end, up to
+ *   TAIL_MAX of them, stays plain so typing right after it joins as before.
+ */
+export function replaceEach(tr: Transaction, parts: readonly ReplaceStep[], perStep = PER_STEP): Transaction {
+  const start = tr.mapping.maps.length;
+  const moved = (p: ReplaceStep) => p.map(tr.mapping.slice(start));
+  const put = (p: ReplaceStep) => { const s = moved(p); if (s) tr.step(s); };
+  const n = parts.length, touch = (a: ReplaceStep, b: ReplaceStep) => a.to === b.from || b.to === a.from;
+  let tail = n - 1;
+  while (tail > 1 && n - tail < TAIL_MAX && touch(parts[tail - 1], parts[tail])) tail--;
+  // past TAIL_MAX the run goes on into the joining steps, and only the last part is its own (joining) step
+  const capped = tail > 1 && touch(parts[tail - 1], parts[tail]);
+  if (capped) tail = n - 1;
+  const first = parts[0], middle = parts.slice(1, tail).sort((a, b) => a.from - b.from), end = parts.slice(tail);
+  const apart = (a: ReplaceStep, b: ReplaceStep) => a.to <= b.from || b.to <= a.from;
+  const sorted = [first, ...middle, ...end].sort((a, b) => a.from - b.from);
+  if (n <= PLAIN_MAX || middle.length < 2 || sorted.some((p, i) => i && !apart(sorted[i - 1], p))) {
+    parts.forEach(put);
+    return tr;
+  }
+  put(first);
+  // a part that keeps its size moves nothing after it, so the rest need no mapping (changing case keeps every size)
+  const kept = first.slice.size === first.to - first.from && middle.every((p) => p.slice.size === p.to - p.from);
+  for (let i = middle.length; i > 0; i -= perStep) {
+    const chunk = middle.slice(Math.max(0, i - perStep), i);
+    tr.step(new ReplaceRangesStep(kept ? chunk : chunk.map((p) => moved(p)!), undefined, undefined, true));
+  }
+  if (capped) tr.step(new ReplaceRangesStep([moved(end[0])!], undefined, undefined, true));
+  else end.forEach(put);
+  return tr;
 }
