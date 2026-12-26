@@ -2149,13 +2149,14 @@ export function App() {
   historyRef.current = historyOpen;
   useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
-  const sel = useMemo(() => (view ? selectionState(view.state) : null), [view, tick]);
+  // these read viewRef, as `view` read in here would keep a closed pane's editor in every old render (see docsRef)
+  const sel = useMemo(() => { const v = viewRef.current; return v ? selectionState(v.state) : null; }, [view, tick]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const outline = useMemo(() => (view ? outlineOf(view.state.doc) : NO_ITEMS), [view, docVersion]);
+  const outline = useMemo(() => { const v = viewRef.current; return v ? outlineOf(v.state.doc) : NO_ITEMS; }, [view, docVersion]);
   const outlineRef = useRef(outline);
   outlineRef.current = outline;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const split = useMemo(() => (view ? readSplit(view.state.doc) : { cards: 0, tags: 0 }), [view, docVersion]);
+  const split = useMemo(() => { const v = viewRef.current; return v ? readSplit(v.state.doc) : { cards: 0, tags: 0 }; }, [view, docVersion]);
   const words = split.cards + split.tags;
   // each reader reads cards at one speed, and tags, analytics and cites at another (Settings, Speech and timers)
   const r1 = (r: ReadSplit) => clock(readSeconds(r, pref(P.wpm1), pref(P.wpm1Tags))), r2 = (r: ReadSplit) => clock(readSeconds(r, pref(P.wpm2), pref(P.wpm2Tags)));
