@@ -186,13 +186,13 @@ function createSpeechDrop({
  * change. Without a socket (blocked, dropped) it polls `list` every `pollMs` and keeps trying to reconnect.
  * `onFiles({ room, files, live })` fires on every change, and when the connection comes or goes.
  */
-function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, onFiles, WebSocketImpl = globalThis.WebSocket, pollMs = 5000, pingMs = 5000, reconnectMs = 1000, checkMs = 30_000 }) {
+function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, onFiles, WebSocketImpl = globalThis.WebSocket, pollMs = 5000, pingMs = 5000, reconnectMs = 1000 }) {
   let cur = null;
   function stop() {
     if (!cur) return;
     const r = cur;
     cur = null;
-    clearInterval(r.ping); clearInterval(r.poll); clearInterval(r.check); clearTimeout(r.retry);
+    clearInterval(r.ping); clearInterval(r.poll); clearTimeout(r.retry);
     if (r.ws) { const ws = r.ws; r.ws = null; try { ws.close(); } catch { /* already closed */ } }
   }
   const send = (r) => { if (cur === r) onFiles({ room: r.room, files: r.files ?? [], live: r.live }); };
@@ -205,18 +205,6 @@ function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, on
   };
   // a poll that answers after the socket went live is older than what the socket said: drop it
   const poll = async (r) => { try { const files = await list(r.room); if (!r.live) setFiles(r, files); } catch { /* next tick tries again */ } };
-  // a live socket can go quiet without closing (a stuck server, a dropped connection the OS hasn't noticed): now and
-  // then list the room, and a list the socket never said means it stopped talking, so show it and connect again
-  const check = async (r) => {
-    const heard = r.heard, ws = r.ws;
-    let files;
-    try { files = await list(r.room); } catch { return; }
-    if (cur !== r || !r.live || r.heard !== heard || r.ws !== ws || !ws) return; // the socket spoke or changed meanwhile
-    if (JSON.stringify(files) === JSON.stringify(r.files)) return;
-    setFiles(r, files);
-    ws.onclose(); // as if it closed: polls, and connects again
-    try { ws.close(); } catch { /* already closed */ }
-  };
   function connect(r) {
     if (!WebSocketImpl) return;
     let ws;
@@ -233,16 +221,15 @@ function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, on
       try { entries = JSON.parse(msg.body); } catch { return; }
       if (!Array.isArray(entries) || cur !== r) return;
       r.failures = 0;
-      r.heard++;
       const wasLive = r.live;
-      if (!wasLive) { r.live = true; clearInterval(r.poll); r.poll = 0; r.check = setInterval(() => void check(r), checkMs); }
+      if (!wasLive) { r.live = true; clearInterval(r.poll); r.poll = 0; }
       // going live sends once, with the list (never an empty one first, which would make every file look new)
       if (!setFiles(r, parseIndex(entries)) && !wasLive) send(r);
     };
     ws.onerror = ws.onclose = () => {
       if (r.ws !== ws) return; // already handled, or stopped
       r.ws = null;
-      clearInterval(r.ping); clearInterval(r.check); r.check = 0;
+      clearInterval(r.ping);
       if (cur !== r) return;
       if (r.live) { r.live = false; send(r); }
       if (!r.poll) r.poll = setInterval(() => void poll(r), pollMs);
@@ -257,7 +244,7 @@ function createWatcher({ wsUrl = 'wss://speechdrop.net/sock/websocket', list, on
       stop();
       if (!room) return;
       checkRoom(room);
-      const r = { room, files, live: false, ws: null, failures: 0, heard: 0, ping: 0, poll: 0, check: 0, retry: 0 };
+      const r = { room, files, live: false, ws: null, failures: 0, ping: 0, poll: 0, retry: 0 };
       cur = r;
       // poll until the socket says it's live
       r.poll = setInterval(() => void poll(r), pollMs);
