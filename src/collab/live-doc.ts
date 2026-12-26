@@ -13,12 +13,12 @@
  *   into whatever the editor holds now. Shown again, it rebuilds from Loro, so nothing that came in meanwhile is lost.
  */
 import { validReferences } from '../editor/card-tools/reference';
-import { Cursor, LoroDoc, LoroList, LoroMap, LoroText, UndoManager, type Container, type LoroEventBatch } from 'loro-crdt';
+import { Cursor, LoroDoc, LoroList, LoroMap, LoroText, UndoManager, type Container, type ContainerID, type LoroEventBatch } from 'loro-crdt';
 import {
   CursorEphemeralStore, LoroEphemeralCursorPlugin, LoroSyncPlugin, LoroUndoPlugin, createNodeFromLoroObj, loroSyncPluginKey, loroUndoPluginKey,
   redo, undo, updateLoroToPmState, type LoroDocType, type LoroNodeMapping,
 } from 'loro-prosemirror';
-import { Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Mark, Node as PMNode, Slice } from 'prosemirror-model';
 import { DecorationSet, type EditorView } from 'prosemirror-view';
 import { EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-state';
 import { schema } from '../editor/schema';
@@ -39,6 +39,8 @@ export type Binding = {
    * set this keeps the tab's stored state up to date with remote changes (applyRemote), so edits to it are let through.
    */
   shown?: (shown: boolean, last: EditorState | null) => void;
+  /** Every change goes the whole-doc way (the binding's own walk and rebuild), the way every change went before they were narrowed to what they touched: tests compare the two. */
+  whole?: boolean;
 };
 
 /**
@@ -355,9 +357,10 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
   // without what came in since, and writing that would take out paragraphs others added (a timeout of 0, so nothing a
   // person types). Out of an editor, only while the session keeps the tab's state up to date (Binding.shown).
   let ready = false;
-  // The doc Loro last matched exactly, with the node map then, at Loro's version then (see current)
+  // The doc Loro last matched exactly, with the node map then, at Loro's version then (see current). Its top-level
+  // children are what the node map has for Loro's, in order, so the narrowed paths (writeOne, remoteChildren) diff against it.
   let synced: { doc: PMNode; mapping: unknown; at: string } | null = null;
-  const version = () => JSON.stringify(b.doc.frontiers());
+  const version = () => versionKey(b.doc.frontiers());
   const record = (state: EditorState) => {
     const s = loroSyncPluginKey.getState(state);
     synced = s && s.doc === b.doc ? { doc: state.doc, mapping: s.mapping, at: version() } : null;
@@ -366,14 +369,58 @@ function attached(b: Binding, sync: Plugin): [Plugin, Plugin] {
     const s = loroSyncPluginKey.getState(state);
     return !!s && !!synced && s.doc === b.doc && synced.doc === state.doc && synced.mapping === s.mapping && synced.at === version();
   };
+  const holds: Synced = {
+    holds: (doc, mapping, at) => !b.whole && !!synced && synced.doc === doc && synced.mapping === mapping && synced.at === at,
+    set: (doc, mapping) => { synced = { doc, mapping, at: version() }; },
+  };
+  /**
+   * A local edit that changed one top-level child (a key typed, a word formatted) written into Loro alone. The binding
+   * walks the whole doc for it, asking Loro for each top-level child up to the changed one from both ends: 17 ms a key on
+   * a 16,000-paragraph doc. Its walk ends up writing just this child, the same way, when Loro is provably `synced.doc`
+   * (Loro's version unmoved since, the same node map, as many children, the same doc attrs) and only that child differs;
+   * anything else (Enter, a paste, a block deleted, two paragraphs formatted, a doc that isn't provably Loro's) is left to
+   * the walk, as is everything while undoing. More than one child would be a commit each, so an undo step each.
+   */
+  const writeOne = (s: { doc: LoroDoc; mapping: LoroNodeMapping }, doc: PMNode): boolean => {
+    if (b.whole || !synced || s.doc !== b.doc || synced.mapping !== s.mapping || synced.at !== version()) return false;
+    const was = synced.doc;
+    if (was.childCount !== doc.childCount || !was.sameMarkup(doc)) return false;
+    let i = 0, end = doc.childCount;
+    while (i < end && was.child(i) === doc.child(i)) i++;
+    while (end > i && was.child(end - 1) === doc.child(end - 1)) end--;
+    if (end - i > 1) return false;
+    const root = (b.doc as LoroDocType).getMap('doc') as unknown as LoroMap;
+    if (end > i) {
+      const kids = root.get('children');
+      if (!(kids instanceof LoroList) || kids.length !== doc.childCount) return false;
+      const c = kids.get(i);
+      if (!(c instanceof LoroMap) || s.mapping.get(c.id) !== was.child(i) || c.get('nodeName') !== doc.child(i).type.name) return false;
+      updateLoroToPmState(b.doc as LoroDocType, s.mapping, { doc: doc.child(i) } as EditorState, c.id);
+    }
+    s.mapping.set(root.id, doc); // as the walk leaves it (a caret right in the doc, between blocks, is looked up by it)
+    return true;
+  };
   let quick: EditorView | null = null; // the view whose doc went in current: the binding's attach is skipped for it
-  const syncView = sync.spec.view!;
-  const wrapped = new Plugin({ ...sync.spec, view: (view) => (quick = current(view.state) ? view : null) ? {} : syncView.call(sync, view) });
+  const syncView = sync.spec.view!, syncState = sync.spec.state!;
+  const wrapped = new Plugin({
+    ...sync.spec,
+    state: {
+      ...syncState,
+      apply: (tr, value, old, state) => {
+        if ((tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined)?.type === 'doc-changed' && !loroUndoPluginKey.getState(old)?.isUndoing.current && writeOne(value, state.doc)) {
+          value.changedBy = 'local'; // as the binding sets it
+          return value;
+        }
+        return syncState.apply.call(sync, tr, value, old, state);
+      },
+    },
+    view: (view) => (quick = current(view.state) ? view : null) ? {} : syncView.call(sync, view),
+  });
   const plugin = new Plugin({
     key: ATTACHED,
     filterTransaction: (tr) => ready || !tr.docChanged || !!tr.getMeta(loroSyncPluginKey),
     state: {
-      init: () => null,
+      init: () => holds,
       // the binding has just written this state's doc into Loro (it skips that while undoing: Loro's undo leads)
       apply: (tr, value, old, state) => {
         if ((tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined)?.type === 'doc-changed' && !loroUndoPluginKey.getState(old)?.isUndoing.current) record(state);
@@ -429,12 +476,86 @@ function remoteTr(state: EditorState, b: Binding, event: LoroEventBatch): Transa
   if (event.by === 'local' && event.origin !== 'undo') return null;
   const s = loroSyncPluginKey.getState(state);
   if (!s || s.doc !== b.doc) return null;
+  const narrow = remoteChildren(state, b, s.mapping, event);
+  if (narrow) return narrow;
   for (const e of event.events) {
     for (let c: Container | undefined = b.doc.getContainerById(e.target); c; c = c.parent()) s.mapping.delete(c.id);
   }
   const node = build(b, s.mapping);
   if (!node) return null; // nothing Falcon can show came of it: the doc stays as it is
   return state.tr.replace(0, state.doc.content.size, new Slice(Fragment.from(node), 0, 0)).setMeta(loroSyncPluginKey, { type: 'non-local-updates' }).setMeta('remoteReferences', node.attrs.references);
+}
+
+/** What `attached` knows of the doc Loro last matched (see its `synced`), as the live state's ATTACHED plugin state. */
+type Synced = {
+  /** Whether Loro was exactly `doc`, with `mapping` pointing its top-level containers at doc's children, at version `at` */
+  holds(doc: PMNode, mapping: unknown, at: string): boolean;
+  /** Loro is `doc` now, its top-level containers mapped to doc's children */
+  set(doc: PMNode, mapping: unknown): void;
+};
+/** A Loro version as a string to compare: the same frontiers in any order give the same one. */
+const versionKey = (f: readonly { peer: string; counter: number }[]) => f.map((x) => `${x.peer}:${x.counter}`).sort().join();
+/** A remote change's replace already narrowed (remoteChildren): narrowLoroReplace leaves it as it is. */
+const NARROWED = 'falcon-live-narrowed';
+
+/**
+ * A change that came in (or an undo) inside top-level children only, as typing and formatting are: just those children
+ * rebuilt from Loro, and the replace narrowed as narrowLoroReplace would narrow the whole one. The whole rebuild reads
+ * every top-level child out of Loro (16,000 of them on a big doc, 19 ms a key), then narrowLoroReplace walks them all to
+ * find the one that changed. Only when Loro was provably `state.doc` just before the change (attached's `synced`) and
+ * what came in needs no repair; a change to the doc's own list of children or its attrs, anything that can't be rebuilt
+ * or needs repairing, and a doc that isn't provably Loro's take the whole rebuild (null). Loro then is the doc built here,
+ * so the binding's write-back after it diffs to the changed children (writeOne) instead of walking the whole doc.
+ */
+function remoteChildren(state: EditorState, b: Binding, mapping: LoroNodeMapping, event: LoroEventBatch): Transaction | null {
+  const synced = ATTACHED.getState(state) as Synced | undefined;
+  if (!synced?.holds(state.doc, mapping, versionKey(event.from))) return null;
+  const links = state.doc.attrs.references;
+  if (!Array.isArray(links)) return null;
+  const kids = ((b.doc as LoroDocType).getMap('doc') as unknown as LoroMap).get('children');
+  if (!(kids instanceof LoroList) || kids.length !== state.doc.childCount) return null;
+  const at = new Map<number, LoroMap>(), gone: ContainerID[] = [];
+  for (const e of event.events) {
+    const [r, k, j] = e.path;
+    if (r !== 'doc' || k !== 'children' || typeof j !== 'number' || j < 0 || j >= kids.length) return null;
+    let c = at.get(j);
+    if (!c) {
+      const kid = kids.get(j);
+      if (!(kid instanceof LoroMap) || mapping.get(kid.id) !== state.doc.child(j)) return null;
+      at.set(j, c = kid);
+    }
+    // the changed container and those above it, up to this child: their nodes are rebuilt
+    let x: Container | undefined = b.doc.getContainerById(e.target);
+    for (; x && x.id !== c.id; x = x.parent()) gone.push(x.id);
+    if (!x) return null;
+  }
+  for (const id of gone) mapping.delete(id);
+  const order = [...at.keys()].sort((x, y) => x - y);
+  let content = state.doc.content;
+  for (const j of order) {
+    mapping.delete(at.get(j)!.id);
+    let n: unknown;
+    try { n = createNodeFromLoroObj(schema, at.get(j)! as unknown as Parameters<typeof createNodeFromLoroObj>[1], mapping); } catch { return null; }
+    if (!(n instanceof PMNode) || n.isInline || repairNode(n) !== n) return null;
+    content = content.replaceChild(j, n);
+  }
+  const doc = state.doc.copy(content);
+  if (links.length && validReferences(doc, links).length !== links.length) return null;
+  // the runs of changed children, as position ranges before and after (gaps, for the whole rebuild)
+  const runs: Run[] = [];
+  let posA = 0, posB = 0, next = 0;
+  for (const j of order) {
+    for (; next < j; next++) { posA += state.doc.child(next).nodeSize; posB += doc.child(next).nodeSize; }
+    const last = runs[runs.length - 1];
+    const a1 = posA + state.doc.child(j).nodeSize, b1 = posB + doc.child(j).nodeSize;
+    if (last && last.a1 === posA) { last.a1 = a1; last.b1 = b1; } else runs.push({ a0: posA, a1, b0: posB, b1 });
+    posA = a1; posB = b1; next = j + 1;
+  }
+  const tr = replaceRuns(state, doc, runs, { type: 'non-local-updates' });
+  if (!tr) return null;
+  synced.set(doc, mapping);
+  mapping.set(((b.doc as LoroDocType).getMap('doc') as unknown as LoroMap).id, doc);
+  return tr.setMeta(NARROWED, true);
 }
 
 /** A put-away tab's state brought up to Loro after a remote change (see Binding.shown), or null when nothing changed. */
@@ -489,20 +610,26 @@ function wroteBack(state: EditorState, b: Binding) {
  */
 export function narrowLoroReplace(state: EditorState, tr: Transaction): Transaction {
   const meta = tr.getMeta(loroSyncPluginKey) as { type?: string } | undefined;
-  if (!meta || (meta.type !== 'non-local-updates' && meta.type !== 'update-state') || tr.steps.length !== 1) return tr;
+  if (!meta || (meta.type !== 'non-local-updates' && meta.type !== 'update-state') || tr.steps.length !== 1 || tr.getMeta(NARROWED)) return tr;
   const a = state.doc;
   const known = new Map<PMNode, number>();
   a.forEach((n, _o, i) => { if (!known.has(n)) known.set(n, i); });
   const links = tr.getMeta('remoteReferences') ?? tr.doc.attrs.references;
   const b = repairDoc(tr.doc.type.create({ references: links }, tr.doc.content), known); // what came from Loro, made layable: the editor's own nodes are skipped
-  const syncTransaction = () => {
-    const t = state.tr.setMeta(loroSyncPluginKey, meta).setMeta('addToHistory', false).setMeta('remoteReferences', true);
-    if (!a.sameMarkup(b)) t.setDocAttribute('references', b.attrs.references);
-    return t;
-  };
-  const out = syncTransaction();
+  return replaceRuns(state, b, gaps(a, b, known), meta) ?? syncTransaction(state, b, meta).replace(0, a.content.size, new Slice(b.content, 0, 0));
+}
+
+type Run = { a0: number; a1: number; b0: number; b1: number };
+function syncTransaction(state: EditorState, b: PMNode, meta: { type?: string }) {
+  const t = state.tr.setMeta(loroSyncPluginKey, meta).setMeta('addToHistory', false).setMeta('remoteReferences', true);
+  if (!state.doc.sameMarkup(b)) t.setDocAttribute('references', b.attrs.references);
+  return t;
+}
+/** `state`'s doc made into `b` by a replace of each run where they differ, narrowed again inside it; null if that misses. */
+function replaceRuns(state: EditorState, b: PMNode, runs: Run[], meta: { type?: string }): Transaction | null {
+  const a = state.doc, out = syncTransaction(state, b, meta);
   try {
-    for (const g of gaps(a, b, known).reverse()) { // from the end, so the positions of earlier ones still hold
+    for (const g of runs.reverse()) { // from the end, so the positions of earlier ones still hold
       const fa = a.content.cut(g.a0, g.a1), fb = b.content.cut(g.b0, g.b1);
       const startA = fa.findDiffStart(fb, g.a0);
       if (startA === null) continue;
@@ -514,7 +641,7 @@ export function narrowLoroReplace(state: EditorState, tr: Transaction): Transact
     }
     if (out.doc.eq(b)) return out;
   } catch { /* fall through */ }
-  return syncTransaction().replace(0, a.content.size, new Slice(b.content, 0, 0));
+  return null;
 }
 
 /**
@@ -522,7 +649,7 @@ export function narrowLoroReplace(state: EditorState, tr: Transaction): Transact
  * objects in both, so they anchor the runs: the longest increasing chain found greedily, which is every node when the
  * change is edits in place (a moved card shows as a run deleted in one place and one inserted in another).
  */
-function gaps(a: PMNode, b: PMNode, at: Map<PMNode, number>) {
+function gaps(a: PMNode, b: PMNode, at: Map<PMNode, number>): Run[] {
   const offA: number[] = [], offB: number[] = [];
   let pos = 0;
   a.forEach((n) => { offA.push(pos); pos += n.nodeSize; });
@@ -530,7 +657,7 @@ function gaps(a: PMNode, b: PMNode, at: Map<PMNode, number>) {
   pos = 0;
   b.forEach((n) => { offB.push(pos); pos += n.nodeSize; });
   offB.push(pos);
-  const out: { a0: number; a1: number; b0: number; b1: number }[] = [];
+  const out: Run[] = [];
   let i = 0, j = 0; // the next unmatched node in each
   b.forEach((n, _o, jj) => {
     const ii = at.get(n);
