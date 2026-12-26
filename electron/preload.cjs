@@ -163,10 +163,5 @@ contextBridge.exposeInMainWorld('falcon', {
   },
   speechAsk: (kind, payload) => ipcRenderer.invoke('falcon:speech-ask', kind, payload),
   // crash recovery for docs too big for localStorage: read once as the page starts, written on every backup
-  recovery: {
-    read: () => ipcRenderer.sendSync('falcon:recovery-read'), write: (bytes) => ipcRenderer.send('falcon:recovery-write', bytes), orphans: () => ipcRenderer.sendSync('falcon:recovery-orphans'),
-    // between whole copies, a line to add (sent as parts), and word when one didn't make it
-    line: (msg) => ipcRenderer.send('falcon:recovery-line', msg),
-    onFailed: (cb) => { ipcRenderer.on('falcon:recovery-failed', (_e, lost) => cb(lost === true)); },
-  },
+  recovery: { read: () => ipcRenderer.sendSync('falcon:recovery-read'), write: (bytes) => ipcRenderer.send('falcon:recovery-write', bytes), orphans: () => ipcRenderer.sendSync('falcon:recovery-orphans') },
 });

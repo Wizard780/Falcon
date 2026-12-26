@@ -12,7 +12,7 @@ import { closeHistory } from 'prosemirror-history';
 import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
 import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
-import { activeColors, bridge, setActiveColor, type Parts, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
+import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
 import { copies, finishSending, type Pieces } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
 import { cardContent, findCard } from './card-search';
@@ -29,7 +29,7 @@ import { insertContent, insertLabel } from '../editor/linked-insert';
 import { selectionRead, selectionState } from './selection-state';
 import { Stopwatch, SvgIcon } from './icons';
 import { decodeIn } from './decode';
-import { diskPieces, diskRecord, diskShape, mediaSize, onDisk, packDisk, packList, unpackList, type Backup, type OnDisk } from './recovery';
+import { diskPieces, diskShape, mediaSize, packDisk, packList, unpackList, type Backup } from './recovery';
 import { newFileName, openBytes, openDocument, speechFileName, openPath, openPathFile, saveDocument, type DocMeta, type Opened } from './files';
 import { DropZone } from './DropZone';
 import { trimSoon } from './quiet';
@@ -189,34 +189,21 @@ function autosave(list: Backup[]): boolean {
   if (disk.length) writeDisk(disk, list); else clearDisk();
   return kept.some((b) => b.active) || disk.some((b) => b.active);
 }
-// On its way to the desktop app; the file keeps the last whole copy until then. Each copy is worked out as the one
-// before it lands, from what the file holds by then (`held`), so none can be skipped: a line follows the one before.
-let landing = (_parts: Parts) => {};
-const diskCopy = copies((parts) => landing(parts));
-let held: OnDisk | null = null; // what the file holds, as of the last copy handed over; null: send a whole one
-let heldTurn = 0; // counts the desktop app's reports that a copy didn't make it
-let wholeNext = false; // the page is going away: leave a whole copy, which any version of Falcon can read
-let retryBackup = () => {};
-let heard: unknown = null; // the bridge whose word on failed copies is heard
-let pausing = false; // the backup at a pause in typing is being taken
-/** `pause`: taken at a pause in typing. If a doc's header changed since the whole copy (it became unsaved, say), that
- *  one is whole: an older version, which reads the whole copy alone, then finds every unsaved doc with its edits so far. */
-function* diskCopyPieces(disk: Backup[], list: Backup[], pause: boolean): Pieces {
-  const turn = heldTurn, line = bridge.recovery!.line;
-  const record = line && held && !wholeNext && !(pause && diskShape(disk, list) !== held.shape) ? diskRecord(disk, list, held) : null;
-  if (record) {
-    landing = (parts) => { if (turn === heldTurn) held = record.disk; line!({ ...parts, base: record.disk.id, seq: record.disk.seq }); };
-    yield record.bytes;
-    return;
-  }
-  wholeNext = false;
-  const next = onDisk(disk, list, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
-  landing = (parts) => { held = next; bridge.recovery!.write({ ...parts, id: next.id }); };
-  for (const piece of diskPieces(disk, list, next.id)) { if (piece) next.size += piece.length; yield piece; }
+// On its way to the desktop app; the file keeps the last whole copy until then. With it go what lets the app keep
+// most copies small beside a plain one (electron/recovery-store.cjs): the docs it holds, where its pictures sit, and
+// whether the page is going away, when the copy is written plain.
+let copyNote: { shape: string; media?: [number, number]; final: boolean } | null = null;
+let finalNext = false;
+const diskCopy = copies((parts) => bridge.recovery!.write({ ...parts, ...copyNote }));
+function* notedPieces(disk: Backup[], list: Backup[]): Pieces {
+  const final = finalNext, at: { media?: [number, number] } = {};
+  finalNext = false;
+  copyNote = null;
+  yield* diskPieces(disk, list, at as { media: [number, number] });
+  copyNote = { shape: diskShape(disk), media: at.media, final };
 }
 function writeDisk(disk: Backup[], list: Backup[]) {
-  if (heard !== bridge.recovery) { heard = bridge.recovery; bridge.recovery!.onFailed?.((lost) => { heldTurn++; held = null; if (lost) retryBackup(); }); }
-  if (bridge.sendPart) diskCopy.send(diskCopyPieces(disk, list, pausing)); else bridge.recovery!.write(packDisk(disk, list));
+  if (bridge.sendPart) diskCopy.send(notedPieces(disk, list)); else bridge.recovery!.write(packDisk(disk, list));
   diskHeld = true;
 }
 /** The first window's copy in browser storage. The others have none, and this one isn't theirs to touch. */
@@ -225,7 +212,6 @@ function clearStorage() {
 }
 function clearDisk() {
   diskCopy.cancel();
-  held = null;
   if (diskHeld && bridge.recovery) bridge.recovery.write(new Uint8Array());
   diskHeld = false;
 }
@@ -238,7 +224,6 @@ function orphanBackups(): Backup[] {
 }
 function loadBackups(start: WindowStart): Backup[] {
   diskHeld = true; // a new page: the file may hold the last run's docs
-  held = null; // and the first copy it sends is whole
   if (start.backup) { // a doc handed to this new window, not a crash copy: it comes whatever Crash recovery says
     try { return unpackList(start.backup); } catch { return []; }
   }
@@ -670,8 +655,7 @@ export function App() {
       }
       return `${style}|${mk}|${sz}|${brushK}|${rd}|${back}|${paraIdx}|${fSig}`;
     };
-    backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { pausing = true; try { if (!backup()) warnBig(); } finally { pausing = false; } }), 800); };
-    retryBackup = () => backupSoon.current();
+    backupSoon.current = () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(() => whenIdle(() => { if (!backup()) warnBig(); }), 800); };
     // an editor changed: `id` is the doc it holds. Only re-render App when toolbar/selection/find/outline-row state actually changed
     viewChanged.current = (v, id) => {
       const focused = v === viewRef.current;
@@ -708,7 +692,7 @@ export function App() {
     setTick(1);
     mounted.current = true;
     // leaving the page (reload, window closed) with a backup still waiting: write it now, or the last edits are lost
-    const flush = () => { window.clearTimeout(saveTimer); wholeNext = true; backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
+    const flush = () => { window.clearTimeout(saveTimer); finalNext = true; backup(); diskCopy.finish(); historyManager.flushAllJournals(); finishSending(); };
     addEventListener('pagehide', flush);
     // a backup still waiting for idle time must not write over storage the next page (or test) starts from
     return () => {

@@ -153,9 +153,9 @@ export type FalconBridge = {
   setTheme?: (bg: string, dark: boolean, system: boolean) => void;
   /** Crash recovery for docs too big for localStorage: the desktop app keeps them in a file. `write(new Uint8Array())` clears it. */
   recovery?: {
-    read: () => string; write: (bytes: Uint8Array | (Parts & { id: string })) => void; orphans?: () => string[];
-    /** Adds a line to the copy `base` (src/ui/recovery.ts diskRecord); `onFailed` hears when one didn't make it, or a whole copy didn't. */
-    line?: (msg: Parts & { base: string; seq: number }) => void; onFailed?: (cb: (lost: boolean) => void) => void;
+    read: () => string; orphans?: () => string[];
+    /** With parts: the docs it holds (`shape`), where its pictures sit, and whether the page is going away (electron/recovery-store.cjs). */
+    write: (bytes: Uint8Array | (Parts & { shape?: string; media?: [number, number]; final?: boolean })) => void;
   };
   /** This window's place among the app's windows, and what it opens with (read once, before the first render). */
   windowStart?: () => WindowStart;

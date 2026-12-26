@@ -9,7 +9,7 @@ export const utf8 = new TextEncoder();
 export type Pieces = Generator<Uint8Array | null, void, void>;
 
 const encoded = new WeakMap<PMNode, Uint8Array>();
-export const hasPicture = (block: PMNode) => !block.isTextblock || block.content.content.some((n) => n.type.name === 'image');
+const hasPicture = (block: PMNode) => !block.isTextblock || block.content.content.some((n) => n.type.name === 'image');
 /** A block's JSON, encoded once for as long as the block lives. One that can hold pictures is written by `other`, each time. */
 export function blockJson(block: PMNode, other: (block: PMNode) => unknown = (b) => b.toJSON()): Uint8Array {
   const known = encoded.get(block);

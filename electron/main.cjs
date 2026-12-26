@@ -10,6 +10,7 @@ const { createIndex } = require('./indexer.cjs');
 const { registerDebateIpc } = require('./debate/ipc.cjs');
 const updater = require('./updater.cjs');
 const { registerHistoryIpc } = require('./history.cjs');
+const { recoveryStore } = require('./recovery-store.cjs');
 const speechdrop = require('./speechdrop.cjs');
 let telemetryMod = null;
 const getTelemetry = () => (telemetryMod ??= require('./telemetry.cjs'));
@@ -574,100 +575,26 @@ ipcMain.handle('falcon:save-file', (e, opts) => {
 });
 
 // Crash recovery for docs too big for the page's localStorage (about 5M characters, so any block file): the
-// page sends their backup here and it's kept in userData. Only the newest copy waits while one is written, and
-// each write goes through a temp file so a crash mid-write keeps the last good copy. Empty removes the file.
-// The preload sends it as UTF-8 bytes: a string would arrive as a second two-byte copy (60 MB for a 30 MB
-// backfile) and be encoded again for the write.
-// Between whole copies the page sends only what changed, a line (src/ui/recovery.ts diskRecord), kept in a file of
-// its own beside the copy (recovery.json.lines), so the copy stays the plain JSON older versions read and their
-// orphan pickup (recovery-*.json) leaves the lines alone. A line goes only after the whole copy it names, next in
-// turn, and nothing goes after one that failed: the page is told, and sends a whole copy next. A new copy takes
-// the old lines' place only once it's renamed in, and the first line after it starts the file afresh; a line
-// left from an older copy names that copy, so reading skips it.
+// page sends their backup here and it's kept in userData (recovery-store.cjs). The preload sends it as UTF-8 bytes:
+// a string would arrive as a second two-byte copy (60 MB for a 30 MB backfile) and be encoded again for the write.
 // Each window has its own file, named by its slot.
-const recoveryFile = (slot = '') => path.join(app.getPath('userData'), slot ? `recovery-${slot}.json` : 'recovery.json');
-const linesFile = (p) => `${p}.lines`;
-const recoveryQueues = new Map(); // slot -> { ops, busy, page, full: the whole copy lines may follow, seq, size: of its lines }
-function writeRecovery(slot, op, page) {
-  const q = recoveryQueues.get(slot) ?? { ops: [], busy: null, page: null, full: null, seq: 0, size: 0 };
-  recoveryQueues.set(slot, q);
-  if (page) q.page = page;
-  if (op.line) q.ops.push(op); else q.ops = [op]; // a whole copy makes whatever waits unneeded
-  q.busy ??= (async () => {
-    await null; // a turn that writes nothing must not finish before `busy` is set
-    while (q.ops.length) {
-      const p = recoveryFile(slot);
-      if (!q.ops[0].line) {
-        const { text: t, id } = q.ops.shift();
-        q.full = null;
-        try {
-          if (!t.length) { await fs.rm(p, { force: true }); await fs.rm(linesFile(p), { force: true }); }
-          else {
-            const tmp = `${p}.tmp`;
-            await fs.writeFile(tmp, t); await fs.rename(tmp, p);
-            q.full = id ?? null; q.seq = 0; q.size = 0;
-            await fs.rm(linesFile(p), { force: true }).catch(() => {}); // left behind, they name the old copy
-          }
-        } catch { if (id) failedRecovery(q, false); } // a full disk: the next backup tries again
-        continue;
-      }
-      // lines in a row go in one write, up to one that doesn't follow
-      const lines = [];
-      while (q.ops[0]?.line && q.full !== null && q.ops[0].base === q.full && q.ops[0].seq === q.seq + 1 + lines.length) lines.push(q.ops.shift().line);
-      if (!lines.length) { q.ops.shift(); q.full = null; failedRecovery(q, true); continue; }
-      const bytes = Buffer.concat(lines.flat());
-      let fh;
-      try {
-        fh = await fs.open(linesFile(p), q.size ? 'r+' : 'w'); // the first line starts the file; one gone underneath means a whole copy next
-        for (let at = 0; at < bytes.length;) at += (await fh.write(bytes, at, bytes.length - at, q.size + at)).bytesWritten;
-        q.size += bytes.length; q.seq += lines.length;
-      } catch { q.full = null; failedRecovery(q, true); } // part of it may be there: a whole copy next
-      await fh?.close().catch(() => {});
-    }
-    q.busy = null;
-  })();
-}
-/** The page's next backup must be a whole copy; `lost`: a line's edits aren't on disk, so it shouldn't wait for the next edit. */
-function failedRecovery(q, lost) {
-  try { if (q.page && !q.page.isDestroyed()) q.page.send('falcon:recovery-failed', lost); } catch { /* the page is gone */ }
-}
-ipcMain.on('falcon:recovery-write', (e, text) => {
-  const id = typeof text?.id === 'string' ? text.id : undefined;
-  if (typeof text?.parts === 'number') text = takeParts(e, text.parts); // written one after the other
-  if (Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array) writeRecovery(windows.get(e.sender)?.slot ?? '', { text, id }, e.sender);
-});
-ipcMain.on('falcon:recovery-line', (e, msg) => {
-  const line = typeof msg?.parts === 'number' ? takeParts(e, msg.parts) : null;
-  if (Array.isArray(line) && typeof msg.base === 'string' && typeof msg.seq === 'number') writeRecovery(windows.get(e.sender)?.slot ?? '', { line, base: msg.base, seq: msg.seq }, e.sender);
+let recoveryFiles = null;
+const recovery = () => (recoveryFiles ??= recoveryStore(app.getPath('userData')));
+ipcMain.on('falcon:recovery-write', (e, msg) => {
+  let text = msg;
+  if (typeof msg?.parts === 'number') text = takeParts(e, msg.parts); // written one after the other
+  if (!(Array.isArray(text) || typeof text === 'string' || text instanceof Uint8Array)) return;
+  const opts = typeof msg?.parts === 'number' ? { shape: typeof msg.shape === 'string' ? msg.shape : undefined, final: msg.final === true, media: msg.media } : {};
+  recovery().write(windows.get(e.sender)?.slot ?? '', text, opts);
 });
 // read once, as the page starts: synchronous, so these docs come back with the rest before the first render
-/** A recovery file and its lines, as one text (src/ui/recovery.ts unpackList); '' when there's no file. */
-function readRecovery(p) {
-  const text = fsSync.readFileSync(p, 'utf8');
-  let lines;
-  try { lines = fsSync.readFileSync(linesFile(p), 'utf8'); } catch { return text; }
-  // damage in the lines must never cost the copy: no line ever holds a NUL (JSON escapes it), so one ends the good
-  // lines (space written but never filled), and lines that don't open with a newline are not lines at all
-  const nul = lines.indexOf('\0');
-  if (nul >= 0) lines = lines.slice(0, nul);
-  return lines.startsWith('\n') ? text + lines : text;
-}
 ipcMain.on('falcon:recovery-read', (e) => {
-  try { e.returnValue = readRecovery(recoveryFile(windows.get(e.sender)?.slot)); } catch { e.returnValue = ''; }
+  e.returnValue = recovery().read(windows.get(e.sender)?.slot ?? '');
 });
 // The only window left picks up what closed or crashed windows left in their files. The files go as they're read:
 // the page's next backup holds whatever it keeps.
 ipcMain.on('falcon:recovery-orphans', (e) => {
-  const dir = app.getPath('userData'), out = [], own = path.basename(recoveryFile(windows.get(e.sender)?.slot));
-  try {
-    for (const f of fsSync.readdirSync(dir)) {
-      const p = path.join(dir, f);
-      if (/^recovery-.+\.json\.lines$/.test(f) && f !== `${own}.lines` && !fsSync.existsSync(p.slice(0, -6))) fsSync.rmSync(p, { force: true }); // lines whose copy is gone
-      if (!/^recovery-.+\.json$/.test(f) || f === own) continue;
-      try { out.push(readRecovery(p)); fsSync.rmSync(p, { force: true }); fsSync.rmSync(linesFile(p), { force: true }); } catch { /* unreadable: skip it */ }
-    }
-  } catch { /* no folder yet */ }
-  e.returnValue = out;
+  e.returnValue = recovery().orphans(windows.get(e.sender)?.slot ?? '');
 });
 
 // What a page needs before its first render: its slot, whether it's the only window (so it takes over what the
@@ -988,13 +915,7 @@ debateStore = registerDebateIpc(ipcMain, {
 // Per-file version history + keystroke journaling on disk (electron/history.cjs)
 const historyStore = registerHistoryIpc(ipcMain, { userDataDir: app.getPath('userData'), takeParts, collectSoon });
 
-async function drainRecovery() {
-  while (true) {
-    const busy = [...recoveryQueues.values()].map((q) => q.busy).filter(Boolean);
-    if (!busy.length) break;
-    await Promise.allSettled(busy);
-  }
-}
+const drainRecovery = () => recoveryFiles?.drain();
 let quitDraining = false;
 let quitDrained = false;
 const QUIT_DRAIN_MS = 3000;
@@ -1008,7 +929,7 @@ function drainBeforeQuit(timeoutMs = QUIT_DRAIN_MS) {
 }
 app.on('will-quit', (e) => {
   if (quitDrained) return;
-  const hasRecovery = [...recoveryQueues.values()].some((q) => q.busy || q.ops.length);
+  const hasRecovery = !!recoveryFiles?.pending();
   if (!hasRecovery && !historyStore.hasPending()) { quitDrained = true; return; }
   e.preventDefault();
   if (quitDraining) return;
