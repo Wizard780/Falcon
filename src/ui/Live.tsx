@@ -73,7 +73,7 @@ export type LiveHost = {
 };
 
 type Mods = [typeof import('../collab/live'), typeof import('../collab/live-doc')];
-type Held = { s: LiveSession; docId: number | null; plugins: readonly Plugin[] | null; away?: () => void; preview?: Preview };
+type Held = { s: LiveSession; docId: number | null; plugins: readonly Plugin[] | null; away?: () => void; preview?: Preview; dismissed?: boolean };
 /** A joiner's preview: a read-only view in a page of its own in the main editor's scroller, the page there hidden meanwhile. */
 type Preview = { box: HTMLElement; page: HTMLElement; view: EditorView; hidden: [HTMLElement, string][]; scroll: number; off: () => void };
 
@@ -131,6 +131,13 @@ export function useLiveSessions(h: LiveHost) {
     }
   }, []);
   const stopRef = useRef<(say?: boolean) => void>(() => {});
+  /** When a key was last pressed anywhere: a preview doesn't go up over someone typing (it would take the editor's focus) */
+  const lastKey = useRef(0);
+  useEffect(() => {
+    const key = () => { lastKey.current = Date.now(); };
+    addEventListener('keydown', key, true);
+    return () => removeEventListener('keydown', key, true);
+  }, []);
   const myName = () => collab.current().name.trim() || 'Someone';
 
   /** The doc this peer's tab of the session holds now, for a joiner's preview. */
@@ -145,8 +152,10 @@ export function useLiveSessions(h: LiveHost) {
    * it. Any key, a click outside the scroller or a dropped file takes it away, and the page as it was comes back.
    */
   const showPreview = (r: Held, doc: PMNode) => {
-    if (held.current !== r || r.docId !== null || !r.s.members.length) return;
+    // taken away by them (a key, a click, a drop): none again for this join
+    if (held.current !== r || r.docId !== null || r.dismissed || !r.s.members.length) return;
     if (r.preview) { r.preview.view.updateState(createState(doc)); return; }
+    if (Date.now() - lastKey.current < TYPING_MS) return; // typing in their own doc: not over it, nor taking its focus
     const box = host.current.previewBox?.();
     if (!box) return;
     const hidden: [HTMLElement, string][] = [...box.children].filter((c): c is HTMLElement => c instanceof HTMLElement).map((c) => [c, c.style.display]);
@@ -165,6 +174,7 @@ export function useLiveSessions(h: LiveHost) {
     const away = (e: Event) => {
       if (e instanceof KeyboardEvent && ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
       if (e.type === 'mousedown' && box.contains(e.target as Node)) return; // the preview, or the scroller's bar and margin
+      r.dismissed = true;
       dropPreview(r);
     };
     const on = ['keydown', 'mousedown', 'drop'] as const; // a file dropped opens in the editor: the page comes back for it
