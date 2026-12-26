@@ -150,10 +150,11 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
   let ix = null; // the index file, open (with its changes index, when it has one)
   let hidden = [], hiddenFiles = null; // files and folders kept out of the search, as forward-slash paths; by file of ix
   let opened = null, scanning = null, scannedAt = 0, retryAt = 0;
-  // a changes index was there but couldn't be used (damaged, or for another big index): the next search waits for a
-  // scan, which reads its files again, instead of answering from the big index alone
-  let reread = false;
-  const take = (x) => { if (x?.dropped) reread = true; return x; };
+  // a changes index was there but couldn't be used (damaged, or for another big index): searches wait for a scan,
+  // which reads its files again, instead of answering from the big index alone
+  // (a count: one set while a scan runs is for the files that scan may have read already, so it waits for the next)
+  let reread = 0;
+  const take = (x) => { if (x?.dropped) reread++; return x; };
   let progress = { done: 0, total: 0 };
   let idle = null, quiet = null, cool = null;
   let shown = { ix: null, cards: new Map() }; // hits lately shown, by card (see search)
@@ -204,7 +205,7 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
     hiddenFiles = null;
     try { fs.renameSync(tmp, CS.changesFile(storeFile)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } finally {
       ix = CS.openChanges(big) ?? big;
-      if (!ix.base) reread = true;
+      if (!ix.base) reread++;
     }
     return true;
   }
@@ -428,7 +429,9 @@ function createCardIndex(storeFile, listFiles, { idleMs = IDLE_MS, onRelease, on
       await open();
       const dirs = hide.map(flat);
       if (dirs.join('\n') !== hidden.join('\n')) { hidden = dirs; hiddenFiles = null; }
-      if (reread) { reread = false; await scan().catch(() => {}); }
+      // (every search waits for the same scan, until one gets through; one that fails waits out the retry time, when
+      // the folders can't be listed or the disk is full, and answers from the big index meanwhile)
+      if (reread && Date.now() >= retryAt) { const r = reread; await scan().then(() => { if (reread === r) reread = 0; }, () => {}); }
       if (!scanning && Date.now() - scannedAt > STALE_MS && Date.now() >= retryAt) scan().catch(() => {});
       let hits = [];
       if (ix) {

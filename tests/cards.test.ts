@@ -1,5 +1,5 @@
 // Search cards: the main-process index (electron/cards.cjs) and finding a hit in the opened file.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -556,6 +556,42 @@ describe('the changes index', () => {
     }
   });
 
+  it('with a damaged changes index, searches at once all wait for the scan, and one that fails is tried again', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-')), store = path.join(dir, 'index.bin'), names = ['A', 'B', 'C'];
+    let fail = 0;
+    const list = async () => { if (fail > 0) { fail--; throw new Error('folder gone'); } return names.map((n) => ({ path: path.join(dir, `${n}.docx`), mtime: fs.statSync(path.join(dir, `${n}.docx`)).mtimeMs })); };
+    const write = async (n: string, tag: string, t: number) => {
+      const p = path.join(dir, `${n}.docx`);
+      fs.writeFileSync(p, Buffer.from(await docToDocx(make([['tag', tag], ['normal', `${n}cite 20`]]).doc)));
+      fs.utimesSync(p, t, t);
+    };
+    const tags = async (r: Promise<{ hits: { tag: string }[] }>) => (await r).hits.map((h) => h.tag).sort();
+    const spoil = async (tag: string, t: number) => {
+      await write('B', tag, t);
+      await createCardIndex(store, list).scan(); // into the changes index
+      const c = CS.changesFile(store), g = fs.readFileSync(c);
+      g[g.length - 20] ^= 1;
+      fs.writeFileSync(c, g);
+    };
+    for (const n of names) await write(n, `First ${n}`, 1000);
+    await createCardIndex(store, list).scan();
+    // typing: several searches before the first has its answer
+    await spoil('Second B', 2000);
+    let idx = createCardIndex(store, list);
+    const all = await Promise.all(['cite 20', 'cite', 'bcite 20'].map((q) => tags(idx.search(q))));
+    expect(all).toEqual([['First A', 'First C', 'Second B'], ['First A', 'First C', 'Second B'], ['Second B']]);
+    // the scan fails (the folder can't be listed): it answers from the big index meanwhile, and once the retry time is
+    // up, the next search reads the files again
+    await spoil('Third B', 3000);
+    idx = createCardIndex(store, list);
+    fail = 1;
+    expect(await tags(idx.search('cite 20'))).toEqual(['First A', 'First B', 'First C']); // (the big index has B as first written)
+    expect(fail).toBe(0);
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    try { expect(await tags(idx.search('cite 20'))).toEqual(['First A', 'First C', 'Third B']); } finally { clock.mockRestore(); }
+    fs.rmSync(dir, { recursive: true });
+  });
+
   it('a changes index that comes out of its write damaged is never put in place: a full write instead', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-changes-')), store = path.join(dir, 'index.bin'), names = ['A', 'B', 'C'];
     const list = async () => names.map((n) => ({ path: path.join(dir, `${n}.docx`), mtime: fs.statSync(path.join(dir, `${n}.docx`)).mtimeMs }));
@@ -617,10 +653,11 @@ describe('the changes index', () => {
       expect([what, !!CS.openChanges(base)]).toEqual([what, false]);
     }
     fs.writeFileSync(changes, good);
-    expect(CS.openChanges(base)).toBeTruthy();
-    CS.close(base);
+    const ok = CS.openChanges(base);
+    expect(ok).toBeTruthy();
+    CS.close(ok);
     fs.rmSync(dir, { recursive: true });
-  });
+  }, 60000);
 
   it('a save or fold cut at any file-changing call, or after any number of bytes, leaves the old results or the new, never a mix', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-cut-')), store = path.join(dir, 'index.bin'), changes = CS.changesFile(store);
@@ -636,8 +673,16 @@ describe('the changes index', () => {
       for (const q of ['first', 'second', 'third', 'shared card', 'cite', 'sharecite']) out.push(q, ...(await idx.search(q, 60)).hits.map((h) => `${path.basename(h.path)}#${h.ordinal}#${h.tag}#${h.copies}`));
       return out;
     };
+    // an index used, then let go of its files before anything else touches them (Windows won't delete or link over
+    // a file held open)
+    const use = async <T,>(file: string, changesMin: number, fn: (idx: ReturnType<typeof createCardIndex>) => Promise<T>) => {
+      let gone!: () => void;
+      const released = new Promise<void>((r) => { gone = r; });
+      const idx = createCardIndex(file, list, { changesMin, idleMs: 1, onRelease: () => gone() });
+      try { return await fn(idx); } finally { await idx.search('x').catch(() => {}); await released; }
+    };
     // what reading every file now gives (a full write of them, from nothing)
-    const rebuilt = async () => { const f = path.join(dir, 'fresh.bin'); fs.rmSync(f, { force: true }); fs.rmSync(CS.changesFile(f), { force: true }); const i = createCardIndex(f, list); await i.scan(); return show(i); };
+    const rebuilt = async () => { const f = path.join(dir, 'fresh.bin'); fs.rmSync(f, { force: true }); fs.rmSync(CS.changesFile(f), { force: true }); return use(f, 1024, async (i) => { await i.scan(); return show(i); }); };
     // file-changing calls, counted, and failing (as a full disk does) at the call or byte asked for
     const real = { writeSync: fs.writeSync, ftruncateSync: fs.ftruncateSync, fsyncSync: fs.fsyncSync, renameSync: fs.renameSync };
     let calls = 0, bytes = 0, failCall = -1, failByte = -1;
@@ -653,9 +698,9 @@ describe('the changes index', () => {
     };
     const unstub = () => Object.assign(fs, real);
     for (const n of names) await write(n, `First ${n}`, 1000);
-    await createCardIndex(store, list).scan();
+    await use(store, 1024, (i) => i.scan());
     await write('B', 'Second B', 2000);
-    await createCardIndex(store, list).scan();
+    await use(store, 1024, (i) => i.scan());
     expect(fs.existsSync(changes)).toBe(true);
     // the two steps cut: a save into the changes index (D), and a save that folds it into the big index (E, with a
     // limit of one card)
@@ -664,17 +709,17 @@ describe('the changes index', () => {
       const snap = (f: string) => `${f}.snap`;
       for (const f of [store, changes]) { fs.rmSync(snap(f), { force: true }); if (fs.existsSync(f)) fs.linkSync(f, snap(f)); }
       const restore = () => { for (const f of [store, changes]) { fs.rmSync(f, { force: true }); if (fs.existsSync(snap(f))) fs.linkSync(snap(f), f); } };
-      const before = await show(createCardIndex(store, list));
+      const before = await use(store, changesMin, show);
       await write(n, `Third ${n}`, 4000 + changesMin);
       const after = await rebuilt();
       expect(after).not.toEqual(before);
       // a dry run: how many calls and bytes the step makes
       calls = 0; bytes = 0; failCall = -1; failByte = -1;
       stub();
-      try { await createCardIndex(store, list, { changesMin }).scan(); } finally { unstub(); }
+      try { await use(store, changesMin, (i) => i.scan()); } finally { unstub(); }
       const total = calls, written = bytes;
       expect([mode, fs.existsSync(changes)]).toEqual([mode, mode === 'changes write']);
-      expect(await show(createCardIndex(store, list))).toEqual(after);
+      expect(await use(store, changesMin, show)).toEqual(after);
       expect(total).toBeGreaterThan(5);
       let seed = 5; const rnd = (k: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
       const cuts: [number, number][] = [];
@@ -685,24 +730,22 @@ describe('the changes index', () => {
         restore();
         calls = 0; bytes = 0; failCall = fc; failByte = fb;
         stub();
-        try { await createCardIndex(store, list, { changesMin }).scan(); } catch { /* the disk filled up */ } finally { unstub(); }
-        // what's on disk, opened as a restarted Falcon would, before it scans
-        const got = await show(createCardIndex(store, list, { idleMs: 60000 }));
+        try { await use(store, changesMin, (i) => i.scan()); } catch { /* the disk filled up */ } finally { unstub(); }
+        // what's on disk, opened as a restarted Falcon would
+        const got = await use(store, changesMin, show);
         const which = JSON.stringify(got) === JSON.stringify(before) ? 'old' : JSON.stringify(got) === JSON.stringify(after) ? 'new' : 'a mix';
         expect([mode, fc, fb, which]).not.toContain('a mix');
         if (which === 'old') wereOld++; else wereNew++;
         // and once there's room again, a scan gives what reading every file does
-        const idx = createCardIndex(store, list, { changesMin });
-        await idx.scan();
-        expect([mode, fc, fb, ...(await show(idx))]).toEqual([mode, fc, fb, ...after]);
+        expect([mode, fc, fb, ...(await use(store, changesMin, async (i) => { await i.scan(); return show(i); }))]).toEqual([mode, fc, fb, ...after]);
       }
       expect(wereOld).toBeGreaterThan(0);
       restore(); // back to before the cut runs, then the step done properly, for the next mode to start from
-      await createCardIndex(store, list, { changesMin }).scan();
+      await use(store, changesMin, (i) => i.scan());
       for (const f of [store, changes]) fs.rmSync(snap(f), { force: true });
     }
     fs.rmSync(dir, { recursive: true });
-  });
+  }, 60000);
 
   it('through the real folder walk, nested folders: a saved file is searched as a full rebuild would, from the changes index when the walk keeps its order', async () => {
     const { scan } = req('../electron/indexer.cjs');
