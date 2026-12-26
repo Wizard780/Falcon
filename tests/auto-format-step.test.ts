@@ -118,9 +118,9 @@ function setup(r: Rng) {
 
 describe('Auto-Format to Verbatim in one step', () => {
   // 400 documents, in parts so a slow CI machine stays inside the time limit of one test
-  it.each([1, 101, 201, 301])('gives what one replace per paragraph gives: doc, selection, mapping, plugins, undo, redo, typing after and JSON (from seed %i)', (first) => {
+  it.each([1, 51, 101, 151, 201, 251, 301, 351])('gives what one replace per paragraph gives: doc, selection, mapping, plugins, undo, redo, typing before and after, and JSON (from seed %i)', (first) => {
     let cases = 0;
-    for (let seed = first; seed < first + 100; seed++) {
+    for (let seed = first; seed < first + 50; seed++) {
       const r = rng(seed), state = setup(r);
       const old = oldAutoFormat(state) ? take(state, oldAutoFormat) : null;
       if (!old) { expect(autoFormatVerbatim(state)).toBe(false); continue; }
@@ -172,7 +172,7 @@ describe('Auto-Format to Verbatim in one step', () => {
         if (cmd === undo) expect(c.doc.eq(state.doc)).toBe(true);
       }
     }
-    expect(cases).toBeGreaterThan(60);
+    expect(cases).toBeGreaterThan(30);
   });
 
   it('makes one step, and no per-paragraph replace, however many paragraphs change', () => {
