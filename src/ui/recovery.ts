@@ -1,5 +1,5 @@
 import { Node as PMNode } from 'prosemirror-model';
-import { COMMA, blockJson, utf8, type Pieces } from '../editor/json-bytes';
+import { COMMA, blockJson, hasPicture, utf8, type Pieces } from '../editor/json-bytes';
 import { schema } from '../editor/schema';
 import type { DocMeta } from './files';
 
@@ -48,8 +48,12 @@ export function packList(list: Backup[], all: Backup[]): string {
   const docs = list.map((b) => ({ ...header(b, all), doc: packDoc(b.doc, media, index) }));
   return JSON.stringify(media.length ? docs.map((d, i) => (i === 0 ? { ...d, media } : d)) : docs);
 }
+type Packed = { meta: DocMeta; doc: Json; active: boolean; dirty?: boolean; speech?: boolean; at?: number; media?: string[] };
+/** A backup, or the desktop file: a whole copy, then the lines diskRecord added to it since. */
 export function unpackList(text: string): Backup[] {
-  const list = JSON.parse(text) as { meta: DocMeta; doc: Json; active: boolean; dirty?: boolean; speech?: boolean; at?: number; media?: string[] }[];
+  const nl = text.indexOf('\n');
+  const list = JSON.parse(nl < 0 ? text : text.slice(0, nl)) as Packed[];
+  if (nl >= 0) replay(list, text.slice(nl + 1).split('\n'));
   const media = list[0]?.media;
   return list.map(({ media: _m, ...b }) => ({ ...b, doc: PMNode.fromJSON(schema, unpackDoc(b.doc, media)) }));
 }
@@ -88,4 +92,99 @@ export function packDisk(list: Backup[], all: Backup[]): Uint8Array {
   let at = 0;
   for (const bytes of chunks) { out.set(bytes, at); at += bytes.length; }
   return out;
+}
+
+/**
+ * The desktop file grows by a line per backup instead of being written whole (a big file is 14 MB of it, every
+ * typing pause): each line holds every doc's header and the blocks that changed since the copy before, and a
+ * checksum. Reading stops at the first line that is cut short or doesn't fit, leaving the copy as of the line before.
+ */
+export type OnDisk = {
+  /** names the whole copy the lines go after: the desktop app adds a line only to the copy it names */
+  id: string; seq: number;
+  /** bytes of the whole copy, and of the lines after it */
+  size: number; tail: number;
+  docs: { blocks: readonly PMNode[]; attrs: string }[];
+};
+/** The OnDisk for a whole copy of `list` (its size is counted as it's sent). */
+export const onDisk = (list: Backup[], id: string): OnDisk => ({ id, seq: 0, size: 0, tail: 0, docs: list.map((b) => ({ blocks: b.doc.content.content, attrs: JSON.stringify(b.doc.attrs) })) });
+
+/**
+ * The line that takes the file from `disk` to `list`, or null when only a whole copy will do: a doc came, went or
+ * moved, a picture or a table changed (picture indices count across the whole file), or the lines would outgrow a
+ * quarter of the copy.
+ */
+export function diskRecord(list: Backup[], all: Backup[], disk: OnDisk): { bytes: Uint8Array; disk: OnDisk } | null {
+  if (list.length !== disk.docs.length) return null;
+  const parts: Uint8Array[] = [], docs: OnDisk['docs'] = [];
+  let size = 0;
+  const add = (bytes: Uint8Array) => { parts.push(bytes); size += bytes.length; };
+  add(utf8.encode(`{"seq":${disk.seq + 1},"base":${JSON.stringify(disk.id)},"docs":[`));
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i], was = disk.docs[i].blocks, now = b.doc.content.content, attrs = JSON.stringify(b.doc.attrs);
+    if (attrs !== disk.docs[i].attrs) return null;
+    // the changed run: what's left between the blocks that are the same at the start and at the end
+    const most = Math.min(was.length, now.length);
+    let from = 0, end = 0;
+    while (from < most && was[from] === now[from]) from++;
+    while (end < most - from && was[was.length - 1 - end] === now[now.length - 1 - end]) end++;
+    add(utf8.encode((i ? ',' : '') + JSON.stringify(header(b, all)).slice(0, -1) + `,"n":${now.length}`));
+    if (from + end < Math.max(was.length, now.length)) {
+      for (let k = from; k < was.length - end; k++) if (hasPicture(was[k])) return null;
+      for (let k = from; k < now.length - end; k++) if (hasPicture(now[k])) return null;
+      add(utf8.encode(`,"from":${from},"to":${was.length - end},"blocks":[`));
+      for (let k = from; k < now.length - end; k++) {
+        if (k > from) add(COMMA);
+        add(blockJson(now[k]));
+        if (disk.tail + size > disk.size / 4) return null;
+      }
+      add(utf8.encode(']'));
+    }
+    add(utf8.encode('}'));
+    docs.push({ blocks: now, attrs });
+  }
+  add(utf8.encode(']}'));
+  const crc = crc32(parts);
+  const line = new Uint8Array(size + 10);
+  line[0] = 10; // \n
+  let at = 1;
+  for (const p of parts) { line.set(p, at); at += p.length; }
+  line.set(utf8.encode(' ' + crc.toString(16).padStart(8, '0')), at);
+  if (disk.tail + line.length > disk.size / 4) return null;
+  return { bytes: line, disk: { ...disk, seq: disk.seq + 1, tail: disk.tail + line.length, docs } };
+}
+
+/** Applies the lines after a whole copy, in order, up to the first that is cut short, damaged or doesn't follow. */
+function replay(list: Packed[], lines: string[]) {
+  let seq = 0, base: unknown;
+  for (const line of lines) {
+    if (line.length < 10 || line[line.length - 9] !== ' ') return;
+    const json = line.slice(0, -9);
+    if (crc32([utf8.encode(json)]).toString(16).padStart(8, '0') !== line.slice(-8)) return;
+    let r: { seq?: unknown; base?: unknown; docs?: { meta: DocMeta; active: boolean; dirty?: boolean; speech?: boolean; at?: number; n: number; from?: number; to?: number; blocks?: Json[] }[] };
+    try { r = JSON.parse(json); } catch { return; }
+    if (r.seq !== seq + 1 || (seq && r.base !== base) || !Array.isArray(r.docs) || r.docs.length !== list.length) return;
+    // all of a line or none of it
+    const fits = r.docs.every((d, i) => {
+      const n = list[i].doc.content?.length ?? 0;
+      if (d.blocks === undefined) return d.n === n;
+      const { from, to } = d;
+      return Number.isInteger(from) && Number.isInteger(to) && Array.isArray(d.blocks) && 0 <= from! && from! <= to! && to! <= n && n - (to! - from!) + d.blocks.length === d.n;
+    });
+    if (!fits) return;
+    r.docs.forEach((d, i) => {
+      const e = list[i];
+      Object.assign(e, { meta: d.meta, active: d.active, dirty: d.dirty, speech: d.speech, at: d.at });
+      if (d.blocks) (e.doc.content ??= []).splice(d.from!, d.to! - d.from!, ...d.blocks);
+    });
+    seq = r.seq as number; base = r.base;
+  }
+}
+
+const CRC = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+/** CRC-32 (zlib's) of the bytes, in order. */
+export function crc32(parts: Uint8Array[]): number {
+  let c = ~0;
+  for (const p of parts) for (let i = 0; i < p.length; i++) c = CRC[(c ^ p[i]) & 0xff] ^ (c >>> 8);
+  return ~c >>> 0;
 }
