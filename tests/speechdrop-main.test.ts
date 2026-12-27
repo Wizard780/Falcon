@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error plain .mjs test helper
 import { startMock } from './speechdrop-mock.mjs';
 
@@ -144,5 +144,72 @@ describe('live list', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(updates.length).toBe(n); // stopped means quiet
     vi.useRealTimers();
+  });
+});
+
+// A download over slow wifi, on the fake clock: the reply after `headersMs` (never, if Infinity), then 1 KB every `everyMs`,
+// `chunks` in all, going silent after `stallAfter` of them. Aborting the request's signal fails it, as fetch does.
+function slowFetch({ chunks, everyMs, headersMs = 300, stallAfter = Infinity }: { chunks: number; everyMs: number; headersMs?: number; stallAfter?: number }) {
+  return (_url: string, init: { signal: AbortSignal }) => new Promise<Response>((resolve, reject) => {
+    const sig = init.signal;
+    const aborted = () => new DOMException('aborted', 'AbortError');
+    if (sig.aborted) { reject(aborted()); return; }
+    sig.addEventListener('abort', () => reject(aborted()), { once: true });
+    if (headersMs === Infinity) return;
+    setTimeout(() => {
+      let sent = 0;
+      let t: ReturnType<typeof setInterval>;
+      resolve(new Response(new ReadableStream({
+        start(c) {
+          sig.addEventListener('abort', () => { clearInterval(t); try { c.error(aborted()); } catch { /* closed */ } }, { once: true });
+          t = setInterval(() => {
+            if (sent >= stallAfter) return;
+            c.enqueue(new Uint8Array(1024).fill(sent % 256)); sent++;
+            if (sent === chunks) { clearInterval(t); c.close(); }
+          }, everyMs);
+        },
+      })));
+    }, headersMs);
+  });
+}
+
+describe('downloads on slow wifi', () => {
+  // AbortSignal.timeout runs on the real clock; make it run on the fake one, so a whole-transfer limit would show here too
+  const fakeClock = () => {
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return ac.signal;
+    });
+  };
+  const after = async <T,>(p: Promise<T>, ms: number) => {
+    const settled = p.then((v) => ({ ok: true as const, v }), (e: Error) => ({ ok: false as const, error: e.message }));
+    await vi.advanceTimersByTimeAsync(ms);
+    return settled;
+  };
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('a file that keeps arriving finishes, however long it takes (10 MB at 1 Mbit/s is about 80 s)', async () => {
+    fakeClock();
+    const s = sdm.createSpeechDrop({ media: 'http://sd.test/', fetchImpl: slowFetch({ chunks: 100, everyMs: 1000 }) as never });
+    const r = await after(s.download({ room: 'ab1234', index: 0, name: 'Big.docx' }) as Promise<Buffer>, 110_000);
+    expect(r.ok).toBe(true);
+    if (r.ok) { expect(r.v.length).toBe(100 * 1024); expect(r.v[99 * 1024]).toBe(99); }
+  });
+
+  it('a reply that never comes, or a file that stops arriving, still fails after 60 s of nothing', async () => {
+    fakeClock();
+    const hole = sdm.createSpeechDrop({ media: 'http://sd.test/', fetchImpl: slowFetch({ chunks: 10, everyMs: 1000, headersMs: Infinity }) as never });
+    let done = false;
+    const p1 = hole.download({ room: 'ab1234', index: 0, name: 'a.docx' }).catch((e: Error) => e.message).finally(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(done).toBe(false); // still waiting at 59 s
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(done).toBe(true);
+    expect(await p1).toBe('download_failed');
+    const stall = sdm.createSpeechDrop({ media: 'http://sd.test/', fetchImpl: slowFetch({ chunks: 100, everyMs: 1000, stallAfter: 30 }) as never });
+    const p2 = stall.download({ room: 'ab1234', index: 0, name: 'a.docx' });
+    expect(await after(p2, 30_300 + 61_000)).toEqual({ ok: false, error: 'download_failed' });
   });
 });

@@ -2281,7 +2281,7 @@ export function App() {
       for (const p of paths) {
         if (quiet && openedPath(p)) continue;
         try { if (!elsewhere(p)) opened(await openPathFile(p), quiet ? 'restore' : source); }
-        catch (e) { if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
+        catch (e) { bridge.speechdrop?.bad?.(p); if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
       }
     });
   }, [opened, flash, elsewhere]);
@@ -2469,7 +2469,7 @@ export function App() {
   const exportActive = useCallback(async () => (await import('../docx/export')).docToDocx(viewRef.current!.state.doc), []);
   const openFromSd = useCallback(async (p: string) => {
     try { if (!elsewhere(p)) opened(await openPath(p), 'speechdrop'); }
-    catch (e) { flash(`Couldn't open it: ${(e as Error).message}`); }
+    catch (e) { bridge.speechdrop?.bad?.(p); flash(`Couldn't open it: ${(e as Error).message}`); }
   }, [opened, flash, elsewhere]);
   useEffect(() => {
     addEventListener(SHOW_EVENT, openSd);

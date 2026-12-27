@@ -751,12 +751,30 @@ const SD_OPENS = new Set(['.pdf', '.txt', '.odt', '.pages']);
 const sdSafe = (f) => async (_e, ...a) => {
   try { return { ok: true, value: await f(_e, ...a) }; } catch (err) { return { ok: false, error: String(err?.message || err) }; }
 };
+// .docx files saved this session, by room and slot: opening one again reuses the copy on disk instead of downloading it
+// again. Not one that isn't a zip (a proxy's error page) or that wouldn't open (falcon:sd-bad): those download again
+const sdSaved = new Map(); // `${room}/${index}` -> { name, ctime, path, sha256 of the bytes downloaded }
+const sdHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+const sdDocx = (name, bytes) => /\.docx$/i.test(name) && bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04', 'latin1'));
+ipcMain.on('falcon:sd-bad', (_e, p) => { for (const [key, x] of sdSaved) if (x.path === p) sdSaved.delete(key); });
 /** Download one file the room lists in that slot (never a name the page made up) into the room's folder. */
-async function sdFetch(room, index, name) {
+async function sdFetch(room, index, name, reuse = false) {
   const entry = (await sd.list(room)).find((f) => f.index === index && f.name === name);
   if (!entry) throw new Error('gone');
-  const bytes = await sd.download({ room, index, name: entry.name });
-  return speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
+  // the room still lists the same upload in that slot, and the copy saved before still holds exactly the bytes downloaded:
+  // use those bytes instead of downloading them again. saveUnique then picks the file as it always does (the first identical
+  // copy by name, else the first free name), so the answer is the one a fresh download would give. Any other copy downloads
+  const key = `${room}/${index}`, had = sdSaved.get(key);
+  let bytes = null, sha256 = null;
+  if (reuse && had && had.name === entry.name && had.ctime && had.ctime === entry.ctime) {
+    const disk = await fs.readFile(had.path).catch(() => null);
+    if (disk && sdHash(disk) === had.sha256) { bytes = disk; sha256 = had.sha256; }
+  }
+  bytes ??= await sd.download({ room, index, name: entry.name });
+  const p = await speechdrop.saveUnique(path.join(sdDownloads(), room), speechdrop.safeName(entry.name), bytes);
+  if (sdDocx(entry.name, bytes)) sdSaved.set(key, { name: entry.name, ctime: entry.ctime, path: p, sha256: sha256 ?? sdHash(bytes) });
+  else sdSaved.delete(key);
+  return p;
 }
 ipcMain.handle('falcon:sd-room', sdSafe((_e, room) => sd.room(String(room))));
 ipcMain.handle('falcon:sd-make', sdSafe((_e, name) => sd.make(String(name))));
@@ -780,7 +798,7 @@ ipcMain.handle('falcon:sd-pick', sdSafe(async (e) => {
 }));
 // Open: a .docx becomes a Falcon tab (a recent, so openPath may read it); other documents open in their app
 ipcMain.handle('falcon:sd-open', sdSafe(async (_e, room, index, name) => {
-  const p = await sdFetch(String(room), Number(index), String(name));
+  const p = await sdFetch(String(room), Number(index), String(name), true);
   if (p.toLowerCase().endsWith('.docx')) { await rememberPath(p); return { path: p, docx: true }; }
   if (SD_OPENS.has(path.extname(p).toLowerCase())) { const err = await shell.openPath(p); if (err) shell.showItemInFolder(p); }
   else shell.showItemInFolder(p);
@@ -800,11 +818,20 @@ ipcMain.handle('falcon:sd-archive', sdSafe(async (_e, room, title) => {
   const out = await speechdrop.freeName(sdDownloads(), `${speechdrop.safeName(title || room, false)}.zip`);
   const zip = await speechdrop.createZipWriter(out);
   let skipped = 0;
+  // up to 3 downloads at a time, added to the zip in the room's order
+  const fetchOne = (f) => sd.download({ room: String(room), index: f.index, name: f.name }).catch(() => null);
+  const pending = files.slice(0, 3).map(fetchOne);
   try {
-    for (const f of files) {
-      let bytes;
-      try { bytes = await sd.download({ room: String(room), index: f.index, name: f.name }); } catch { skipped++; continue; }
-      await zip.add(speechdrop.safeName(f.name), bytes);
+    for (let i = 0; i < files.length; i++) {
+      let bytes = await pending[i];
+      if (!bytes) { // it failed beside others: once more on its own, as a server may turn down several at once
+        await Promise.all(pending.slice(i + 1));
+        bytes = await fetchOne(files[i]);
+      }
+      pending[i] = null; // let it go once it's in the zip
+      if (i + 3 < files.length) pending.push(fetchOne(files[i + 3]));
+      if (!bytes) { skipped++; continue; }
+      await zip.add(speechdrop.safeName(files[i].name), bytes);
     }
     await zip.close();
   } catch (err) { await zip.abort(); await fs.rm(out, { force: true }); throw err; }

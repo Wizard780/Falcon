@@ -163,6 +163,25 @@ describe('SpeechDrop tab', () => {
     expect(app.text()).toBe('Aff card');
   });
 
+  it('a .docx from the room that won\'t open is reported, so opening it again downloads it again', async () => {
+    const bad = vi.fn();
+    const sd = fakeSd();
+    await freshStorage();
+    const app = await mountApp({ speechdrop: { ...sd.api, bad }, openPath: async () => ({ name: 'Aff 1AC.docx', path: '/dl/Aff 1AC.docx', data: new TextEncoder().encode('<html>blocked</html>') }) });
+    await app.act(() => window.dispatchEvent(new Event('falcon:sd-show')));
+    await app.fill(document.querySelector('input[aria-label="Room code"]'), 'rd3abc', 100);
+    await app.click(button('Aff 1AC.docx'), 200);
+    expect(bad.mock.calls).toEqual([['/dl/Aff 1AC.docx']]);
+  });
+
+  it('with files opening in their own window, the window that could not open it reports it too', async () => {
+    const bad = vi.fn();
+    await freshStorage({ 'falcon.fileWindows': 'on' });
+    await mountApp({ speechdrop: { ...fakeSd().api, bad }, openWindow: () => false, windowStart: () => ({ slot: 'w1', alone: false, path: '/dl/Aff 1AC.docx' }),
+      openPath: async () => ({ name: 'Aff 1AC.docx', path: '/dl/Aff 1AC.docx', data: new TextEncoder().encode('PK\x03\x04cut off') }) });
+    await vi.waitFor(() => expect(bad.mock.calls).toEqual([['/dl/Aff 1AC.docx']]), { timeout: 3000 });
+  });
+
   it('makes a room by name and remembers rooms joined', async () => {
     await freshStorage();
     const sd = fakeSd();
