@@ -2281,7 +2281,7 @@ export function App() {
       for (const p of paths) {
         if (quiet && openedPath(p)) continue;
         try { if (!elsewhere(p)) opened(await openPathFile(p), quiet ? 'restore' : source); }
-        catch (e) { if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
+        catch (e) { bridge.speechdrop?.bad?.(p); if (!quiet) flash(`Couldn't open ${p.split(/[\\/]/).pop()}: ${(e as Error).message}`); }
       }
     });
   }, [opened, flash, elsewhere]);
