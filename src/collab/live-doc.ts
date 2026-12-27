@@ -41,6 +41,8 @@ export type Binding = {
   shown?: (shown: boolean, last: EditorState | null) => void;
   /** Every change goes the whole-doc way (the binding's own walk and rebuild), the way every change went before they were narrowed to what they touched: tests compare the two. */
   whole?: boolean;
+  /** Every comparison in the binding's write of one paragraph reads Loro, as before `known` answered some from the old runs: tests compare the two. */
+  allReads?: boolean;
 };
 
 /**
@@ -561,7 +563,10 @@ function attached(b: Binding, sync: Plugin, first: { doc: PMNode; mapping: unkno
       if (!(kids instanceof LoroList) || kids.length !== doc.childCount) return false;
       const c = kids.get(i);
       if (!(c instanceof LoroMap) || s.mapping.get(c.id) !== was.child(i) || c.get('nodeName') !== doc.child(i).type.name) return false;
-      updateLoroToPmState(b.doc as LoroDocType, s.mapping, { doc: doc.child(i) } as EditorState, c.id);
+      const write = () => updateLoroToPmState(b.doc as LoroDocType, s.mapping, { doc: doc.child(i) } as EditorState, c.id);
+      let texts: Known | null = null;
+      try { texts = b.allReads ? null : changedTexts(c, was.child(i), doc.child(i), s.mapping); } catch { /* every read to Loro, as before */ }
+      if (texts) known(texts, s.mapping, write); else write();
     }
     s.mapping.set(root.id, doc); // as the walk leaves it (a caret right in the doc, between blocks, is looked up by it)
     return true;
@@ -863,6 +868,88 @@ function gaps(a: PMNode, b: PMNode, at: Map<PMNode, number>): Run[] {
   });
   if (i < a.childCount || j < b.childCount) out.push({ a0: offA[i], a1: offA[a.childCount], b0: offB[j], b1: offB[b.childCount] });
   return out;
+}
+
+/**
+ * The binding's write of one changed paragraph (writeOne) reads each changed text out of Loro (toDelta) four times: three
+ * only to test it equal to the editor's new runs (from the left, from the right, before writing it), then once for the
+ * styles it writes. Loro keeps every style anchor a text ever had, and each read pays for all of them, so on a card cut
+ * and recut for hours a typed letter paid for them four times. Those three tests are answered from the old runs here:
+ * Loro holds the old paragraph (writeOne's proof), and changedTexts lets in only a new text that those tests are sure to
+ * see differ from it, however Loro holds it (other words, or a mark added, dropped or changed), so they answer "not equal"
+ * read or not. The read whose result becomes ops is always Loro's own: a text's old runs are served only until the
+ * binding starts writing it (it sets the text's node map entry first), and nothing is served once anything changes a text
+ * or commits (Loro calls subscribers, the undo manager among them, inside commit). Ops, undo steps and protocol are as before.
+ */
+type Known = Map<string, { nodes: unknown; runs: PMNode[] }>;
+let serving = false;
+function known(texts: Known, mapping: LoroNodeMapping, write: () => void) {
+  if (serving) { write(); return; } // not expected: nothing runs inside the write but the binding
+  type Fn = (this: unknown, ...a: unknown[]) => unknown;
+  const T = LoroText.prototype as unknown as Record<string, Fn>, D = LoroDoc.prototype as unknown as Record<string, Fn>;
+  const changes = ['insert', 'delete', 'applyDelta', 'mark', 'unmark', 'insertUtf8', 'deleteUtf8', 'splice', 'push', 'update', 'updateByLine'].filter((k) => typeof T[k] === 'function');
+  // what was there before (a test's spy, say), put back as it was
+  const was: Record<string, Fn> = { toDelta: T.toDelta, commit: D.commit, ...Object.fromEntries(changes.map((k) => [k, T[k]])) };
+  const close = () => { if (!serving) return; serving = false; T.toDelta = was.toDelta; D.commit = was.commit; for (const k of changes) T[k] = was[k]; };
+  serving = true;
+  T.toDelta = function (this: unknown) {
+    const id = (this as LoroText).id, k = texts.get(id);
+    if (!k || mapping.get(id) !== k.nodes) return was.toDelta.call(this);
+    return k.runs.map((n) => ({ insert: n.text!, attributes: Object.fromEntries(n.marks.map((m) => [m.type.name, { ...m.attrs }])) }));
+  };
+  D.commit = function (this: unknown, ...a: unknown[]) { close(); return was.commit.apply(this, a); };
+  for (const k of changes) T[k] = function (this: unknown, ...a: unknown[]) { close(); return was[k].apply(this, a); };
+  try { write(); } finally { close(); }
+}
+/**
+ * The texts that changed in a paragraph that otherwise kept its shape (the same pictures and footnotes in the same places),
+ * with the old runs Loro holds for each, or null to leave every read to Loro. Each must be sure to read as changed to the
+ * binding: its node map entry is the old runs (else it may find the new runs equal to that and never write the text), Loro
+ * has as much text, and the new runs differ in a way the binding's equality test always sees. An unchanged text is left to
+ * Loro: Loro may hand back runs split where ProseMirror's are joined, and the binding's answer for it depends on that.
+ */
+function changedTexts(c: LoroMap, was: PMNode, now: PMNode, mapping: LoroNodeMapping): Known | null {
+  // the paragraph as the binding splits it into Loro children: runs of text, and the nodes between them
+  const split = (p: PMNode) => { const out: (PMNode | PMNode[])[] = []; let cur: PMNode[] | null = null; p.forEach((n) => { if (n.isText) { if (!cur) out.push(cur = []); cur.push(n); } else { cur = null; out.push(n); } }); return out; };
+  const a = split(was), b = split(now), kids = c.get('children');
+  if (!(kids instanceof LoroList) || kids.length !== a.length || a.length !== b.length) return null;
+  const texts: Known = new Map();
+  for (let k = 0; k < a.length; k++) {
+    const x = a[k], y = b[k];
+    if (!Array.isArray(x) || !Array.isArray(y)) { if (x !== y) return null; continue; }
+    if (x.length === y.length && x.every((n, j) => n.eq(y[j]))) continue;
+    const t = kids.get(k), nodes = t instanceof LoroText ? mapping.get(t.id) : undefined;
+    const text = x.map((n) => n.text).join('');
+    if (!(t instanceof LoroText) || !Array.isArray(nodes) || nodes.length !== x.length || !nodes.every((n: PMNode, j) => n.eq(x[j])) || t.length !== text.length || !differs(x, text, y)) return null;
+    texts.set(t.id, { nodes, runs: x });
+  }
+  return texts.size ? texts : null;
+}
+/** Whether runs `y` read as different from runs `x` (whose text is `text`) to the binding's equality test, however Loro holds `x`. */
+function differs(x: PMNode[], text: string, y: PMNode[]): boolean {
+  if (y.map((n) => n.text).join('') !== text) return true;
+  // the same words: walk both, a stretch with the same marks on each side at a time
+  for (let i = 0, j = 0, ui = 0, uj = 0; i < x.length && j < y.length;) {
+    if (marksDiffer(x[i].marks, y[j].marks)) return true;
+    const n = Math.min(x[i].text!.length - ui, y[j].text!.length - uj);
+    ui += n; uj += n;
+    if (ui === x[i].text!.length) { i++; ui = 0; }
+    if (uj === y[j].text!.length) { j++; uj = 0; }
+  }
+  return false;
+}
+/**
+ * Whether two sets of marks on the same text certainly differ to the binding (eqLoroTextNodes: one Loro attribute per mark
+ * type, attrs compared leaving out null ones): a mark type on one side only, or an attr with two different plain values.
+ */
+function marksDiffer(m: readonly Mark[], n: readonly Mark[]): boolean {
+  const a = new Set(m.map((k) => k.type)), b = new Set(n.map((k) => k.type));
+  if (a.size !== m.length || b.size !== n.length) return false; // a mark type twice: Loro keeps one of them
+  if (a.size !== b.size || [...a].some((k) => !b.has(k))) return true;
+  return m.some((k) => {
+    const o = n.find((q) => q.type === k.type)!;
+    return Object.keys(k.attrs).some((key) => { const u = k.attrs[key], v = o.attrs[key]; return u != null && v != null && typeof u !== 'object' && typeof v !== 'object' && u !== v; });
+  });
 }
 
 /** This peer's own change count in the live doc `state` is bound to (see liveHooks.mine). */
