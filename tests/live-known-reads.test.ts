@@ -204,6 +204,34 @@ describe('the old runs are served only inside the write', () => {
   });
 });
 
+describe('a write that fails, with the shortcut and without', () => {
+  it('leaves the same docs and op logs, and the next two keys go in the same way', async () => {
+    const worlds = [await world(false), await world(true)];
+    const reads: number[][] = [[], []];
+    for (const [wi, [A]] of worlds.entries()) {
+      A.view.dispatch(A.view.state.tr.insertText('w', place(A.view.state.doc, 0.2, 0.5).at));
+      // Loro's commit at the end of the binding's write fails once, after every read and op: the same place in both
+      const commit = LoroDoc.prototype.commit;
+      let once = true;
+      vi.spyOn(LoroDoc.prototype, 'commit').mockImplementation(function (this: LoroDoc, ...a: Parameters<LoroDoc['commit']>) { if (once) { once = false; throw new Error('boom'); } return commit.apply(this, a); });
+      expect(() => A.view.dispatch(A.view.state.tr.insertText('k', place(A.view.state.doc, 0.2, 0.5).at))).toThrow('boom');
+      vi.restoreAllMocks();
+      for (const ch of ['j', 'i']) {
+        const spy = vi.spyOn(LoroText.prototype, 'toDelta');
+        A.view.dispatch(A.view.state.tr.insertText(ch, place(A.view.state.doc, 0.2, 0.5).at));
+        reads[wi].push(spy.mock.calls.length);
+        spy.mockRestore();
+      }
+      deliver(worlds[wi], () => 1);
+      await tick();
+    }
+    expect(reads[0][0]).toBe(reads[1][0]); // the whole-doc way, in both
+    expect(reads[0][1]).toBe(1);
+    expect(reads[1][1]).toBe(4);
+    expect(state(worlds[0])).toEqual(state(worlds[1]));
+  });
+});
+
 describe('random edits from two peers at once: the same ops as with every read going to Loro', () => {
   const n = Number(process.env.LIVE_KNOWN_SEEDS) || 6, from = Number(process.env.LIVE_KNOWN_FROM) || 1;
   for (let seedN = from; seedN < from + n; seedN++) it(`seed ${seedN}`, async () => {
