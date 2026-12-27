@@ -669,11 +669,12 @@ function createFetchTimeout(externalSignal, timeoutMs = FETCH_TIMEOUT_MS) {
     return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => {} };
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => {
+  const fire = () => {
     const err = new Error('The operation was aborted due to timeout');
     err.name = 'TimeoutError';
     controller.abort(err);
-  }, timeoutMs);
+  };
+  let timer = setTimeout(fire, timeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
 
   const onExternalAbort = () => controller.abort(externalSignal.reason);
@@ -688,6 +689,19 @@ function createFetchTimeout(externalSignal, timeoutMs = FETCH_TIMEOUT_MS) {
 
   return {
     signal: controller.signal,
+    // Starts the time limit over: called as bytes arrive, so it limits time with no bytes rather than the whole body
+    touch: () => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(fire, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    },
+    // Stops passing on the caller's abort (Stop) while the timer keeps running
+    detach: () => {
+      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
     cleanup: () => {
       clearTimeout(timer);
       if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
@@ -709,6 +723,7 @@ async function caselistFetch(
     fetchImpl = fetch,
     signal,
     timeoutMs,
+    readBody, // (res, touch) => read the body inside the time limit, and return what it returns
   } = {}
 ) {
   if (!token) throw new Error('not_logged_in');
@@ -725,41 +740,60 @@ async function caselistFetch(
   const effectiveTimeout = timeoutMs !== undefined
     ? timeoutMs
     : (String(method).toUpperCase() === 'GET' ? FETCH_TIMEOUT_MS : 0);
-  const { signal: effectiveSignal, cleanup } = createFetchTimeout(signal, effectiveTimeout);
+  const { signal: effectiveSignal, cleanup, touch, detach } = createFetchTimeout(signal, effectiveTimeout);
 
-  let res;
   try {
-    res = await fetchImpl(url, {
+    const res = await fetchImpl(url, {
       method,
       headers: reqHeaders,
       body,
       redirect,
       signal: effectiveSignal,
     });
+    // As on main, the caller's abort (Stop) reaches the request only until the headers arrive: a reply already
+    // arriving is read to the end and can still be saved. Only the time limit stays on for the body.
+    if (!readBody) cleanup();
+    else detach?.();
+
+    updateRateLimitFromHeaders(bucket, res.headers, res.status);
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('login_expired');
+    }
+    if (res.status === 429) {
+      const err = new Error('rate_limited');
+      err.waitMs = bucket === 'search' ? getSearchWaitMs() : 15_000;
+      throw err;
+    }
+
+    return readBody ? await readBody(res, touch) : res;
   } finally {
     cleanup();
   }
-
-  updateRateLimitFromHeaders(bucket, res.headers, res.status);
-
-  if (res.status === 401 || res.status === 403) {
-    throw new Error('login_expired');
-  }
-  if (res.status === 429) {
-    const err = new Error('rate_limited');
-    err.waitMs = bucket === 'search' ? getSearchWaitMs() : 15_000;
-    throw err;
-  }
-
-  return res;
 }
 
 async function caselistJson(token, endpoint, opts = {}) {
-  const res = await caselistFetch(token, endpoint, opts);
-  if (!res.ok) {
-    throw new Error(`caselist_http_${res.status}`);
-  }
-  return res.json();
+  // A reply can stall after its headers: the time limit stays on until the body has been read. With a caller's
+  // signal (search), the limit is on time with no bytes, so a slow reply that keeps arriving still finishes.
+  return caselistFetch(token, endpoint, {
+    ...opts,
+    readBody: async (res, touch) => {
+      if (!res.ok) {
+        throw new Error(`caselist_http_${res.status}`);
+      }
+      const reader = touch && typeof res.body?.getReader === 'function' ? res.body.getReader() : null;
+      if (!reader) return res.json();
+      const decoder = new TextDecoder();
+      let text = '';
+      for (;;) {
+        touch();
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      return JSON.parse(text + decoder.decode());
+    },
+  });
 }
 
 // ---- Rounds (API + Tabroom HTML Enrichment) ----
@@ -1297,8 +1331,12 @@ async function getTeam(
   }
 
   const base = `/caselists/${encodeURIComponent(c)}/schools/${encodeURIComponent(s)}/teams/${encodeURIComponent(t)}`;
-  const catchNonAuth = (fallback) => (err) => {
+  // A timeout, dropped connection, rate limit or server error is not an answer: its empty fallback must not
+  // replace a saved value. When and how long the team is saved is unchanged.
+  const lost = { team: false, rounds: false, cites: false };
+  const catchNonAuth = (part, fallback) => (err) => {
     if (err && (err.message === 'login_expired' || err.message === 'not_logged_in')) throw err;
+    if (!/^caselist_http_4(?!29)\d\d$/.test(err?.message || '')) lost[part] = true;
     return fallback;
   };
 
@@ -1309,13 +1347,13 @@ async function getTeam(
   const [rawTeam, rawRounds, rawCites] = await Promise.all([
     caselistJson(token, base, { fetchImpl })
       .then((res) => { teamOk = true; return res; })
-      .catch(catchNonAuth(null)),
+      .catch(catchNonAuth('team', null)),
     caselistJson(token, `${base}/rounds`, { fetchImpl })
       .then((res) => { roundsOk = true; return res; })
-      .catch(catchNonAuth([])),
+      .catch(catchNonAuth('rounds', [])),
     caselistJson(token, `${base}/cites`, { fetchImpl })
       .then((res) => { citesOk = true; return res; })
-      .catch(catchNonAuth([])),
+      .catch(catchNonAuth('cites', [])),
   ]);
 
   const rawTeamObj = rawTeam && typeof rawTeam === 'object' && !Array.isArray(rawTeam) ? rawTeam : null;
@@ -1413,6 +1451,26 @@ async function getTeam(
     rounds,
     cites: citesList,
   };
+
+  const anyLost = lost.team || lost.rounds || lost.cites;
+  if (anyLost && store && typeof store.getCache === 'function') {
+    const prev = await store.getCache('team', cacheKey).catch(() => null);
+    if (prev && typeof prev === 'object') {
+      // The newer of the saved team details and the school's team list wins, even when its notes were cleared. With no
+      // dates to compare, the saved ones win unless they are empty and the list has notes.
+      const savedAt = Date.parse(prev.teamInfo?.updated_at || ''), listedAt = Date.parse(result.teamInfo?.updated_at || '');
+      const useSaved = savedAt === listedAt || Number.isNaN(savedAt - listedAt) ? prev.notes || !result.notes : savedAt > listedAt;
+      if (lost.team && useSaved) {
+        result.notes = prev.notes;
+        result.teamInfo = prev.teamInfo;
+      }
+      const kept = [];
+      if (lost.rounds && Array.isArray(prev.rounds)) { result.rounds = prev.rounds; kept.push('rounds'); }
+      if (lost.cites && Array.isArray(prev.cites)) { result.cites = prev.cites; kept.push('cites'); }
+      // Library sync counts only lists that arrived now, as on main.
+      if (kept.length) result.keptFromCache = kept;
+    }
+  }
 
   if ((teamOk || roundsOk || citesOk) && store && typeof store.setCache === 'function') {
     await store.setCache('team', cacheKey, result);
@@ -1643,7 +1701,8 @@ async function syncRecentAndOpenEv(
       if (rateBuckets.api.remaining <= MIN_API_REMAINING_FOR_ENRICH) return;
       try {
         const res = await getTeam(token, tm.caselist, tm.school, tm.team, { store, fetchImpl });
-        if ((res.rounds && res.rounds.length > 0) || (res.cites && res.cites.length > 0)) {
+        const arrived = (k) => !(res.keptFromCache || []).includes(k) && res[k] && res[k].length > 0;
+        if (arrived('rounds') || arrived('cites')) {
           enrichedTeams++;
           if (typeof store.setCache === 'function') {
             await store.setCache('meta', tm.metaKey, Date.now(), TEAM_ENRICH_TTL_MS);
@@ -1789,7 +1848,7 @@ function toRemoteShard(name) {
 async function searchWiki(
   token,
   { query, caselists = [], includeLocal = true, forceRefresh = false, onProgress, signal } = {},
-  { store, fetchImpl = fetch } = {}
+  { store, fetchImpl = fetch, timeoutMs } = {}
 ) {
   const rawQuery = String(query || '').trim();
   if (!rawQuery) {
@@ -2019,6 +2078,7 @@ async function searchWiki(
               bucket: 'search',
               fetchImpl,
               signal: controller.signal,
+              timeoutMs,
             });
             rows = Array.isArray(data)
               ? data
@@ -2170,18 +2230,53 @@ function filenameFromDisposition(header, fallbackPath) {
   return base || 'download.docx';
 }
 
-async function downloadOpenSource(token, filePath, { fetchImpl = fetch } = {}) {
+async function downloadOpenSource(token, filePath, { fetchImpl = fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   const cleanPath = validateDownloadPath(filePath);
+  // The time limit covers the wait for the reply, then timeoutMs with no bytes, not the whole download: a 5 MB file takes
+  // 40 s on 1 Mbit/s wifi. Passing a signal makes caselistFetch time the headers only (its timer is cleared when they arrive).
   const res = await caselistFetch(token, `/download?path=${encodeURIComponent(cleanPath)}`, {
     headers: { Accept: 'application/octet-stream, */*' },
     fetchImpl,
+    signal: new AbortController().signal,
+    timeoutMs,
   });
   if (!res.ok) {
     throw new Error(`download_http_${res.status}`);
   }
   const filename = filenameFromDisposition(readHeader(res.headers, 'content-disposition'), cleanPath);
-  const buf = await res.arrayBuffer();
-  return { filename, data: new Uint8Array(buf) };
+  const reader = typeof res.body?.getReader === 'function' ? res.body.getReader() : null;
+  if (!reader) return { filename, data: new Uint8Array(await res.arrayBuffer()) };
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    let timer;
+    const stalled = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, timeoutMs);
+    });
+    let step;
+    try {
+      step = await Promise.race([reader.read(), stalled]);
+    } catch (err) {
+      reader.cancel(err).catch(() => {}); // drops the connection
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (step.done) break;
+    parts.push(step.value);
+    size += step.value.byteLength;
+  }
+  const data = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    data.set(part, at);
+    at += part.byteLength;
+  }
+  return { filename, data };
 }
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.rtf', '.txt']);
