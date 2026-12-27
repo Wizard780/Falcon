@@ -293,6 +293,17 @@ describe('review fixes', () => {
     mount.remove();
   });
 
+  it('content-visibility is only on panels that leave the page when closed', () => {
+    // one skipped box anywhere in the page, even an empty hidden panel, makes Select All quadratic in the file's length:
+    // 6 s at 16k paragraphs with the outline hidden, or the Tabroom drawer opened once and closed
+    const sheets = (fs.readdirSync('src', { recursive: true }) as string[]).filter((f) => f.endsWith('.css'));
+    expect(sheets.length).toBeGreaterThan(5);
+    const using = sheets.flatMap((f) => [...fs.readFileSync(`src/${f}`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .filter((m) => /content-visibility:\s*(hidden|auto)/.test(m[2])).flatMap((m) => m[1].split(',').map((x) => x.trim().split(/[\s.:[]/)[1])));
+    // Home is display: none when closed; the rest are unmounted (rows of the command center and Version history with them)
+    expect([...new Set(using)].sort()).toEqual(['cc-back', 'cf-back', 'home', 'pk-back', 'pk-row', 'st-back', 'vh-blk', 'vh-overlay', 'vh-row']);
+  });
+
   it('footnote numbers follow edits: typing keeps them, deleting one renumbers the rest', () => {
     const fn = (t: string) => schema.nodes.footnote.create({ content: [{ type: 'text', text: t }] });
     let s = createState(schema.node('doc', null, [schema.nodes.paragraph.create(null, [schema.text('a'), fn('one'), schema.text('b'), fn('two')])]));
