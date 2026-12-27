@@ -377,6 +377,17 @@ describe('far paragraphs are empty placeholders', () => {
     expect(kid(v, 490).classList.contains('f-folded')).toBe(true);
   });
 
+  it('a placeholder folded in a big file and reused for a small file\'s paragraph shows (it is not left hidden)', () => {
+    // a tab switch from a big file (grouped placeholders) to a small one: ProseMirror hands a far paragraph of the small
+    // file the folded placeholder of one with the same look, which only takes its new height
+    const v = view(paras(1100, (i) => p(`big file paragraph ${i}`)));
+    expect(v.dom.querySelectorAll('.f-folded').length).toBeGreaterThan(800);
+    swapState(v, createState(paras(300, (i) => p(`small file paragraph ${i}, a little longer`))));
+    expect(v.dom.children.length).toBe(300);
+    expect(v.dom.querySelector('.f-folded')).toBeNull();
+    for (let i = 80; i < 299; i++) expect(parseFloat(kid(v, i).style.height)).toBeGreaterThan(0);
+  });
+
   it('counts the bottom margin once when a group starts drawing at a heading', () => {
     const v = view(paras(1100, i => p('x', i === 481 ? 'pocket' : 'normal')));
     const sc = v.dom.parentElement!;

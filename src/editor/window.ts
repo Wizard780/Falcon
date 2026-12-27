@@ -160,8 +160,9 @@ function placeholder(node: PMNode, view: EditorView): NodeView {
       if (n === cur) return true;
       cur = n;
       p.height = heightOf(n, view);
-      // in a big file groupPlaceholders lays out every group between the changed ends
-      if (view.state.doc.childCount < GROUP_MIN) { p.total = p.height; el.style.height = p.height + 'px'; }
+      // in a big file groupPlaceholders lays out every group between the changed ends. In a small one nothing is grouped:
+      // one folded in a big file (a tab switch reuses it) shows again, or it stays hidden at its new height
+      if (view.state.doc.childCount < GROUP_MIN) { p.total = p.height; el.style.height = p.height + 'px'; el.classList.remove('f-folded'); }
       return true;
     },
   };
