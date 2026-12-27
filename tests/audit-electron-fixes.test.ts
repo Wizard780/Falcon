@@ -549,3 +549,220 @@ describe('ED-10: CardSearch does not show "No cards match" for <2-char queries',
     expect(box().querySelector('.pk-none')?.textContent).toBe('No cards match “zz”.');
   });
 });
+
+describe('SpeechDrop on slow wifi: no second download, Download all three at a time', () => {
+  type SdMock = { url: string; log: string[]; rooms: Map<string, { name: string; files: ({ name: string; ctime: number; bytes: Buffer } | null)[] }>; seed: (c: string, n: string, f: { name: string; bytes?: string; ctime?: number }[]) => void; close: () => Promise<void> };
+  const zip = (s: string) => `PK\x03\x04${s}`; // starts as a .docx does
+  const ENV = ['FALCON_SD_BASE', 'FALCON_SD_MEDIA', 'FALCON_SD_DOWNLOADS', 'FALCON_SD_WS'] as const;
+  async function sdHarness() {
+    // @ts-expect-error plain .mjs test helper
+    const { startMock } = await import('./speechdrop-mock.mjs');
+    const mock: SdMock = await startMock();
+    const prev = ENV.map((k) => process.env[k]);
+    const downloads = makeTmpDir('falcon-sd-dl-');
+    Object.assign(process.env, { FALCON_SD_BASE: mock.url, FALCON_SD_MEDIA: `${mock.url}/media/uploads/`, FALCON_SD_DOWNLOADS: downloads, FALCON_SD_WS: 'off' });
+    const restore = () => ENV.forEach((k, i) => { if (prev[i] === undefined) delete process.env[k]; else process.env[k] = prev[i]; });
+    let h: ReturnType<typeof loadMainHarness>;
+    try { h = loadMainHarness(makeTmpDir('falcon-sd-ud-')); } catch (err) { restore(); await mock.close(); throw err; }
+    const wc = Object.assign(new EventEmitter(), { send: () => {}, isDestroyed: () => false });
+    const join = async (room: string) => {
+      const r = (await h.invoke('falcon:sd-room', wc, room)) as { ok: boolean; value: { files: unknown[] } };
+      h.emitIpc('falcon:sd-unwatch', wc, room);
+      h.emitIpc('falcon:sd-watch', wc, room, r.value.files); // what the page does when it joins
+    };
+    const open = (room: string, index: number, name: string) => h.invoke('falcon:sd-open', wc, room, index, name) as Promise<{ ok: boolean; value: { path: string }; error?: string }>;
+    const done = async () => { for (const k of mock.rooms.keys()) h.emitIpc('falcon:sd-unwatch', wc, k); restore(); await mock.close(); };
+    return { h, wc, mock, downloads, join, open, done };
+  }
+
+  it('opening a file again checks the room\'s list and uses the copy already saved, with no download; an edited, replaced or gone one does not', async () => {
+    const { h, wc, mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('ro1234', 'Round 1', [{ name: 'Aff 1AC.docx', bytes: zip('aff') }, { name: 'Neg 1NC.docx', bytes: zip('neg') }]);
+      await join('ro1234');
+      const first = await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(first.ok).toBe(true);
+      const p = first.value.path;
+      expect(p).toBe(path.join(downloads, 'ro1234', 'Aff 1AC.docx'));
+      let n = mock.log.length;
+      expect((await open('ro1234', 0, 'Aff 1AC.docx')).value.path).toBe(p);
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index']); // the list, as on main; no download
+      // Download always fetches it
+      n = mock.log.length;
+      expect(await h.invoke('falcon:sd-download', wc, 'ro1234', 0, 'Aff 1AC.docx')).toEqual({ ok: true, value: p });
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index', 'GET /media/uploads/ro1234/0/Aff%201AC.docx']);
+
+      // a different name for that slot is a different file: the room is asked, as before
+      expect((await open('ro1234', 0, 'Other.docx')).error).toBe('gone');
+
+      // edited and saved in Falcon: download again, never over the edit
+      fs.writeFileSync(p, 'aff with my edits');
+      n = mock.log.length;
+      const again = await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index', 'GET /media/uploads/ro1234/0/Aff%201AC.docx']);
+      expect(again.value.path).toBe(path.join(downloads, 'ro1234', 'Aff 1AC (2).docx'));
+      expect(fs.readFileSync(p, 'utf8')).toBe('aff with my edits');
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe(zip('aff'));
+
+      // the slot now lists a different upload time (replaced on the server): download again
+      await open('ro1234', 1, 'Neg 1NC.docx');
+      mock.rooms.get('ro1234')!.files[1] = { name: 'Neg 1NC.docx', ctime: Date.now() + 5000, bytes: Buffer.from(zip('neg v2')) };
+      await join('ro1234');
+      n = mock.log.length;
+      const replaced = await open('ro1234', 1, 'Neg 1NC.docx');
+      expect(mock.log.length - n).toBe(2);
+      expect(fs.readFileSync(replaced.value.path, 'utf8')).toBe(zip('neg v2'));
+
+      // the slot is gone from the list: asked again, and gone
+      mock.rooms.get('ro1234')!.files[1] = null;
+      await join('ro1234');
+      expect((await open('ro1234', 1, 'Neg 1NC.docx')).error).toBe('gone');
+
+      // a deleted copy downloads again
+      fs.rmSync(again.value.path);
+      fs.rmSync(p);
+      n = mock.log.length;
+      expect(fs.readFileSync((await open('ro1234', 0, 'Aff 1AC.docx')).value.path, 'utf8')).toBe(zip('aff'));
+      expect(mock.log.length - n).toBe(2);
+
+      // the room left (no watcher): the list is asked for anyway, so the saved copy still opens without a download
+      h.emitIpc('falcon:sd-unwatch', wc, 'ro1234');
+      n = mock.log.length;
+      await open('ro1234', 0, 'Aff 1AC.docx');
+      expect(mock.log.slice(n)).toEqual(['GET /ro1234/index']);
+    } finally { await done(); }
+  });
+
+  it('a file the uploader deleted is gone at once, as on main, even while the room list held is older', async () => {
+    const { mock, join, open, done } = await sdHarness();
+    try {
+      mock.seed('dg1234', 'Round 2', [{ name: 'Neg 1NC.docx', bytes: zip('neg') }]);
+      await join('dg1234');
+      expect((await open('dg1234', 0, 'Neg 1NC.docx')).ok).toBe(true);
+      mock.rooms.get('dg1234')!.files[0] = null; // deleted by its uploader; the watcher hasn't heard yet
+      expect((await open('dg1234', 0, 'Neg 1NC.docx')).error).toBe('gone');
+      // a list that fails fails the open, as on main (the saved copy is not a fallback)
+      mock.seed('dg5678', 'Round 3', [{ name: 'Aff.docx', bytes: zip('aff') }]);
+      await join('dg5678');
+      expect((await open('dg5678', 0, 'Aff.docx')).ok).toBe(true);
+      mock.rooms.delete('dg5678');
+      expect((await open('dg5678', 0, 'Aff.docx')).error).toBe('no_room');
+    } finally { await done(); }
+  });
+
+  it('a different file put in place of the saved copy, with the same size and modified time, is not opened as the room\'s file', async () => {
+    const { mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('sw1234', 'Round 4', [{ name: 'Case.docx', bytes: zip('room copy') }]);
+      await join('sw1234');
+      const p = path.join(downloads, 'sw1234', 'Case.docx');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, zip('room copy')); // already there from earlier, with a whole-second time
+      fs.utimesSync(p, 1760000000, 1760000000);
+      expect((await open('sw1234', 0, 'Case.docx')).value.path).toBe(p);
+      fs.writeFileSync(p, zip('other one')); // same length, same time
+      fs.utimesSync(p, 1760000000, 1760000000);
+      const again = await open('sw1234', 0, 'Case.docx');
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe(zip('room copy')); // as on main: downloaded again, beside the other file
+      expect(again.value.path).toBe(path.join(path.dirname(p), 'Case (2).docx'));
+      expect(fs.readFileSync(p, 'utf8')).toBe(zip('other one'));
+    } finally { await done(); }
+  });
+
+  it('reopening gives the same file main would: the first identical copy by name, or a fresh one in the first free name', async () => {
+    const { mock, downloads, join, open, done } = await sdHarness();
+    try {
+      mock.seed('nm1234', 'Round 5', [{ name: 'Case.docx', bytes: zip('room copy') }]);
+      await join('nm1234');
+      const dir = path.join(downloads, 'nm1234');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'Case.docx'), 'a different case'); // in the way, so the room's file lands in "Case (2)"
+      expect((await open('nm1234', 0, 'Case.docx')).value.path).toBe(path.join(dir, 'Case (2).docx'));
+      fs.rmSync(path.join(dir, 'Case.docx')); // the other one goes
+      const n = mock.log.length;
+      const again = await open('nm1234', 0, 'Case.docx');
+      expect(again.value.path).toBe(path.join(dir, 'Case.docx')); // what main gives: the first free name, with the room's bytes
+      expect(fs.readFileSync(again.value.path, 'utf8')).toBe(zip('room copy'));
+      expect(mock.log.slice(n)).toEqual(['GET /nm1234/index']); // still no download
+    } finally { await done(); }
+  });
+
+  it.each([
+    ['a piece of the file (206)', () => new Response(zip('ro'), { status: 206, headers: { 'Content-Range': 'bytes 0-5/13' } }), 'download_failed'],
+    ['a proxy\'s error page', () => new Response('<html>blocked</html>'), null],
+    ['a damaged .docx that would not open', () => new Response(zip('damaged')), null],
+  ])('a bad first download is never used again: %s', async (_what, bad, error) => {
+    const { h, wc, mock, join, open, done } = await sdHarness();
+    const realFetch = globalThis.fetch;
+    let media = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).includes('/media/') && ++media === 1 ? bad() : realFetch(url, init))) as typeof fetch;
+    try {
+      mock.seed('bd1234', 'Round 6', [{ name: 'Case.docx', bytes: zip('room copy') }]);
+      await join('bd1234');
+      const first = await open('bd1234', 0, 'Case.docx');
+      if (error) expect(first.error).toBe(error);
+      else h.emitIpc('falcon:sd-bad', wc, first.value.path); // the page couldn't open it
+      expect(fs.readFileSync((await open('bd1234', 0, 'Case.docx')).value.path, 'utf8')).toBe(zip('room copy'));
+      expect(media).toBe(2);
+    } finally { globalThis.fetch = realFetch; await done(); }
+  });
+
+  it('only a .docx is used again: Falcon can\'t tell whether another app could open its file', async () => {
+    const { h, wc, mock, done } = await sdHarness();
+    try {
+      mock.seed('pd1234', 'Round 7', [{ name: 'Blocks.pdf', bytes: '%PDF-1.7' }]);
+      const n = mock.log.length;
+      for (let i = 0; i < 2; i++) await h.invoke('falcon:sd-open', wc, 'pd1234', 0, 'Blocks.pdf');
+      expect(mock.log.slice(n).filter((x) => x.includes('/media/'))).toHaveLength(2);
+    } finally { await done(); }
+  });
+
+  it('Download all fetches up to three files at a time and zips them in the room\'s order, skipping one that fails', async () => {
+    const { h, wc, mock, downloads, done } = await sdHarness();
+    const realFetch = globalThis.fetch;
+    let inFlight = 0, most = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/media/')) return realFetch(url, init);
+      inFlight++; most = Math.max(most, inFlight);
+      try {
+        await new Promise((ok) => setTimeout(ok, 40));
+        return String(url).includes('Block') ? new Response('', { status: 404 }) : await realFetch(url, init); // listed, no longer served
+      } finally { inFlight--; }
+    }) as typeof fetch;
+    try {
+      const names = ['1AC.docx', '1NC.docx', '2AC.docx', 'Block.docx', '1AR.docx', '2NR.docx', '2AR.docx'];
+      mock.seed('zp1234', 'Finals', names.map((name) => ({ name, bytes: `doc ${name}` })));
+      const r = (await h.invoke('falcon:sd-archive', wc, 'zp1234', 'Finals')) as { ok: boolean; value: { path: string; count: number; skipped: number } };
+      expect(r.ok).toBe(true);
+      expect(r.value).toMatchObject({ path: path.join(downloads, 'Finals.zip'), count: 6, skipped: 1 });
+      expect(most).toBe(3);
+      const zip = fs.readFileSync(r.value.path);
+      const inZip: string[] = [];
+      for (let at = 0; zip.readUInt32LE(at) === 0x04034b50;) {
+        const size = zip.readUInt32LE(at + 18), nl = zip.readUInt16LE(at + 26);
+        inZip.push(zip.subarray(at + 30, at + 30 + nl).toString());
+        at += 30 + nl + size;
+      }
+      expect(inZip).toEqual(names.filter((x) => x !== 'Block.docx'));
+    } finally { globalThis.fetch = realFetch; await done(); }
+  });
+
+  it('Download all tries a file that failed beside others once more on its own, so a server that turns down parallel downloads loses none', async () => {
+    const { h, wc, mock, done } = await sdHarness();
+    const realFetch = globalThis.fetch;
+    let inFlight = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/media/')) return realFetch(url, init);
+      if (inFlight) return new Response('', { status: 429 }); // one at a time only
+      inFlight++;
+      try { await new Promise((ok) => setTimeout(ok, 10)); return await realFetch(url, init); } finally { inFlight--; }
+    }) as typeof fetch;
+    try {
+      const names = ['1AC.docx', '1NC.docx', '2AC.docx', '2NC.docx', '1AR.docx', '2NR.docx', '2AR.docx'];
+      mock.seed('pa1234', 'Semis', names.map((name) => ({ name, bytes: `doc ${name}` })));
+      const r = (await h.invoke('falcon:sd-archive', wc, 'pa1234', 'Semis')) as { ok: boolean; value: { count: number; skipped: number } };
+      expect(r.ok).toBe(true);
+      expect(r.value).toMatchObject({ count: 7, skipped: 0 });
+    } finally { globalThis.fetch = realFetch; await done(); }
+  });
+});
