@@ -10,7 +10,7 @@ import { history } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { DOMParser as PMDOMParser, Fragment, Mark, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
-import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
+import { Decoration, DecorationSet, EditorView, type NodeViewConstructor } from 'prosemirror-view';
 import { pastedText, repairedText, toggleColorMark } from './commands';
 import { activeColors, disarmPlainPaste, plainPasteArmed } from './host';
 import { falconKeymap } from './keymap';
@@ -246,8 +246,27 @@ export function docFromHTML(html: string): PMNode {
 export function swapState(view: EditorView, state: EditorState) {
   const sel = view.dom.ownerDocument.getSelection();
   if (sel?.rangeCount && view.dom.contains(sel.anchorNode)) sel.removeAllRanges();
-  view.setProps({ state }); // updateState would leave the outgoing doc in the view's props, held after its tab closes
+  // updateState would leave the outgoing doc in the view's props, held after its tab closes
+  const table = view.props.nodeViews?.table;
+  view.setProps(drawsAfresh(view, state) ? { state, nodeViews: { ...view.props.nodeViews, table: table === tableView ? tableViewAgain : tableView } } : { state });
 }
+
+/** Whether a tab swap should draw the incoming doc from scratch rather than compare it with the outgoing one's views.
+ *  ProseMirror's compare tries only the next old view for each new paragraph, and a drawn paragraph view refuses any
+ *  far one: with the two tabs drawn at different places (one scrolled down), each of 16k paragraphs got a placeholder
+ *  inserted in front of the blocking view, every insert shifting the rest of a 16k-long list (~0.5 s, growing with the
+ *  square of the file). Drawn from scratch it's an append. A new table node view function is ProseMirror's own cue to
+ *  draw afresh (changed nodeViews: it destroys the old views and builds the doc again). Drawn at the same place (both at
+ *  the top), the compare is cheap and stays; so do two states of one doc sharing paragraphs (an end paragraph kept: the
+ *  compare keeps their elements) and anything unexpected (no drawn range, a view without our table view). */
+function drawsAfresh(view: EditorView, state: EditorState): boolean {
+  const a = windowKey.getState(view.state), b = windowKey.getState(state), table = view.props.nodeViews?.table;
+  const old = view.state.doc, doc = state.doc;
+  if (!a || !b || (a.from === b.from && a.to === b.to) || (table !== tableView && table !== tableViewAgain)) return false;
+  return doc.firstChild !== old.firstChild && doc.lastChild !== old.lastChild && !doc.eq(old);
+}
+/** The table node view under another identity, swapped in turn with tableView itself (only the identity matters, above). */
+const tableViewAgain: NodeViewConstructor = (...args) => tableView(...args);
 
 /** A linked reference's positions are the doc node's `references` attribute, so an edit above a link changes the top
  *  node's attributes, and ProseMirror then draws every paragraph again (over a second per key in a 16k-paragraph file).

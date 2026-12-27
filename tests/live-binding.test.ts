@@ -11,6 +11,7 @@ import { replaceAll, setQuery } from '../src/editor/find';
 import { falconKeys as K } from '../src/editor/keymap';
 import { schema } from '../src/editor/schema';
 import { readKey } from '../src/editor/read';
+import { windowKey } from '../src/editor/window';
 import { leftSince, markOf, redo, undo, untouched } from '../src/editor/live-hooks';
 import { applyRemote, docOf, isLiveState, liveState, localState, narrowLoroReplace, newBinding, peerHeading, seed, type Binding } from '../src/collab/live-doc';
 import { loroSyncPluginKey } from 'loro-prosemirror';
@@ -372,6 +373,30 @@ describe('a live doc going in and out of the editor', () => {
     caret(B, 'Temperatures'); type(B, 'back ');
     await flush(A, B);
     expect(mm(A)).toContain('back Temperatures');
+  });
+
+  it('put away while scrolled down and shown again (drawn from scratch, not compared): what came in is there, and it edits and syncs', async () => {
+    const { A, B } = await pair(schema.node('doc', null, Array.from({ length: 1200 }, (_, i) => P(i % 5 ? 'normal' : 'tag', `Paragraph ${i}`))));
+    B.view.dispatch(B.view.state.tr.setMeta(windowKey, { from: 600, to: 648 }));
+    const live = B.view.state, table0 = B.view.props.nodeViews?.table;
+    swapState(B.view, createState(schema.node('doc', null, [P('hat', 'Another file'), P('normal', 'its body')])));
+    expect(B.view.props.nodeViews?.table).not.toBe(table0); // the other file is drawn at the top: drawn from scratch
+    insertPara(A, 'Added while B was away');
+    await flush(A, B);
+    swapState(B.view, live);
+    expect(B.view.props.nodeViews?.table).toBe(table0); // and back
+    expect((B.view.dom.children[610] as HTMLElement).classList.contains('f-far')).toBe(false);
+    await tick();
+    await flush(A, B);
+    expect(mm(B)).toContain('Added while B was away');
+    expect(mm(B)).toBe(mm(A));
+    caret(B, 'Paragraph 610'); type(B, 'back ');
+    await flush(A, B);
+    expect(mm(A)).toContain('back Paragraph 610');
+    expect(B.view.dom.children[610].textContent).toBe('back Paragraph 610');
+    insertPara(A, 'And after');
+    await flush(A, B);
+    expect(B.view.dom.lastElementChild?.textContent).toBe('And after');
   });
 
   it("a joiner that already has the host's caret mounts without a sound, and shows it", async () => {
