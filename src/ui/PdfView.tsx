@@ -295,7 +295,9 @@ export function PdfView(props: { file: PdfFile; open: boolean; cmd: MutableRefOb
     const hl = typeof CSS !== 'undefined' && 'highlights' in CSS ? CSS.highlights : null;
     if (!hl || !lit) return;
     const ranges = hits.map(range);
-    hl.set('pv-find', new Highlight(...ranges));
+    const all = new Highlight();
+    for (const r of ranges) all.add(r); // not as arguments: past about 50,000 (one letter in a 200-page PDF) the call throws
+    hl.set('pv-find', all);
     const on = ranges[hitAt];
     if (on) hl.set('pv-find-on', new Highlight(on));
     return () => { hl.delete('pv-find'); hl.delete('pv-find-on'); };
