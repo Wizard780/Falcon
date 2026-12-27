@@ -242,13 +242,15 @@ export function docFromHTML(html: string): PMNode {
 /** An editor in `mount`, on a new state for `doc`, or on `state` as it is (a split pane keeps its undo history). */
 /** Put another document in `view`. The DOM selection is let go of first: once its paragraph is gone it sits in the page
  *  itself, at a child index, and the browser then counts the children before every one removed after it, 15k old
- *  paragraphs after the new ones (~350 ms swapping out a 15k-paragraph file). ProseMirror sets it again from `state`. */
-export function swapState(view: EditorView, state: EditorState) {
+ *  paragraphs after the new ones (~350 ms swapping out a 15k-paragraph file). ProseMirror sets it again from `state`.
+ *  `mayRedraw` false when the page will be scrolled to a bare pixel offset: a redraw estimates the far paragraphs'
+ *  heights again, and the same offset can then be other text. */
+export function swapState(view: EditorView, state: EditorState, mayRedraw = true) {
   const sel = view.dom.ownerDocument.getSelection();
   if (sel?.rangeCount && view.dom.contains(sel.anchorNode)) sel.removeAllRanges();
   // updateState would leave the outgoing doc in the view's props, held after its tab closes
   const table = view.props.nodeViews?.table;
-  view.setProps(drawsAfresh(view, state) ? { state, nodeViews: { ...view.props.nodeViews, table: table === tableView ? tableViewAgain : tableView } } : { state });
+  view.setProps(mayRedraw && drawsAfresh(view, state) ? { state, nodeViews: { ...view.props.nodeViews, table: table === tableView ? tableViewAgain : tableView } } : { state });
 }
 
 /** Whether a tab swap should draw the incoming doc from scratch rather than compare it with the outgoing one's views.

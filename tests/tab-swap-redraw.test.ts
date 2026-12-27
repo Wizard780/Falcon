@@ -116,6 +116,13 @@ describe('a tab switch between docs drawn at different places', () => {
     expect(v.props.nodeViews?.table).toBe(table0);
   });
 
+  it('a tab that will be scrolled to a bare pixel offset compares, so far paragraphs keep the heights that offset was measured on', () => {
+    const v = view(tab(file('B', 500, 'hat')));
+    const table0 = v.props.nodeViews?.table;
+    swapState(v, tab(file('A', 500, 'pocket'), 240, 288), false);
+    expect(v.props.nodeViews?.table).toBe(table0);
+  });
+
   it('two states of one doc (sharing their paragraphs) compare even when drawn at different places, keeping shared elements', () => {
     const a = tab(file('A', 3000, 'pocket'), 1500, 1548);
     const v = view(a);
