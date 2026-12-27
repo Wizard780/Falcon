@@ -641,18 +641,16 @@ button.jp-pill:active,
   transform: translateX(100%);
   opacity: 0;
   pointer-events: none;
-  visibility: hidden;
-  content-visibility: hidden;
-  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s 220ms, content-visibility 0s 220ms allow-discrete;
+  visibility: hidden; /* and no content-visibility here or on the rows: it makes Select All in the page quadratic (window.ts) */
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s 220ms;
 }
 .db-drawer[data-open] {
   transform: none;
   opacity: 1;
   pointer-events: auto;
   visibility: visible;
-  content-visibility: visible;
   -webkit-app-region: no-drag;
-  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s, content-visibility 0s allow-discrete;
+  transition: transform 220ms var(--u-ease), opacity 150ms var(--u-ease), visibility 0s;
 }
 .db-drawer[data-floating] {
   border-left: 0;
@@ -1328,8 +1326,7 @@ button.jp-pill:active,
   text-align: left;
   cursor: pointer;
   transition: background 140ms ease-out, box-shadow 140ms ease-out;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
+  contain: layout style paint;
 }
 .db-item:hover { background: var(--u-raised); }
 .db-item[data-on] {
