@@ -505,6 +505,29 @@ if (want('split')) {
   report('split: adding, removing and closing columns preserves the surviving pane', [narrow, wider, closed].every(y => Math.abs(y - after) <= 2), { anchor, after, narrow, wider, closed });
 }
 
+// Two big files, both in Read mode, the window resized while one is in the background: it comes back at the same text.
+if (want('readtabs')) {
+  const size = page.viewportSize(), other = 'Same text again';
+  const read = async () => { await page.evaluate(() => window.__falconView.focus()); await page.keyboard.press(`${mod}+Shift+r`); await settleScroll(page); };
+  const to = async (f) => { await page.evaluate((f) => { const sc = window.__falconView.dom.closest('.f-scroll'); sc.scrollTop = sc.scrollHeight * f; }, f); await settleScroll(page); };
+  const tab = async (nm) => { await page.evaluate((nm) => document.querySelector(`.doc-nm[aria-label="${nm}"]`).click(), nm); await settleScroll(page); };
+  // the first paragraph crossing the top of the page, by index: in Read mode several can share a line
+  const place = () => page.evaluate(() => { const v = window.__falconView, top = v.dom.closest('.f-scroll').getBoundingClientRect().top, i = [...v.dom.children].findIndex((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.bottom > top; }); return { i, off: Math.round(v.dom.children[i].getBoundingClientRect().top - top), scr: window.__screen().bad }; });
+  await s.open({ name: other + '.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: readFileSync(BIG) });
+  await read(); await to(0.44);
+  for (const width of [size.width + 60, size.width - 200, size.width]) {
+    const a = await place();
+    await tab(basename(BIG).replace(/\.docx$/, ''));
+    if (!(await page.$('.f-read'))) await read();
+    await to(0.73);
+    await page.setViewportSize({ ...size, width });
+    await settleScroll(page);
+    await tab(other);
+    const b = await place();
+    report(`read mode: a tab left before the window went to ${width}px comes back at the same text`, a.i === b.i && !b.scr.length, { a, b });
+  }
+}
+
 const errs = await page.evaluate(() => window.__errs);
 report('no window errors (ResizeObserver loop etc.)', !errs.length, errs.slice(0, 5));
 await s.close();

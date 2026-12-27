@@ -790,8 +790,7 @@ export function App() {
   const scrollAnchors = useRef(new WeakMap<EditorState, { pos: number; offset: number }>());
   const saveAnchor = (v: EditorView, sc: HTMLElement | null) => {
     scrollAnchors.current.delete(v.state);
-    // Read can flow several paragraphs onto one line. Keep the scroll offset for that layout.
-    if (sc && sc.scrollTop > 0 && !isReading(v.state)) {
+    if (sc && sc.scrollTop > 0) {
       const top = sc.getBoundingClientRect().top, pos = topChildAt(v, top);
       if (pos !== null && pos < v.state.doc.content.size) {
         const el = v.nodeDOM(pos);
@@ -819,7 +818,7 @@ export function App() {
     const v = viewRef.current!;
     settleFind();
     stopScroll();
-    swapState(v, state);
+    swapState(v, state, !scroll || scrollAnchors.current.has(state));
     lastDocs.current.set(v, v.state.doc);
     activeRef.current = id;
     setActiveId(id);
