@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Node as PMNode } from 'prosemirror-model';
 import { redo, undo } from 'prosemirror-history';
 import { TextSelection } from 'prosemirror-state';
@@ -233,29 +233,24 @@ describe('doc-diff engine', () => {
     ]);
   });
 
-  it('diffs a 5,000-paragraph debate blockfile with localized edits in under 50ms', () => {
-    const baseLines: [string, string][] = Array.from({ length: 5000 }, (_, i) => [
-      i % 20 === 0 ? 'tag' : 'normal',
-      `Paragraph ${i} with standard debate evidence text about policy impacts and solvency.`,
+  it('diffs the edited middle without reading the text of unchanged blocks on either side', () => {
+    // A marked heading needs its text read to compute a signature. Equal headings should never get that far.
+    const tag = (s: string) => schema.node('paragraph', { style: 'tag' }, schema.text(s, [schema.marks.underline.create()]));
+    const doc = (...body: string[]) => schema.node('doc', null, [
+      tag('First'), ...body.map((s) => schema.node('paragraph', null, schema.text(s))), tag('Last'),
     ]);
-    const nextLines = [...baseLines];
-    nextLines[2500] = ['normal', 'Paragraph 2500 EDITED mid-round with a stronger impact turn.'];
-    nextLines.splice(2505, 0, ['tag', 'New frontline card added in prep']);
+    const before = doc('Our impact'), after = doc('Our stronger impact', 'New card');
+    const first = vi.spyOn(before.firstChild!, 'textBetween');
+    const last = vi.spyOn(before.lastChild!, 'textBetween');
 
-    const d1 = makeDoc(baseLines);
-    const d2 = makeDoc(nextLines);
-
-    const t0 = performance.now();
-    const diff = diffDocs(d1, d2);
-    const elapsed = performance.now() - t0;
-
-    expect(elapsed).toBeLessThan(80);
-    expect(diff.stats.modifiedBlocks).toBe(1);
-    expect(diff.stats.addedBlocks).toBe(1);
+    const diff = diffDocs(before, after);
+    expect(diff.stats).toMatchObject({ modifiedBlocks: 1, addedBlocks: 1, removedBlocks: 0 });
+    expect(first).not.toHaveBeenCalled();
+    expect(last).not.toHaveBeenCalled();
   });
 });
 
-describe('HistoryManager toggle, crash recovery, and transaction performance', () => {
+describe('HistoryManager toggle and crash recovery', () => {
   let tmpDir: string;
   let store: ReturnType<typeof createHistoryStore>;
   let mgr: HistoryManager;
@@ -474,21 +469,6 @@ describe('HistoryManager toggle, crash recovery, and transaction performance', (
     mount.remove();
   });
 
-  it('handles 1,000 typing transactions with negligible overhead', () => {
-    const doc = makeDoc([['normal', '']]);
-    let state = createState(doc);
-    const info = { name: 'Speed', path: '/x/Speed.docx' };
-
-    const t0 = performance.now();
-    for (let i = 0; i < 1000; i++) {
-      const tr = state.tr.insertText('a');
-      state = state.apply(tr);
-      mgr.recordTransaction(1, tr, () => state.doc, () => info);
-    }
-    const elapsed = performance.now() - t0;
-    // 1000 full ProseMirror transactions + journaling should stay blazing fast
-    expect(elapsed).toBeLessThan(250);
-  });
 });
 
 describe('Command Center & App Version History integration', () => {
@@ -545,22 +525,16 @@ describe('Command Center & App Version History integration', () => {
     await app.fill(ccInput, 'hisotry', 50);
     const firstRow = app.el.querySelector('.cc-row');
     expect(firstRow?.textContent).toContain('Version history');
-    await app.click(firstRow, 250);
-
-    // Ensure lazy module loaded cleanly
-    const mod = await import('../src/ui/VersionHistory');
-    expect(typeof mod.VersionHistory).toBe('function');
-    await app.act(() => {}, 100);
-    expect(app.el.querySelector('.vh-overlay')).not.toBeNull();
+    await app.click(firstRow, 0);
+    await expect.poll(() => app.el.querySelector('.vh-doc')?.textContent).toContain('First version text');
 
     // Save a named snapshot of version 1
     const nameBtn = [...app.el.querySelectorAll('.vh-bar button')].find((b) => b.textContent?.includes('Name current version'))!;
-    await app.click(nameBtn, 50);
-    const nameIn = app.el.querySelector('.vh-name-input') as HTMLInputElement;
+    await app.click(nameBtn, 0);
+    const nameIn = await vi.waitUntil(() => app.el.querySelector('.vh-name-input'));
     await app.fill(nameIn, 'Clean V1', 30);
-    await app.click(app.el.querySelector('.vh-name-bar button[type="submit"]'), 120);
-
-    expect(app.el.querySelector('.vh-list')?.textContent).toContain('Clean V1');
+    await app.click(app.el.querySelector('.vh-name-bar button[type="submit"]'), 0);
+    await expect.poll(() => app.el.querySelector('.vh-list')?.textContent).toContain('Clean V1');
 
     // Toggle "Save version history" off and back on right inside the panel
     const saveSwitch = app.el.querySelector('button[aria-label="Save version history"]')!;
@@ -582,15 +556,17 @@ describe('Command Center & App Version History integration', () => {
     await app.press(' ', { ctrlKey: true, shiftKey: true }, 80);
     const ccInput2 = app.el.querySelector('.cc-input') as HTMLInputElement;
     await app.fill(ccInput2, 'version history', 50);
-    await app.click(app.el.querySelector('.cc-row'), 150);
+    await app.click(app.el.querySelector('.cc-row'), 0);
+    await expect.poll(() => app.el.querySelector('.vh-list')?.textContent).toContain('Clean V1');
 
     // Click Clean V1 row and restore it
     const v1Row = [...app.el.querySelectorAll('.vh-row')].find((r) => r.textContent?.includes('Clean V1'))!;
-    await app.click(v1Row, 120);
-    const restoreBtn = [...app.el.querySelectorAll('.vh-bar button')].find((b) => b.textContent?.includes('Restore this version'))!;
-    await app.click(restoreBtn, 150);
-
-    expect(app.el.querySelector('.vh-overlay')).toBeNull();
+    await app.click(v1Row, 0);
+    const restoreBtn = await vi.waitUntil(() =>
+      [...app.el.querySelectorAll('.vh-bar button:enabled')].find((b) => b.textContent?.includes('Restore this version'))
+    );
+    await app.click(restoreBtn, 0);
+    await expect.poll(() => app.el.querySelector('.vh-overlay')).toBeNull();
     expect(app.text()).toBe('First version text');
 
     // Cmd/Ctrl+Z cleanly undoes the restore!

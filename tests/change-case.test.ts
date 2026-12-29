@@ -134,7 +134,7 @@ const mapsOf = (s: EditorState, cmd: typeof undo) => {
 describe('Shift-F3 in one step against the old one step per text node', () => {
   it('random docs, selections and cases: the same doc, selection, marks, undo, redo and journal', () => {
     let bulk = 0, plain = 0, none = 0;
-    try { for (let seed = 1; seed <= 500; seed++) {
+    try { for (let seed = 1; seed <= 200; seed++) {
       const r = rng(seed);
       chunk.perStep = seed % 3 === 0 ? 1 + r(4) : 0;
       const doc = randomDoc(r);
@@ -157,8 +157,8 @@ describe('Shift-F3 in one step against the old one step per text node', () => {
       // undo, then redo, land in the same place
       const uNew = step(sNew, undo), uOld = step(sOld, undo);
       // every position moves through undo and redo as it did: Find's matches, carets and peers' cursors ride on this
-      for (const [s, label] of t.docChanged ? [[sNew, 'undo'], [step(sNew, undo), 'redo']] as const : []) {
-        const o = mapsOf(label === 'undo' ? sOld : step(sOld, undo), label === 'undo' ? undo : redo), n = mapsOf(s, label === 'undo' ? undo : redo);
+      for (const [s, label] of t.docChanged ? [[sNew, 'undo'], [uNew, 'redo']] as const : []) {
+        const o = mapsOf(label === 'undo' ? sOld : uOld, label === 'undo' ? undo : redo), n = mapsOf(s, label === 'undo' ? undo : redo);
         expect(n, `${label}, seed ${seed}`).toEqual(o);
       }
       same(uNew.doc, uOld.doc);

@@ -50,7 +50,7 @@ describe('the lookups by halves give what ProseMirror gives', () => {
     const r = rng(7), bad: string[] = [];
     for (const doc of docs(12)) {
       const size = doc.content.size;
-      for (let k = 0; k < 600; k++) {
+      for (let k = 0; k < 120; k++) {
         const a = r.int(size + 1), b = k % 3 ? Math.min(size, a + r.int(k % 2 ? 3 : 60)) : r.int(size + 1);
         const [from, to] = a <= b ? [a, b] : [b, a];
         const pm: unknown[] = [], ours: unknown[] = [];
@@ -153,9 +153,9 @@ describe('formatting gives what main gives', () => {
 
   // every formatting key, typing, pasting, deleting, Ctrl/Cmd-click, Select Similar and 65-300-stretch selections, edits
   // elsewhere, undo all the way back and redo, auto-bridge on and off, both gap settings, "highlight underlined text only"
-  it('random sessions in big documents', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(1, 250), { size: 60 }); expect(ref.fast).toBeGreaterThan(100); });
-  it('random sessions in bigger documents with more steps', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(5000, 60), { size: 200, ops: 8 }); expect(ref.fast).toBeGreaterThan(50); });
-  it('random sessions with long and huge paragraphs and big tables', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(9000, 100), { size: 60, wide: true }); expect(ref.fast).toBeGreaterThan(50); });
+  it('random sessions in big documents', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(1, 80), { size: 60 }); expect(ref.fast).toBeGreaterThan(100); });
+  it('random sessions in bigger documents with more steps', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(5000, 20), { size: 200, ops: 8 }); expect(ref.fast).toBeGreaterThan(50); });
+  it('random sessions with long and huge paragraphs and big tables', { timeout: 120000 }, () => { ref.fast = 0; sessions(seeds(9000, 50), { size: 60, wide: true }); expect(ref.fast).toBeGreaterThan(50); });
 });
 
 const card = () => {

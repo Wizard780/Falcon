@@ -11,16 +11,32 @@ const PAGES = Number(process.env.PROBE_PAGES) || 4;
 const b = await chromium.launch();
 async function openPage() {
   const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
-  p.on('pageerror', e => console.log('PAGEERR', e.message));
-  await p.goto(url); await p.waitForTimeout(1500);
-  if (which === 'cm') { await p.keyboard.press('Escape'); await p.getByText('New document', { exact: true }).first().click(); await p.waitForTimeout(1000); }
-  else { await p.keyboard.press('Escape'); await p.waitForTimeout(400); } // close Home
+  p.on('pageerror', e => { console.error('PAGEERR', e.message); process.exitCode = 1; });
+  await p.goto(url);
+  if (which === 'cm') { await p.waitForTimeout(1500); await p.keyboard.press('Escape'); await p.getByText('New document', { exact: true }).first().click(); await p.waitForTimeout(1000); }
+  else {
+    await p.waitForSelector('.ProseMirror', { state: 'attached' });
+    await p.keyboard.press('Escape');
+  }
   return p;
 }
 
+const BODY = 'The rapid expansion of artificial intelligence workloads has pushed utilities to their limits.';
+// CardMirror's web build cannot receive F5 and Alt-F8. Check Falcon's key handling directly.
+const falconOnly = {
+  headingKeysCycle: 'pocket: Line\nhat: Hat\nblock: Blk\nanalytic: An\nundertag: under',
+  copyPrevCite: `tag: Grid tag here\nnormal: Smith 24, Professor at MIT\nnormal: ${BODY}\ntag: Second tag\nnormal: Smith 24, Professor at MIT`,
+};
+
 function suite(p) {
-const k =async (key, n = 1) => { for (let i = 0; i < n; i++) { await p.keyboard.press(key); await p.waitForTimeout(40); } };
-const t = s => p.keyboard.type(s, { delay: 3 });
+// Falcon dispatches the edit on the key event. Only the external CardMirror recorder needs pacing.
+const k = async (key, n = 1) => {
+  for (let i = 0; i < n; i++) {
+    await p.keyboard.press(key);
+    if (which === 'cm') await p.waitForTimeout(40);
+  }
+};
+const t = s => p.keyboard.type(s, { delay: which === 'cm' ? 3 : 0 });
 const sel = (text, endText) => p.evaluate(([text, endText]) => {
   const root = document.querySelector('.ProseMirror');
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -89,7 +105,6 @@ async function reset() {
   await p.locator('.ProseMirror').first().click();
   await k(`${MOD}+a`); await k('Backspace'); await k('Backspace');
 }
-const BODY = 'The rapid expansion of artificial intelligence workloads has pushed utilities to their limits.';
 async function card() {
   await t('Grid tag here'); await k('F7'); await k('Enter');
   await t('Smith 24, Professor at MIT'); await k('Enter');
@@ -152,12 +167,14 @@ const cases = {
   async backspaceEmptyBelowTag() { await t('Tag'); await k('F7'); await k('Enter'); await k('Backspace'); await t('Z'); },
 };
 return { cases, run: async (name) => {
-  try { await reset(); await cases[name](); await p.waitForTimeout(100); return (await map()) + '\n  caret: ' + await caretInfo(); }
-  catch (e) { return 'ERROR ' + e.message.split('\n')[0]; }
+  try { await reset(); await cases[name](); if (which === 'cm') await p.waitForTimeout(100); return (await map()) + '\n  caret: ' + await caretInfo(); }
+  catch (e) { process.exitCode = 1; return 'ERROR ' + e.message.split('\n')[0]; }
 } };
 }
 
-const names = Object.keys(suite(null).cases).filter((name) => !only || name.match(only));
+const names = Object.keys(suite(null).cases)
+  .filter(name => which !== 'cm' || !Object.hasOwn(falconOnly, name))
+  .filter(name => !only || name.match(only));
 const out = {};
 const queue = [...names];
 await Promise.all(Array.from({ length: Math.min(PAGES, names.length) }, async () => {
@@ -169,15 +186,14 @@ for (const name of names) { res[name] = out[name]; console.log('### ' + name + '
 if (!only) { fs.mkdirSync('shots', { recursive: true }); fs.writeFileSync(`shots/probe-${which}.json`, JSON.stringify(res, null, 1)); }
 // CardMirror's recorded results (its code can't live in this repo; its behavior can)
 const BASELINE = 'tests/cardmirror/probe.json';
-// keys CardMirror's web build can't receive (F5 is reload; Alt-F8 doesn't reach the page on macOS)
-const UNVERIFIABLE = ['headingKeysCycle', 'copyPrevCite'];
-if (which !== 'cm' && !only && fs.existsSync(BASELINE)) {
+if (which !== 'cm' && !only) {
   const cm = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+  const expected = { ...cm, ...falconOnly };
   const strip = s => (s || '').split('\n  caret:')[0];
-  const diffs = Object.keys(res).filter(k => strip(res[k]) !== strip(cm[k]));
-  console.log(`\n=== ${Object.keys(res).length - diffs.length}/${Object.keys(res).length} match CardMirror ===`);
-  for (const d of diffs) console.log(`--- ${d}\nCM:\n${strip(cm[d])}\nFALCON:\n${strip(res[d])}`);
-  const unexpected = diffs.filter((d) => !UNVERIFIABLE.includes(d));
-  if (unexpected.length) { console.error('UNEXPECTED DIFFERENCES:', unexpected.join(', ')); process.exitCode = 1; }
+  const all = new Set([...Object.keys(res), ...Object.keys(expected)]);
+  const diffs = [...all].filter(k => !(k in res && k in expected) || strip(res[k]) !== strip(expected[k]));
+  console.log(`\n=== ${all.size - diffs.length}/${all.size} keyboard checks passed (${Object.keys(cm).length} CardMirror, ${Object.keys(falconOnly).length} Falcon) ===`);
+  for (const d of diffs) console.log(`--- ${d}\nEXPECTED:\n${strip(expected[d])}\nFALCON:\n${strip(res[d])}`);
+  if (diffs.length) { console.error('UNEXPECTED DIFFERENCES:', diffs.join(', ')); process.exitCode = 1; }
 }
 await b.close();

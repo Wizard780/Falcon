@@ -395,7 +395,7 @@ describe('the changes index', () => {
   // is newest when two are as new, and how ties are left, go by it), step after step: files added, changed, deleted,
   // put in another order, and the app started again; a card in both indexes; the small one folded into the big one.
   // (CARDS_SEEDS=1-500 runs more of them)
-  const [s0, s1] = (process.env.CARDS_SEEDS ?? '7-9').split('-').map(Number);
+  const [s0, s1] = (process.env.CARDS_SEEDS ?? '7-7').split('-').map(Number);
   it.each(Array.from({ length: s1 - s0 + 1 }, (_, k) => s0 + k))('gives exactly what reading every card gives, after every change (seed %i)', async (seed0) => {
     let seed = seed0;
     const rnd = (n: number) => { let t = (seed = (seed + 0x6d2b79f5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % n; };

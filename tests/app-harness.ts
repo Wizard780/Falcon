@@ -1,5 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
-import { beforeAll } from 'vitest';
+import { beforeAll, vi } from 'vitest';
 /** The toast on screen that came last (Sonner puts the newest toast first), leaving ones aside. */
 export const newestToast = (el: ParentNode) => el.querySelector<HTMLElement>('[data-sonner-toast]:not([data-removed="true"])');
 
@@ -12,6 +12,12 @@ const fake: Bridge = {};
 (globalThis as unknown as { falcon: Bridge }).falcon = fake;
 // a test drives the page the way Playwright does, and like it says so: the first-run tutorial waits for a person (Tutorial.tsx)
 Object.defineProperty(navigator, 'webdriver', { value: true, configurable: true });
+
+// Node delivers BroadcastChannel messages across Vitest threads. Only windows in this file share an inbox.
+const channelScope = crypto.randomUUID();
+globalThis.BroadcastChannel = class extends BroadcastChannel {
+  constructor(name: string) { super(`${channelScope}:${name}`); }
+};
 
 /** jsdom has no layout: ProseMirror and the outline ask for geometry it cannot give. */
 function fillJsdomGaps() {
@@ -91,7 +97,17 @@ export async function mountApp(bridge: Bridge = {}) {
     /** Run `f` inside React's act, then give timers `wait` ms. */
     act: async (f: () => unknown, wait = 50) => { await act(async () => { await f(); await tick(wait); }); },
     /** A File menu command: 'new', 'open', 'save', 'saveAs', 'close'. */
-    menu: async (c: string, wait = 100) => { await act(async () => { onMenu(c); await tick(wait); }); },
+    menu: async (c: string, wait?: number) => {
+      if (c === 'open' && wait === undefined) {
+        const before = view().state.doc;
+        await act(async () => {
+          onMenu(c);
+          await vi.waitUntil(() => view().state.doc !== before, { interval: 10, timeout: 3000 });
+        });
+      } else {
+        await act(async () => { onMenu(c); await tick(wait ?? 100); });
+      }
+    },
     /** Type text at the caret of the open document. */
     type: async (text: string, wait = 50) => { await act(async () => { view().dispatch(view().state.tr.insertText(text)); await tick(wait); }); },
     text: () => view().state.doc.textContent,

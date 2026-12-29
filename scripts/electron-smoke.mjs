@@ -26,7 +26,8 @@ if (process.env.CI && process.platform === 'win32') await app.evaluate(({ Browse
   for (const k of ['show', 'showInactive']) { const f = w[k].bind(w); w[k] = () => { s.byApp = true; f(); }; }
 });
 const homeAtLaunch = await win.evaluate(() => !!document.querySelector('.home.open'));
-await win.keyboard.press('Escape'); await win.waitForTimeout(400); // close Home
+await win.keyboard.press('Escape');
+await win.waitForSelector('.home.open', { state: 'hidden' });
 const homeAfterEsc = await win.evaluate(() => !!document.querySelector('.home.open'));
 // reopening by path only works for files picked in a dialog before
 const strayOpen = await win.evaluate(() => window.falcon.openPath('/etc/hosts.docx').then(() => 'opened', (e) => 'refused: ' + e.message));
@@ -82,7 +83,8 @@ await win.click('[aria-label="Settings sections"] button:has-text("File search")
 await win.click('.st-btn:has-text("Add folder")');
 const folderRow = await win.waitForSelector('.st-fold output:has-text("1 file")', { timeout: 5000 }).then(() => true, () => false);
 await win.screenshot({ path: `shots/electron-file-search-settings-${process.platform}.png`, timeout: 15000 }).catch(() => {});
-await win.keyboard.press('Escape'); await win.waitForTimeout(300);
+await win.keyboard.press('Escape');
+await win.waitForSelector('.st', { state: 'hidden' });
 const indexed = await win.evaluate(() => window.falcon.indexedFiles().then((f) => f.map((x) => x.path.split(/[\\/]/).pop())));
 const outsideOpen = await win.evaluate((p) => window.falcon.openPath(p).then(() => 'opened', (e) => 'refused: ' + e.message), path.join(searchRoot, 'Other', 'Outside.docx'));
 await win.keyboard.press(`${mod}+k`);
@@ -92,9 +94,11 @@ const browseRow = (name) => win.waitForSelector(`.pk-row:has(.pk-nm:text-is("${n
 const browsed = await browseRow('Allowed') && await browseRow('Neg')
   && await win.waitForSelector('.pk-row .pk-nm:text-is("Zebra Counterplan")', { timeout: 5000 }).then(() => true, () => false)
   && (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join(' › ') === 'Files › Allowed › Neg';
-await win.waitForTimeout(600);
-await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
-await win.keyboard.press('Backspace'); await win.waitForTimeout(600);
+// The breadcrumb updates before the rows do. Wait for the folder we just left to become a row again.
+for (const name of ['Neg', 'Allowed']) {
+  await win.keyboard.press('Backspace');
+  await win.waitForSelector(`.pk-row:has(.pk-nm:text-is("${name}"))`, { timeout: 5000 });
+}
 const browsedBack = (await win.$$eval('.pk-crumb', (c) => c.map((x) => x.textContent))).join() === 'Files';
 await win.keyboard.type('zebra cp');
 await win.waitForSelector('.pk-row[data-on]:has-text("Zebra Counterplan")', { timeout: 5000 }).catch(() => {});
@@ -104,7 +108,8 @@ const openedByPalette = await win.waitForSelector('.doc-nm[aria-label="Zebra Cou
 const paletteGone = !(await win.$('.pk'));
 // Search cards: the same folder's cards. Enter opens the file at the card (from a blank doc), Mod-Enter puts a copy of it in the open doc
 const caretPara = () => win.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
-await win.keyboard.press(`${mod}+n`); await win.waitForTimeout(300);
+await win.keyboard.press(`${mod}+n`);
+await win.waitForFunction(() => !window.__falconView.state.doc.textContent);
 await win.keyboard.press(`${mod}+Shift+k`);
 await win.waitForSelector('.pk input[aria-label="Search cards"]', { timeout: 5000 });
 await win.keyboard.type('warming real');
@@ -112,15 +117,16 @@ const cardRow = await win.waitForSelector('.pk-card[data-on]:has-text("Warming i
 await win.screenshot({ path: `shots/electron-card-search-${process.platform}.png`, timeout: 15000 }).catch(() => {});
 await win.keyboard.press('Enter');
 const cardOpened = await win.waitForSelector('.doc-nm[aria-label="Zebra Counterplan"]', { timeout: 8000 }).then(() => true, () => false);
-await win.waitForTimeout(300);
+await win.waitForFunction(() => window.__falconView.state.selection.$head.parent.textContent === 'Warming is real');
 const cardCaret = await caretPara();
-await win.keyboard.press(`${mod}+n`); await win.waitForTimeout(300);
+await win.keyboard.press(`${mod}+n`);
+await win.waitForFunction(() => !window.__falconView.state.doc.textContent);
 await win.keyboard.press(`${mod}+Shift+k`);
 await win.waitForSelector('.pk input[aria-label="Search cards"]', { timeout: 5000 });
 await win.keyboard.type('smith growth');
 await win.waitForSelector('.pk-card[data-on]:has-text("Growth is slowing")', { timeout: 5000 }).catch(() => {});
 await win.keyboard.press(`${mod}+Enter`);
-await win.waitForTimeout(800);
+await win.waitForFunction(() => window.__falconView.state.doc.textContent.length > 0);
 const cardInserted = await win.evaluate(() => window.__falconView.state.doc.textContent);
 // Repair PDF text on paste: the real clipboard and paste, so the preload's dictionary decides the hyphen join.
 // economic is a word, self-defense isn't one word; a Mac always has its dictionary, elsewhere one may not have
@@ -129,7 +135,7 @@ const dict = await win.evaluate(() => [window.falcon.isWordMisspelled('economic'
 await win.evaluate(() => { const v = window.__falconView; v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.atEnd(v.state.doc))); v.focus(); });
 await win.keyboard.press('Enter');
 await app.evaluate(({ clipboard, BrowserWindow }) => { clipboard.writeText('slower eco-\n214\nnomic growth and a self-\ndefense ﬁx'); BrowserWindow.getAllWindows()[0].webContents.paste(); });
-await win.waitForTimeout(400);
+await win.waitForFunction(() => window.__falconView.state.selection.$head.parent.textContent.includes('slower'));
 const pdfPasted = await win.evaluate(() => window.__falconView.state.selection.$head.parent.textContent);
 // Spelling: the page is checked, a misspelled word's right-click menu has the guesses and Add to Dictionary
 // (a hidden window never runs the checker, so the menu is built from the params a misspelled word sends),
@@ -197,7 +203,7 @@ const askTitle = await win.waitForSelector('.cf', { timeout: 5000 }).then(() => 
 await win.waitForTimeout(400); // let the dialog finish fading in
 await win.screenshot({ path: `shots/electron-confirm-${process.platform}.png`, timeout: 15000 }).catch(() => {});
 await win.click('.cf button:not(.cf-ok)');
-await win.waitForTimeout(300);
+await win.waitForSelector('.cf', { state: 'hidden' });
 const keptAfterCancel = (await winCount()) === 1 && !(await win.$('.cf'));
 await tryClose();
 await win.waitForSelector('.cf', { timeout: 5000 }).catch(() => {});
