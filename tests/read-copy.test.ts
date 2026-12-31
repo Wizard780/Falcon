@@ -12,7 +12,6 @@ import { MultiSelection } from '../src/editor/multi';
 import { outlineOf } from '../src/editor/outline';
 import { P, setPref } from '../src/editor/prefs';
 import { toggleRead } from '../src/editor/read';
-import { readDoc } from '../src/editor/save-modes';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import { OutlinePane } from '../src/ui/Outline';
 
@@ -139,21 +138,33 @@ describe('copying in Read mode', () => {
     expect(copy(v)).toBeNull();
     drag(v, 'Nobody reads');
     expect(copy(v)).toBeNull();
+    for (const next of ['And so', 'everyone']) { // up to where a line on the page starts
+      choose(v, TextSelection.create(v.state.doc, at(v, 'Nobody'), at(v, next)));
+      expect(copy(v), next).toBeNull();
+    }
   });
 
-  it('is what Read Doc saves when everything is selected, whatever Settings has Read mode show', () => {
+  it('takes what Settings has Read mode show', () => {
     const doc = schema.node('doc', null, [
       p('normal', ['outside any card', hl()]),
-      ...cards().content.content,
+      p('tag', 'Heat kills'),
+      p('normal', ['Smith 24', M.cite.create()], ', a professor'),
+      p('normal', 'x ', ['one', hl()], ' y ', ['shaded', M.shading.create({ color: '#D9D9D9' })], ' z ', ['Marked 3:15', M.color.create({ color: '#FF0000' })]),
       p('undertag', 'my note'),
-      p('normal', ['shaded', M.shading.create({ color: '#D9D9D9' })], ' and ', ['marked 3:15', M.color.create({ color: '#FF0000' })]),
-      p('normal', 'x ', ['last', hl()], ' y'),
+      p('normal', ['two', hl()], ' w'),
     ]);
-    for (const on of [[], [P.readParas], [P.readWholeCite], [P.readUndertags], [P.readShading], [P.readParas, P.readWholeCite, P.readUndertags, P.readShading]]) {
+    const body = 'one Marked 3:15 two';
+    for (const [on, want] of [
+      [[], ['Heat kills', 'Smith 24', body]],
+      [[P.readParas], ['Heat kills', 'Smith 24', 'one Marked 3:15', 'two']],
+      [[P.readWholeCite], ['Heat kills', 'Smith 24, a professor', body]],
+      [[P.readUndertags], ['Heat kills', 'Smith 24', 'one Marked 3:15', 'my note', 'two']],
+      [[P.readShading], ['Heat kills', 'Smith 24', 'one shaded Marked 3:15 two']],
+    ] as const) {
       on.forEach((x) => setPref(x, true));
       const v = open(doc);
       choose(v, new AllSelection(v.state.doc));
-      expect(pasted(copy(v)!.html)).toBe(markMap(readDoc(doc)!));
+      expect(copy(v)!.text.split('\n\n'), on.map((x) => x.key).join()).toEqual(want);
       on.forEach((x) => setPref(x, false));
     }
   });
@@ -162,24 +173,59 @@ describe('copying in Read mode', () => {
     const doc = schema.node('doc', null, [
       p('block', 'Data'), table([p('normal', 'Year'), p('normal', 'Deaths')], [p('normal', '2024'), p('normal', '9,000')]),
       p('tag', 'Heat kills'), p('normal', ['Smith 24', M.cite.create()]),
-      table([p('normal', 'Species'), p('normal', 'Mean')], [p('normal', 'Black soldier ', ['flies', hl()]), p('normal', ['0.07', hl()])], [p('normal', 'Pigs'), p('normal', 'unread')]),
+      table([p('normal', 'Species'), p('normal', 'Mean')], [p('normal', 'Black soldier ', ['flies', hl()]), p('normal', ['0.07', hl()])], [p('normal', ['Pigs', hl()]), p('normal', 'unread')]),
       p('normal', 'so ', ['many die', hl()]),
     ]);
     const v = open(doc);
     choose(v, new AllSelection(v.state.doc));
     const all = copy(v)!;
-    expect(all.text.split('\n\n')).toEqual(['Data', 'Year', 'Deaths', '2024', '9,000', 'Heat kills', 'Smith 24', 'flies 0.07 many die']);
+    expect(all.text.split('\n\n')).toEqual(['Data', 'Year', 'Deaths', '2024', '9,000', 'Heat kills', 'Smith 24', 'flies 0.07 Pigs many die']);
     expect(all.html.match(/<table/g)).toHaveLength(1);
     drag(v, 'soldier', '0.07');
     expect(copy(v)!.text).toBe('flies 0.07');
-    // cells selected before Read mode came on, last cell first
-    choose(v, CellSelection.create(v.state.doc, at(v, 'unread') - 2, at(v, 'Black soldier') - 2));
-    expect(copy(v)!.text).toBe('flies\n\n0.07');
+    drag(v, 'lies', '0.0');
+    expect(copy(v)!.text).toBe('lies 0.0');
+    // cells selected before Read mode came on, a hidden one among them, or with the last one listed first
+    for (const [from, to, want] of [['unread', 'Black soldier', 'flies\n\n0.07\n\nPigs'], ['Black soldier', '0.07', 'flies\n\n0.07']]) {
+      choose(v, CellSelection.create(v.state.doc, at(v, from) - 2, at(v, to) - 2));
+      expect(copy(v)!.text, from).toBe(want);
+    }
     choose(v, CellSelection.create(v.state.doc, at(v, 'Year') - 2, at(v, 'Deaths') - 2));
     expect(copy(v)!.html).toBe(v.serializeForClipboard(v.state.selection.content()).dom.innerHTML);
     setPref(P.readParas, true);
     choose(v, new AllSelection(v.state.doc));
-    expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nmany die$/);
+    expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nPigs\n\nmany die$/);
+  });
+
+  it("keeps the style of a tag, analytic or undertag in a card's table, and has no blank line for an empty one", () => {
+    setPref(P.readUndertags, true);
+    const picture = schema.node('paragraph', { style: 'tag' }, [schema.node('image', { src: 'data:image/png;base64,iVBORw0KGgo=' })]);
+    const v = open(schema.node('doc', null, [
+      p('tag', 'Heat kills'), p('normal', ['Smith 24', M.cite.create()]),
+      table([p('normal', ['one', hl()]), p('tag')], [picture, p('normal', ['two', hl()])], [p('tag', 'Cell tag'), p('undertag', 'my note')], [p('normal', 'unread'), p('normal', ['three', hl()])]),
+      p('normal', ['four', hl()]),
+    ]));
+    choose(v, new AllSelection(v.state.doc));
+    const hled = (...words: string[]) => `normal: ${words.map((w) => `[${w}]{highlight:yellow}`).join(' ')}`;
+    expect(pasted(copy(v)!.html).split('\n')).toEqual(['tag: Heat kills', 'normal: [Smith 24]{cite}', hled('one', 'two'), 'tag: Cell tag', 'undertag: my note', hled('three', 'four')]);
+    choose(v, CellSelection.create(v.state.doc, at(v, 'unread') - 2, at(v, 'three') - 2)); // just the last row
+    expect(copy(v)!.text).toBe('three');
+  });
+
+  it('keeps a line break the page shows between two read runs, in the plain text too', () => {
+    const br = () => schema.node('hard_break');
+    const v = open(schema.node('doc', null, [
+      p('tag', 'Heat kills'),
+      schema.node('paragraph', null, [...runs([['Smith 24', M.cite.create()]]), br(), ...runs([['Lee 25', M.cite.create()]])]),
+      schema.node('paragraph', null, [...runs([['one', hl()], ' unread']), br(), ...runs([['two', hl()]]), br()]),
+      schema.node('paragraph', null, [br(), ...runs([['three', hl()]])]),
+    ]));
+    choose(v, new AllSelection(v.state.doc));
+    const got = copy(v)!;
+    expect(got.text).toBe('Heat kills\n\nSmith 24\nLee 25\n\none two three');
+    expect(got.html.match(/<br/g)).toHaveLength(1);
+    drag(v, 'Lee 25');
+    expect(copy(v)!.html).not.toContain('<br');
   });
 
   it('leaves out pictures and footnotes, which Read mode hides even in a tag or a whole table', () => {
@@ -212,13 +258,25 @@ describe('copying in Read mode', () => {
     expect(copy(v)!.text).toBe('Heat\n\ntwo percent\n\neveryone dies');
   });
 
-  it('keeps the line break of a tag selected with it, so it still pastes as its own line', () => {
-    const v = open(cards());
-    choose(v, TextSelection.create(v.state.doc, at(v, 'Heat kills'), at(v, 'Smith')));
-    expect(copy(v)!.html).toBe(v.serializeForClipboard(v.state.selection.content()).dom.innerHTML);
-    // but two paragraphs that run together on the page have no break between them
-    choose(v, TextSelection.create(v.state.doc, at(v, 'will vanish'), at(v, 'And so')));
+  it('ends with a line break when the selection ends where the next line on the page starts', () => {
+    const v = open(cards()), usual = () => v.serializeForClipboard(v.state.selection.content()).dom.innerHTML;
+    const upTo = (a: string, b: string) => choose(v, TextSelection.create(v.state.doc, at(v, a), at(v, b)));
+    upTo('Heat kills', 'Smith'); // a tag, so it still pastes as its own line
+    expect(copy(v)!.html).toBe(usual());
+    upTo('everyone', 'Next card');
+    expect(copy(v)!.text).toBe('everyone dies\n\n');
+    upTo('Smith', 'The report'); // Shift-Down from the cite: the body starts with unread words, and its line on the page after them
+    expect(copy(v)!.text).toBe('Smith 24\n\n');
+    upTo('Smith', 'two percent');
+    expect(copy(v)!.text).toBe('Smith 24\n\n');
+    upTo('will vanish', 'And so'); // runs on in the same line of the page
     expect(copy(v)!.text).toBe('will vanish');
+    upTo('will vanish', 'Nobody'); // isn't on the page
+    expect(copy(v)!.text).toBe('will vanish');
+    v.destroy();
+    const w = open(schema.node('doc', null, [p('tag', 'No cite'), p('normal', 'hidden'), p('normal', ['read', hl()])]));
+    choose(w, TextSelection.create(w.state.doc, at(w, 'No cite'), at(w, 'read')));
+    expect(copy(w)!.text).toBe('No cite\n\n');
   });
 
   it('is the ordinary copy outside Read mode, and where Read mode hides nothing', () => {
@@ -234,6 +292,7 @@ describe('copying in Read mode', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true })); // jsdom has none, nor scrolling
     Element.prototype.scrollTo ??= (() => {}) as typeof Element.prototype.scrollTo;
     const v = open(cards(), false), flash = vi.fn();
+    v.dispatch(v.state.tr.replaceWith(at(v, 'Smith 24', 5), at(v, 'Smith 24', 6), schema.node('hard_break')));
     const outline = createRoot(document.body.appendChild(document.createElement('div')));
     const none = () => {};
     await act(async () => {
@@ -257,12 +316,12 @@ describe('copying in Read mode', () => {
       return got!.text;
     };
     try {
-      const whole = cards().content.content.slice(1, 6).map((n) => n.textContent).join('\n');
+      const whole = cards().content.content.slice(1, 6).map((n) => n.textContent).join('\n').replace('Smith 24', 'Smith\n24');
       expect(await fromOutline()).toBe(whole);
       expect(flash).toHaveBeenLastCalledWith('Copied the heading and everything under it');
       expect(fromCommands()).toBe(whole);
       toggleRead(v.state, v.dispatch, v);
-      const read = 'Heat kills\nSmith 24\ntwo percent will vanish everyone dies';
+      const read = 'Heat kills\nSmith\n24\ntwo percent will vanish everyone dies';
       expect(await fromOutline()).toBe(read);
       expect(flash).toHaveBeenLastCalledWith("Copied the heading and what's read under it");
       expect(fromCommands()).toBe(read);

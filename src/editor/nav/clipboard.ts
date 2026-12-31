@@ -1,5 +1,5 @@
 import type { Slice } from 'prosemirror-model';
-import { clipboardHTML } from '../clipboard-styles';
+import { clipboardHTML, clipboardText } from '../clipboard-styles';
 
 /**
  * Put paragraphs on the clipboard as HTML (which Falcon pastes back with styles intact) and plain text.
@@ -7,7 +7,7 @@ import { clipboardHTML } from '../clipboard-styles';
  */
 export async function copySlice(slice: Slice): Promise<boolean> {
   const html = clipboardHTML(slice.content);
-  const text = slice.content.textBetween(0, slice.content.size, '\n');
+  const text = clipboardText(slice.content, '\n');
   // a copy event we fill ourselves: works from any key or click, with no permission prompt
   let ok = false;
   const onCopy = (e: ClipboardEvent) => {

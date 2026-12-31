@@ -21,7 +21,7 @@ import { footnoteText, levelOf, schema } from './schema';
 import { P, PREFS_META, onPrefs, pref } from './prefs';
 import { cleanPastedHTML } from './paste';
 import { liveHooks } from './live-hooks';
-import { clipboardSerializer } from './clipboard-styles';
+import { clipboardSerializer, clipboardText } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
 import { isReading, moveReadCaret, readPlugin } from './read';
@@ -161,6 +161,7 @@ function fillsLine({ $from, $to }: EditorState['selection']) {
 const pastePlugin = new Plugin({
   props: {
     clipboardSerializer,
+    clipboardTextSerializer: (slice) => clipboardText(slice.content, '\n\n'),
     // in Read mode a copy is the words on the page, formatted as ever, and none of the hidden ones
     handleDOMEvents: {
       copy: (view, ev) => {

@@ -25,9 +25,11 @@ export function sendDoc(doc: PMNode): PMNode | null {
 /**
  * What read mode shows of these stretches of the doc, as paragraphs. Headings stay whole; in cards only the shown runs
  * stay, with one space where hidden text sat between two of them, and the body paragraphs that flow together in read
- * mode become one paragraph under the cite. A card's table gives just the words read in it, unless `wholeTables`.
+ * mode become one paragraph under the cite.
+ * Read Doc (`file`) takes a card's table whole. A copy takes just the words read in it (a tag or undertag there gets a
+ * line of its own, to keep its style), and keeps a line break right after a shown run, which the page draws.
  */
-function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PMNode[] {
+function readParas(doc: PMNode, spans: readonly Span[], file = false): PMNode[] {
   const view = readView(doc), L = lookupsFor(spans.length);
   const keep: PMNode[] = [];
   // the paragraph being built; `flow` when it is a run of flowing paragraphs, which later ones join
@@ -39,36 +41,40 @@ function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PM
     into.push(next);
   };
   for (const { from, to } of spans) {
-    /** The part of a paragraph (at `pos`) that's in the stretch and shows; no `shown` means all of it does. */
+    /** The part of a paragraph (at `pos`) that's in the stretch and shows; no `shown` means all that Read mode draws. */
     const add = (para: PMNode, pos: number, shown: boolean[] | null, flow: boolean) => {
       const runs: PMNode[] = [];
-      let gap = false;
+      let gap: PMNode | null = null; // the first hidden node after a shown run
       para.forEach((n, offset, j) => {
         const a = Math.max(0, from - pos - 1 - offset), b = Math.min(n.nodeSize, to - pos - 1 - offset);
         if (a >= b) return;
-        if (shown && !shown[j]) { gap = runs.length > 0; return; }
+        if (!shown && undrawn(n)) return;
+        if (shown && !shown[j]) { if (runs.length) gap ??= n; return; }
         const run = n.isText ? n.cut(a, b) : n;
-        if (gap) glue(runs, run); else runs.push(run);
-        gap = false;
+        if (!file && gap?.type === schema.nodes.hard_break) runs.push(gap, run);
+        else if (gap) glue(runs, run);
+        else runs.push(run);
+        gap = null;
       });
-      if (!runs.length) return;
+      // a stretch from above that stops short of this line's first word takes the line break before it
+      if (!runs.length && !(from <= pos && shown?.includes(true))) return;
       // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
       // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
-      if (flow && prev?.flow) { glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
+      if (flow && prev?.flow) { if (runs.length) glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
       flush();
       prev = { attrs: flow ? null : para.attrs, content: runs, flow }; // flowing text starts flush left on screen, indent or not
     };
     L.nodesBetween(doc, from, to, (node, pos, _parent, i) => {
       const { heading, shown, flow, table } = view[i];
-      if (table && !wholeTables) {
+      if (table && !file) {
         node.forEach((row, rowAt, r) => {
           if (table.keepParas) flush(); // each row is a line of its own then
-          row.forEach((cell, cellAt, c) => cell.forEach((para, at, k) => {
-            const read = table.rows[r].cells[c].paras[k];
-            if (read) add(para, pos + rowAt + cellAt + at + 3, read.heading ? null : read.shown, true);
+          row.forEach((cell, cellAt, c) => cell.forEach((para, paraAt, k) => {
+            const read = table.rows[r].cells[c].paras[k], at = pos + rowAt + cellAt + paraAt + 3;
+            if (read && at < to) add(para, at, read.heading ? null : read.shown, para.attrs.style === 'normal');
           }));
         });
-      } else if (heading || (!flow && to === pos + 1)) { // (a stretch that ends as a line starts takes the line break before it)
+      } else if (heading) {
         flush();
         keep.push(node.cut(Math.max(0, from - pos - 1), Math.min(node.content.size, to - pos - 1)));
       } else add(node, pos, shown, flow);
@@ -79,13 +85,14 @@ function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PM
   return keep;
 }
 
-/** Read Doc: what read mode shows, as a file (a card's table goes in whole). */
+/** Read Doc: what read mode shows, as a file. */
 export const readDoc = (doc: PMNode) => docOf(readParas(doc, [{ from: 0, to: doc.content.size }], true));
 
 /** Read mode draws no pictures or footnotes, even in what it shows whole. */
+const undrawn = (n: PMNode) => n.type === schema.nodes.image || n.type === schema.nodes.footnote;
 function drawn(content: Fragment): Fragment {
-  const { image, footnote } = schema.nodes, out: PMNode[] = [];
-  content.forEach((n) => { if (n.type !== image && n.type !== footnote) out.push(n.isLeaf ? n : n.copy(drawn(n.content))); });
+  const out: PMNode[] = [];
+  content.forEach((n) => { if (!undrawn(n)) out.push(n.isLeaf ? n : n.copy(drawn(n.content))); });
   return Fragment.from(out);
 }
 
