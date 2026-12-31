@@ -14,7 +14,7 @@ A Falcon copy carries the Verbatim look as inline styles, so it pastes into Gmai
 ## Driving it with falcon-verify
 
 - **Journey.** `$V run .claude/skills/verify-falcon/journeys/clipboard.mjs`: 14 `ok` lines. It opens the seed, boxes `next year` with F10, Mod-A + the real copy command, renders the copied HTML in a page with none of Falcon's CSS (screenshot `02-pasted-elsewhere.png`), copies it back out with Chromium's own copy (read from the real clipboard, classes and `data-*` stripped like Gmail) and pastes both versions back.
-- **Read mode.** `$V run .claude/skills/verify-falcon/journeys/read-copy.mjs`: 8 `ok` lines. It drags across a card in Read mode, copies, and pastes with a real Mod-V into a page without Falcon's CSS (screenshot `pasted-read-mode-copy.png`) and into a new Falcon file.
+- **Read mode.** `$V run .claude/skills/verify-falcon/journeys/read-copy.mjs`: 9 `ok` lines. It drags across a card in Read mode, copies, and pastes with a real Mod-V into a page without Falcon's CSS (screenshot `pasted-read-mode-copy.png`) and into a new Falcon file.
 - **Word.** `scripts/paste-word.mjs` (also in CI) pastes `tests/fixtures/word-clipboard.html`.
 
 ## Gotchas

@@ -40,6 +40,8 @@
 .f-img-broken .f-image { min-width: 140px; min-height: 70px; background: #f1f1f3; }
 .f-img-broken::after { content: 'Picture (kept in the file)'; position: absolute; inset: 0; display: grid; place-items: center; font: 11px/1.2 var(--ui-font); color: #77777d; pointer-events: none; }
 .f-read .f-img { display: none; }
+/* between two read runs its wrapper is the space that keeps them apart (.f-read-gap), so only what's in it hides */
+.f-read .f-img.f-read-gap > * { display: none; }
 
 /* ---------- footnotes ---------- */
 .f-footnote { padding: 0 1px; font-size: .68em; line-height: 0; vertical-align: super; color: #1f5fbf; cursor: pointer; }

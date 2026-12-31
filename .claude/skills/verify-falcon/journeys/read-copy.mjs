@@ -8,6 +8,16 @@ await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { o
 await f.open(SEED);
 for (const t of ['Temperatures rose', 'finds this line']) { await f.select(t); await page.keyboard.press('F11'); }
 await page.keyboard.press('F10'); // "finds this line" is boxed too, so the copy has every look
+// a screenshot pasted right after highlighted words
+await f.select('Temperatures rose');
+await page.keyboard.press('ArrowRight');
+await page.evaluate(async () => {
+  const c = document.createElement('canvas'); c.width = 120; c.height = 50; c.getContext('2d').fillRect(0, 0, 120, 50);
+  const dt = new DataTransfer(); dt.items.add(new File([await new Promise((done) => c.toBlob(done))], 'Screenshot.png', { type: 'image/png' }));
+  window.__falconView.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+});
+const picture = page.locator('.ProseMirror .f-img img');
+await picture.waitFor();
 
 /** Where a piece of text that shows sits on the page (its left edge, or its right one). */
 const spot = (text, end = false) => page.evaluate(([text, end]) => {
@@ -67,13 +77,14 @@ const usual = await elsewhere('ordinary-copy');
 
 await page.click('.tools [aria-label="Read mode"]');
 await page.waitForSelector('.ProseMirror.f-read');
+f.want(await picture.count() === 1 && !(await picture.isVisible()), 'Read mode hides the picture between two highlighted runs');
 await drag('Growth is slowing', 'finds this line');
 await f.shot('selected-in-read-mode');
 await page.keyboard.press(`${MOD}+c`);
 const got = await clip();
 console.log(got.text);
 f.want(got.text === 'Growth is slowing\n\nSmith 24\n\ntwo percent\n\nWarming Block\n\nWarming is real\n\nTemperatures rose finds this line', 'the copy is the words on the page');
-f.want(!/Global|will fall|next year|The needle/.test(got.html), 'nothing hidden is in the copied HTML either');
+f.want(!/Global|will fall|next year|The needle|<img/.test(got.html), 'nothing hidden is in the copied HTML either');
 
 const look = await elsewhere('read-mode-copy');
 console.log(look);
