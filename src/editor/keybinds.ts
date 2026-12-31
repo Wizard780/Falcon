@@ -34,11 +34,14 @@ const RESERVED = new Map<string, string>();
 export function reserve(list: [key: string, label: string][]) {
   for (const [k, what] of list) RESERVED.set(norm(k), what);
 }
-reserve([
-  ['Mod-c', 'Copy'], ['Mod-x', 'Cut'], ['Mod-v', 'Paste'], ['Escape', 'Close'],
-  // Windows has no menu bar (electron/main.cjs), so nothing there quits on Ctrl+Q and it stays free to bind
-  ...(IS_MAC ? [['Mod-q', 'Quit'], ['Mod-h', 'Hide Falcon'], ['Mod-Alt-h', 'Hide others'], ['Mod-m', 'Minimize']] as [string, string][] : []),
-]);
+/** What the system does to the app itself: the Mac's menu, and Alt+F4 elsewhere. Windows has no menu bar
+ *  (electron/main.cjs), so nothing there quits on Ctrl+Q and it stays free to bind. */
+const SYSTEM: [key: string, label: string][] = IS_MAC
+  ? [['Mod-q', 'Quit'], ['Mod-h', 'Hide Falcon'], ['Mod-Alt-h', 'Hide others'], ['Mod-m', 'Minimize']]
+  : [['Alt-F4', 'Close the window']];
+reserve([['Mod-c', 'Copy'], ['Mod-x', 'Cut'], ['Mod-v', 'Paste'], ['Escape', 'Close'], ...SYSTEM]);
+/** The system gets a key only if the page doesn't cancel it, so nothing on the page may take these. */
+export const isSystemKey = (e: KeyboardEvent) => SYSTEM.some(([k]) => pressed(e, k));
 
 /** What keeps `key` for itself (Copy, Hide Falcon...), if anything. */
 export const reservedFor = (key: string) => RESERVED.get(norm(key));

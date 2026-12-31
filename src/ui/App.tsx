@@ -11,7 +11,7 @@ import { leftSince, markOf, undo, untouched, type Mark } from '../editor/live-ho
 import { closeHistory } from 'prosemirror-history';
 import { commandOf } from '../editor/keymap';
 import { useSmoothZoom } from './smooth-zoom';
-import { IS_MAC, bindingOf, isRecording, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
+import { IS_MAC, bindingOf, isRecording, isSystemKey, keyLabel, keyOf, keyText, norm, pressed, pressedId, recordKey, titled } from '../editor/keybinds';
 import { activeColors, bridge, setActiveColor, type CardHit, type CardSpot, type HistoryVersionMeta, type UpdateInfo, type WindowStart } from '../editor/host';
 import { copies, finishSending } from '../editor/json-bytes';
 import { historyManager } from '../editor/version-history';
@@ -2053,6 +2053,9 @@ export function App() {
   // app-level shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Quit, Hide and Minimize always work: no dialog, and not read mode's keyboard lock, gets to see them
+      // (while Settings listens for a new shortcut it does, to say they're taken)
+      if (isSystemKey(e) && !isRecording()) { e.stopPropagation(); return; }
       // the tutorial is up: Esc, its card's keys and the step's own shortcut, nothing else
       if (tourGate.current && !tourGate.current(e)) { e.preventDefault(); e.stopPropagation(); return; }
       // Settings is listening for a new shortcut: every key goes to it
