@@ -9,7 +9,7 @@ Falcon ships as an Electron app for Mac and Windows. The shell adds what the web
 - `bridge` the preload exposes only the functions `scripts/electron-smoke.mjs` lists (files, index, dictionary, menu, close guard, theme, updates, relay setup).
 - `path-guard` `openPath` refuses any path that was not picked in a dialog before.
 - `save-in-place` Save writes an already-open file without a dialog.
-- `close-guard` closing with unsaved work asks first.
+- `close-guard` closing with unsaved work asks first, on top of whatever is open. `journeys/quit-question.mjs` drives that on the web build with a stand-in for the bridge: 24 `ok` lines.
 - `crash-recovery` a file too big for the page's localStorage (any block file, over ~400k characters) is backed up to `userData/recovery.json` and comes back, unsaved, after a crash.
 - `windows` Open files in new windows (Settings > General): each file and new doc in its own window, one speech doc and one set of settings across them, a file already open shown where it is, Nimbus and crash recovery across windows. `scripts/electron-windows.mjs` drives all of it with no visible window.
 - `menu` the app menu has File, Edit and Window on a Mac. The smoke prints it but asserts only that Windows and Linux have none (`electron/main.cjs`). Read the printed `menu:` line yourself.

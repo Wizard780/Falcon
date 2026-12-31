@@ -2056,6 +2056,13 @@ export function App() {
       // Quit, Hide and Minimize always work: no dialog, and not read mode's keyboard lock, gets to see them
       // (while Settings listens for a new shortcut it does, to say they're taken)
       if (isSystemKey(e) && !isRecording()) { e.stopPropagation(); return; }
+      // a warning is up: its own keys (Tab, Enter, Esc), and nothing it came up over hears any
+      if (askRef.current) {
+        e.stopImmediatePropagation();
+        if (e.key === 'Escape') { e.preventDefault(); askRef.current.done(false); }
+        else if (e.ctrlKey || e.metaKey) e.preventDefault();
+        return;
+      }
       // the tutorial is up: Esc, its card's keys and the step's own shortcut, nothing else
       if (tourGate.current && !tourGate.current(e)) { e.preventDefault(); e.stopPropagation(); return; }
       // Settings is listening for a new shortcut: every key goes to it
@@ -2071,8 +2078,6 @@ export function App() {
         else if (e.key === 'Enter') endSw(true);
         return;
       }
-      // a warning is up: its own keys (Tab, Enter, Esc) and nothing else
-      if (askRef.current) { if (e.ctrlKey || e.metaKey) e.preventDefault(); return; }
       // Version history is modal: its own fields keep text editing keys, nothing reaches the app
       if (historyRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Save As is up: its name field keeps text editing keys, nothing else
@@ -2154,7 +2159,7 @@ export function App() {
   ccRef.current = ccOpen;
   const historyRef = useRef(historyOpen);
   historyRef.current = historyOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
+  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current && !document.querySelector('.cf-back')) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
   // these read viewRef, as `view` read in here would keep a closed pane's editor in every old render (see docsRef)
   const sel = useMemo(() => { const v = viewRef.current; return v ? selectionState(v.state) : null; }, [view, tick]);
@@ -2635,19 +2640,19 @@ export function App() {
         getCurrentDoc={getCurrentDoc} initialVersionId={historyInit.versionId} initialNameMode={historyInit.nameNow}
         onRestore={handleRestoreVersion} onCopyToTab={handleCopyVersionToTab} flash={flash} />
       <AddQuickCard req={qcAdd} source={meta.path || meta.name !== 'Untitled' ? `${meta.name}.docx` : ''} onClose={closeQcAdd} flash={flash} />
-      </div>
       <SharingPanel tab={shareTab} onTab={setShareTab} onClose={closeSharing} flash={flash} confirm={confirmAsk} onInsert={insertReceived} onCopy={copyReceived} docName={name} />
       <SendCard label={sendLabel} onClose={closeSendCard} onSend={(c) => void sendCardTo(c)} onManage={() => { closeSendCard(); setShareTab('cards'); }} />
-      <Confirm ask={ask} />
       {slotAsk && <SlotAsk name={tidy(slotAsk.name)} done={slotAsk.done}
         slots={slots.map((x) => ({ top: x.length ? tidy(docsRef.current.find((d) => d.id === x[0])?.meta.name || 'Untitled') : null, under: Math.max(0, x.length - 1) }))} />}
       <SaveAs name={saveAsName} onSave={saveCopy} onClose={closeSaveAs} />
       <ComparePanel open={compareWith} onClose={closeCompare} readSelection={readSelection} />
       <NewSpeech open={speechAsk} onMake={makeSpeech} onClose={closeNewSpeech} />
+      </div>
+      <Confirm ask={ask} />
       <Toaster />
       <DropZone onFiles={dropOpen} />
       <Tips />
-      <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
+      <div className="covered" inert={!!ask}><Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} /></div>
     </div>
   );
 }

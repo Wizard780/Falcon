@@ -1,0 +1,49 @@
+// Quitting with unsaved work while something is open over the page: the question is on top of it and has the keyboard to
+// itself, and Esc answers just the question. The desktop bridge is a stand-in: main.cjs calls onConfirmClose when the page blocks a quit.
+import { openFalcon, MOD } from '../lib/falcon.mjs';
+
+const f = await openFalcon('quit-question');
+const { page, want } = f;
+await page.addInitScript(() => { window.falcon = { platform: 'darwin', onConfirmClose: (ask) => { window.__quit = () => ask(true); return () => {}; } }; });
+await page.reload();
+await page.waitForSelector('.ProseMirror', { state: 'attached' });
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+await page.click('.ProseMirror');
+await page.keyboard.type('unsaved');
+
+const question = page.locator('.cf[role="alertdialog"]');
+/** Is this button the thing a click there would land on? */
+const reachable = (name) => question.getByRole('button', { name, exact: true }).evaluate((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); });
+const focusIn = (sel) => page.evaluate((s) => !!document.activeElement?.closest(s), sel);
+const command = async (name) => { await page.keyboard.press(`${MOD}+Shift+Space`); await page.fill('.cc input', name); await page.waitForTimeout(150); await page.keyboard.press('Enter'); };
+
+for (const [what, sel, open] of [
+  ['Save As', '.cf:has(> #sa-t)', () => page.keyboard.press(`${MOD}+Shift+s`)],
+  ['New speech doc', '.cf:has(> #ns-t)', () => page.keyboard.press(`${MOD}+Shift+n`)],
+  ['Compare Text', '.cf.cmp', async () => { await f.select('unsaved'); await command('compare text'); }],
+  ['Settings', '.st-back:not(.st-out) .st', () => page.keyboard.press(`${MOD}+,`)],
+  ['the command center', '.cc', () => page.keyboard.press(`${MOD}+Shift+Space`)],
+  ['Search files', '.pk-files', () => page.keyboard.press(`${MOD}+k`)],
+  ['the tutorial', '.tour-card', () => command('replay tutorial')],
+]) {
+  await open();
+  await page.waitForSelector(sel);
+  await page.waitForTimeout(250);
+  await page.evaluate(() => window.__quit());
+  await question.waitFor();
+  await page.waitForTimeout(250);
+  want(await reachable('Quit Without Saving') && await reachable('Cancel'), `the question is on top of ${what}`);
+  await f.shot(what.toLowerCase().replaceAll(' ', '-'));
+  let out = false;
+  for (let i = 0; i < 5; i++) { await page.keyboard.press('Tab'); out ||= await focusIn(sel); }
+  want(!out, `Tab doesn't go from the question to ${what}`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+  const left = await question.count() === 0 && await page.locator(sel).count() === 1;
+  if (sel.startsWith('.cf')) want(await focusIn(sel), `${what} has the keyboard again`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  want(left && await page.locator(sel).count() === 0, `Esc answers the question, and the next Esc closes ${what}`);
+}
+await f.done();

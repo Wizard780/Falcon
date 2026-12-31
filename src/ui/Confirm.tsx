@@ -3,20 +3,18 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 /** A question for the user. `done` gets true for the `ok` button, false for Cancel, Esc or a backdrop click. */
 export type Ask = { title: string; body: string; ok: string; done: (yes: boolean) => void };
 
-/** Falcon's own warning dialog, in place of the OS alert. Cancel has focus, so Enter never loses work. */
+/** Falcon's own warning dialog, in place of the OS alert. Cancel has focus, so Enter never loses work. App.tsx's key handler takes Esc. */
 export function Confirm({ ask }: { ask: Ask | null }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!ask) return;
+    const at = document.activeElement as HTMLElement | null;
     cancelRef.current?.focus();
-    // Esc cancels wherever focus is, even after a click on the dialog's text
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ask.done(false); } };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    return () => at?.focus({ preventScroll: true }); // a dialog under this one gets the keyboard back
   }, [ask]);
   if (!ask) return null;
   return (
-    <div className="cf-back" onMouseDown={(e) => { if (e.target === e.currentTarget) ask.done(false); }}>
+    <div className="cf-back cf-ask" onMouseDown={(e) => { if (e.target === e.currentTarget) ask.done(false); }}>
       <div className="cf" role="alertdialog" aria-modal="true" aria-labelledby="cf-t" aria-describedby="cf-b">
         <h2 id="cf-t">{ask.title}</h2>
         <p id="cf-b">{ask.body}</p>

@@ -736,6 +736,7 @@ button.b:active { transform: scale(.97); }
 /* warnings: Falcon's own confirm dialog, in place of the OS alert */
 .cf-back { position: fixed; inset: 0; z-index: 3100; display: grid; place-items: center; background: rgba(0, 0, 0, calc(.5 * var(--u-sh))); backdrop-filter: blur(6px); animation: st-fade 160ms ease-out; -webkit-app-region: no-drag; }
 .cf-back[hidden], .cf-back[aria-hidden="true"] { visibility: hidden; content-visibility: hidden; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.cf-ask { z-index: 3250; } /* the quit question can come up over any other dialog, or the tutorial */
 .cf { width: min(380px, calc(100vw - 48px)); padding: 22px 22px 18px; border-radius: 16px; background: var(--u-card); color: var(--u-tx);
   box-shadow: inset 0 0 0 1px var(--u-line), 0 24px 64px rgba(0, 0, 0, calc(.5 * var(--u-sh))); animation: st-in 200ms var(--u-ease); user-select: none; }
 .cf h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; line-height: 20px; }
