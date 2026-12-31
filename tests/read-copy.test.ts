@@ -182,6 +182,29 @@ describe('copying in Read mode', () => {
     expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nmany die$/);
   });
 
+  it('leaves out pictures and footnotes, which Read mode hides even in a tag or a whole table', () => {
+    const extras = () => [
+      schema.node('image', { src: 'data:image/png;base64,iVBORw0KGgo=' }),
+      schema.node('footnote', { content: [{ type: 'text', text: 'a private note' }] }),
+    ];
+    const tag = schema.node('paragraph', { style: 'tag' }, [schema.text('Heat '), ...extras(), schema.text('kills')]);
+    const cell = schema.node('paragraph', null, [schema.text('9,000'), ...extras()]);
+    const v = open(schema.node('doc', null, [p('block', 'Data'), table([cell]), tag, p('normal', ['two percent', hl()])]));
+    const clean = (got: ReturnType<typeof copy>) => { expect(got!.html).not.toMatch(/<img|f-footnote|private/); return got!.text; };
+    choose(v, new AllSelection(v.state.doc));
+    expect(clean(copy(v))).toBe('Data\n\n9,000\n\nHeat kills\n\ntwo percent');
+    choose(v, TextSelection.create(v.state.doc, at(v, 'Heat'), at(v, 'kills', 5))); // nothing but a tag
+    expect(clean(copy(v))).toBe('Heat kills');
+    const cellAt = at(v, '9,000') - 2;
+    choose(v, CellSelection.create(v.state.doc, cellAt, cellAt));
+    expect(clean(copy(v))).toBe('9,000');
+    choose(v, TextSelection.create(v.state.doc, at(v, 'Heat', 5), at(v, 'kills'))); // only the hidden two
+    expect(copy(v)).toBeNull();
+    toggleRead(v.state, v.dispatch, v);
+    choose(v, new AllSelection(v.state.doc));
+    expect(copy(v)!.html.match(/<img|class="f-footnote"/g)).toHaveLength(4);
+  });
+
   it('takes each of several stretches in page order', () => {
     const v = open(cards());
     const span = (a: string, b = a) => ({ from: at(v, a), to: at(v, b, b.length) });

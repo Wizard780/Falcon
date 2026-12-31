@@ -27,7 +27,7 @@ export function sendDoc(doc: PMNode): PMNode | null {
  * stay, with one space where hidden text sat between two of them, and the body paragraphs that flow together in read
  * mode become one paragraph under the cite. A card's table gives just the words read in it, unless `wholeTables`.
  */
-export function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PMNode[] {
+function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PMNode[] {
   const view = readView(doc), L = lookupsFor(spans.length);
   const keep: PMNode[] = [];
   // the paragraph being built; `flow` when it is a run of flowing paragraphs, which later ones join
@@ -82,14 +82,24 @@ export function readParas(doc: PMNode, spans: readonly Span[], wholeTables = fal
 /** Read Doc: what read mode shows, as a file (a card's table goes in whole). */
 export const readDoc = (doc: PMNode) => docOf(readParas(doc, [{ from: 0, to: doc.content.size }], true));
 
-/** What a copy takes in read mode: the part of the selection it shows. Where it hides nothing, that's any other copy. */
+/** Read mode draws no pictures or footnotes, even in what it shows whole. */
+function drawn(content: Fragment): Fragment {
+  const { image, footnote } = schema.nodes, out: PMNode[] = [];
+  content.forEach((n) => { if (n.type !== image && n.type !== footnote) out.push(n.isLeaf ? n : n.copy(drawn(n.content))); });
+  return Fragment.from(out);
+}
+
+/** What copying these stretches takes in read mode. */
+export const readCopy = (doc: PMNode, spans: readonly Span[]) => drawn(Fragment.from(readParas(doc, spans)));
+
+/** What a copy takes in read mode: the part of the selection it shows. Where that's all of it, it's any other copy. */
 export function readSlice({ doc, selection }: EditorState): Slice {
   const all = selection.content(), view = readView(doc);
-  if (selection.ranges.every(({ $from, $to }) => view.slice($from.index(0), $to.indexAfter(0)).every((p) => p.heading && !p.table))) return all;
-  const paras = readParas(doc, selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
+  if (selection.ranges.every(({ $from, $to }) => view.slice($from.index(0), $to.indexAfter(0)).every((p) => p.heading && !p.table))) return new Slice(drawn(all.content), all.openStart, all.openEnd);
+  const paras = readCopy(doc, selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
   // open at its ends if the selection was, so a few words still paste into a line
-  const open = (n: PMNode | undefined, depth: number) => (n?.isTextblock ? Math.min(depth, 1) : 0);
-  return new Slice(Fragment.from(paras), open(paras[0], all.openStart), open(paras.at(-1), all.openEnd));
+  const open = (n: PMNode | null, depth: number) => (n?.isTextblock ? Math.min(depth, 1) : 0);
+  return new Slice(paras, open(paras.firstChild, all.openStart), open(paras.lastChild, all.openEnd));
 }
 
 /** Red as marking counts it: #FF0000, or the marker color Settings picks. */
