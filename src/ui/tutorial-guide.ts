@@ -86,7 +86,7 @@ function guide(): [ParaStyle, ...Run[]][] {
     ['normal', `${kk('zoomIn')} and ${kk('zoomOut')} zoom the page, and ${kk('zoomReset')} puts it back to 100%.`],
 
     ['hat', 'Read mode and timers'],
-    ['normal', `Read mode${k('read')}, the eye in the tool row, shows only what you read aloud: headings, tags, cites, analytics and highlights. While it's on, the file can't be edited, and Space drops a marker where you stopped. ${kk('marker')} drops one outside read mode too. Settings > Editor > Reading picks what read mode shows.`],
+    ['normal', `Read mode${k('read')}, the eye in the tool row, shows only what you read aloud: headings, tags, cites, analytics and highlights. While it's on, the file can't be edited, copying takes only the words it shows, and Space drops a marker where you stopped. ${kk('marker')} drops one outside read mode too. Settings > Editor > Reading picks what read mode shows.`],
     ['normal', 'At the bottom of the window, Reader 1 and Reader 2 are how long each of your speakers would take to read the file, or just the selection. Change their reading speeds in Settings > Speech and timers.'],
     ['normal', 'The timer in the top bar runs your speech. Click it for the timer window with both sides\' prep, and right-click any clock to reset it. Settings > Speech and timers picks your round (Policy, LD or PF) and can put a prep clock in the top bar.'],
 
