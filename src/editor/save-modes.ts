@@ -1,4 +1,6 @@
 import type { Node as PMNode } from 'prosemirror-model';
+import { lookupsFor } from './locate';
+import type { Span } from './multi';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { isMarker, readView } from './read';
 
@@ -20,42 +22,64 @@ export function sendDoc(doc: PMNode): PMNode | null {
 }
 
 /**
- * Read Doc: what read mode shows, as a file. Headings stay whole; in cards only the shown runs stay,
- * with one space where hidden text sat between two of them, and the body paragraphs that flow together
- * in read mode become one paragraph under the cite.
+ * What read mode shows of these stretches of the doc, as paragraphs. Headings stay whole; in cards only the shown runs
+ * stay, with one space where hidden text sat between two of them, and the body paragraphs that flow together in read
+ * mode become one paragraph under the cite. A card's table gives just the words read in it, unless `wholeTables`.
  */
-export function readDoc(doc: PMNode): PMNode | null {
-  const view = readView(doc);
+export function readParas(doc: PMNode, spans: readonly Span[], wholeTables = false): PMNode[] {
+  const view = readView(doc), L = lookupsFor(spans.length);
   const keep: PMNode[] = [];
   // the paragraph being built; `flow` when it is a run of flowing paragraphs, which later ones join
-  let prev: { attrs: Record<string, unknown>; content: PMNode[]; flow: boolean } | null = null;
+  let prev: { attrs: Record<string, unknown> | null; content: PMNode[]; flow: boolean } | null = null;
   const flush = () => { if (prev) keep.push(schema.node('paragraph', prev.attrs, prev.content)); prev = null; };
   const glue = (into: PMNode[], next: PMNode) => {
     const last = into[into.length - 1];
     if (last?.isText && next.isText && !/\s$/.test(last.text!) && !/^\s/.test(next.text!)) into.push(schema.text(' '));
     into.push(next);
   };
-  doc.forEach((para, _pos, i) => {
-    const { heading, shown, flow } = view[i];
-    if (heading) { flush(); keep.push(para); return; }
-    if (!shown.some(Boolean)) return;
-    const runs: PMNode[] = [];
-    let gap = false;
-    para.forEach((n, _o, j) => {
-      if (!shown[j]) { gap = runs.length > 0; return; }
-      if (gap) glue(runs, n); else runs.push(n);
-      gap = false;
+  for (const { from, to } of spans) {
+    /** The part of a paragraph (at `pos`) that's in the stretch and shows; no `shown` means all of it does. */
+    const add = (para: PMNode, pos: number, shown: boolean[] | null, flow: boolean) => {
+      const runs: PMNode[] = [];
+      let gap = false;
+      para.forEach((n, offset, j) => {
+        const a = Math.max(0, from - pos - 1 - offset), b = Math.min(n.nodeSize, to - pos - 1 - offset);
+        if (a >= b) return;
+        if (shown && !shown[j]) { gap = runs.length > 0; return; }
+        const run = n.isText ? n.cut(a, b) : n;
+        if (gap) glue(runs, run); else runs.push(run);
+        gap = false;
+      });
+      if (!runs.length) return;
+      // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
+      // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
+      if (flow && prev?.flow) { glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
+      flush();
+      prev = { attrs: flow ? null : para.attrs, content: runs, flow }; // flowing text starts flush left on screen, indent or not
+    };
+    L.nodesBetween(doc, from, to, (node, pos, _parent, i) => {
+      const { heading, shown, flow, table } = view[i];
+      if (table && !wholeTables) {
+        node.forEach((row, rowAt, r) => {
+          if (table.keepParas) flush(); // each row is a line of its own then
+          row.forEach((cell, cellAt, c) => cell.forEach((para, at, k) => {
+            const read = table.rows[r].cells[c].paras[k];
+            if (read) add(para, pos + rowAt + cellAt + at + 3, read.heading ? null : read.shown, true);
+          }));
+        });
+      } else if (heading || (!flow && to === pos + 1)) { // (a stretch that ends as a line starts takes the line break before it)
+        flush();
+        keep.push(node.cut(Math.max(0, from - pos - 1), Math.min(node.content.size, to - pos - 1)));
+      } else add(node, pos, shown, flow);
+      return false;
     });
-    // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
-    // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
-    if (flow && prev?.flow) { glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
-    flush();
-    // flowing text starts flush left on screen, indent or not
-    prev = { attrs: flow ? { ...para.attrs, indent: 0 } : para.attrs, content: runs, flow };
-  });
-  flush();
-  return docOf(keep);
+    flush(); // separate stretches don't run together
+  }
+  return keep;
 }
+
+/** Read Doc: what read mode shows, as a file (a card's table goes in whole). */
+export const readDoc = (doc: PMNode) => docOf(readParas(doc, [{ from: 0, to: doc.content.size }], true));
 
 /** Red as marking counts it: #FF0000, or the marker color Settings picks. */
 const isRed = (n: PMNode) => isMarker(n.marks);
