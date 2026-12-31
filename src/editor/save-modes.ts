@@ -1,4 +1,5 @@
-import type { Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
+import type { EditorState } from 'prosemirror-state';
 import { lookupsFor } from './locate';
 import type { Span } from './multi';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
@@ -80,6 +81,16 @@ export function readParas(doc: PMNode, spans: readonly Span[], wholeTables = fal
 
 /** Read Doc: what read mode shows, as a file (a card's table goes in whole). */
 export const readDoc = (doc: PMNode) => docOf(readParas(doc, [{ from: 0, to: doc.content.size }], true));
+
+/** What a copy takes in read mode: the part of the selection it shows. Where it hides nothing, that's any other copy. */
+export function readSlice({ doc, selection }: EditorState): Slice {
+  const all = selection.content(), view = readView(doc);
+  if (selection.ranges.every(({ $from, $to }) => view.slice($from.index(0), $to.indexAfter(0)).every((p) => p.heading && !p.table))) return all;
+  const paras = readParas(doc, selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
+  // open at its ends if the selection was, so a few words still paste into a line
+  const open = (n: PMNode | undefined, depth: number) => (n?.isTextblock ? Math.min(depth, 1) : 0);
+  return new Slice(Fragment.from(paras), open(paras[0], all.openStart), open(paras.at(-1), all.openEnd));
+}
 
 /** Red as marking counts it: #FF0000, or the marker color Settings picks. */
 const isRed = (n: PMNode) => isMarker(n.marks);
