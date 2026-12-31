@@ -4,7 +4,7 @@ import { act } from 'preact/test-utils';
 import { createRoot } from 'react-dom/client';
 import * as pmView from 'prosemirror-view';
 import type { Mark, Node as PMNode, ResolvedPos, Slice } from 'prosemirror-model';
-import { AllSelection, TextSelection, type Selection } from 'prosemirror-state';
+import { AllSelection, NodeSelection, TextSelection, type Selection } from 'prosemirror-state';
 import { CellSelection } from 'prosemirror-tables';
 import { createState, createView, markMap } from '../src/editor/editor';
 import { commandOf } from '../src/editor/keymap';
@@ -86,6 +86,14 @@ function pasted(html: string) {
   return markMap(doc);
 }
 
+/** The copy pasted at `off` in a file whose one line is "existing line". */
+function pastedInLine(html: string, off: number) {
+  const v = open(schema.node('doc', null, [p('normal', 'existing line')]), false);
+  choose(v, TextSelection.create(v.state.doc, 1 + off));
+  v.pasteHTML(html, new Event('paste') as ClipboardEvent);
+  return markMap(v.state.doc);
+}
+
 describe('copying in Read mode', () => {
   it('takes the words on the page and none of the hidden ones', () => {
     const v = open(cards());
@@ -142,6 +150,15 @@ describe('copying in Read mode', () => {
       choose(v, TextSelection.create(v.state.doc, at(v, 'Nobody'), at(v, next)));
       expect(copy(v), next).toBeNull();
     }
+    choose(v, TextSelection.create(v.state.doc, at(v, 'kills', 5), at(v, 'Smith'))); // just the break between two lines
+    expect(copy(v)).toBeNull();
+    const picture = schema.node('image', { src: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }), note = schema.node('footnote', { content: [{ type: 'text', text: 'private' }] });
+    const tag = (...content: PMNode[]) => schema.node('paragraph', { style: 'tag' }, content);
+    const w = open(schema.node('doc', null, [tag(schema.text('First'), picture), tag(note, schema.text('Second')), p('normal', 'unread'), p('tag', 'Third')]));
+    for (const [from, to] of [[at(w, 'First', 5), at(w, 'Second')], [at(w, 'unread'), at(w, 'Third')]]) {
+      choose(w, TextSelection.create(w.state.doc, from, to));
+      expect(copy(w)).toBeNull();
+    }
   });
 
   it('takes what Settings has Read mode show', () => {
@@ -195,6 +212,14 @@ describe('copying in Read mode', () => {
     setPref(P.readParas, true);
     choose(v, new AllSelection(v.state.doc));
     expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nPigs\n\nmany die$/);
+  });
+
+  it('takes a whole table with no words in it, and no line for the hidden text after one', () => {
+    const v = open(schema.node('doc', null, [p('block', 'Data'), table([p('normal')], [p('normal')]), p('normal', 'unread')]));
+    choose(v, TextSelection.create(v.state.doc, at(v, 'Data'), at(v, 'read')));
+    expect(copy(v)!.html).toMatch(/Data<\/h3><table.*<\/table>$/);
+    choose(v, NodeSelection.create(v.state.doc, v.state.doc.child(0).nodeSize));
+    expect(copy(v)!.html).toMatch(/^<table/);
   });
 
   it("keeps the style of a tag, analytic or undertag in a card's table, and has no blank line for an empty one", () => {
@@ -277,6 +302,30 @@ describe('copying in Read mode', () => {
     const w = open(schema.node('doc', null, [p('tag', 'No cite'), p('normal', 'hidden'), p('normal', ['read', hl()])]));
     choose(w, TextSelection.create(w.state.doc, at(w, 'No cite'), at(w, 'read')));
     expect(copy(w)!.text).toBe('No cite\n\n');
+  });
+
+  it('starts with a line break when the selection starts at the end of a line on the page', () => {
+    const v = open(cards()), after = (a: string, b: string) => choose(v, TextSelection.create(v.state.doc, at(v, a, a.length), at(v, b, b.length)));
+    after(' dies', 'Next card'); // so the tag goes in below the line it's pasted at the end of, as ever
+    expect(copy(v)!.text).toBe('\n\nNext card');
+    expect(pastedInLine(copy(v)!.html, 13)).toBe('normal: existing line\ntag: Next card');
+    after('Smith 24', 'two percent');
+    expect(copy(v)!.text).toBe('\n\ntwo percent');
+    after('will vanish', ' dies'); // runs on in the same line of the page
+    expect(copy(v)!.text).toBe('everyone dies');
+  });
+
+  it('takes a tag as a whole line when the selection runs on past it, whatever is hidden there', () => {
+    const v = open(schema.node('doc', null, [p('tag', 'Heat kills'), p('normal', 'nothing is read here'), p('tag', 'Next')]));
+    choose(v, TextSelection.create(v.state.doc, at(v, 'Heat'), at(v, 'is read')));
+    expect(copy(v)!.text).toBe('Heat kills\n\n');
+    expect(pastedInLine(copy(v)!.html, 0)).toBe('tag: Heat kills\nnormal: existing line');
+    drag(v, 'is read', 'Next'); // no line on the page before it
+    expect(copy(v)!.text).toBe('Next');
+    choose(v, new AllSelection(v.state.doc));
+    expect(copy(v)!.text).toBe('Heat kills\n\nNext');
+    drag(v, 'Heat kills'); // just its words: they take the style of the line they go into
+    expect(pastedInLine(copy(v)!.html, 0)).toBe('normal: Heat killsexisting line');
   });
 
   it('is the ordinary copy outside Read mode, and where Read mode hides nothing', () => {

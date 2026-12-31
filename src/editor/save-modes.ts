@@ -56,8 +56,8 @@ function readParas(doc: PMNode, spans: readonly Span[], file = false): PMNode[] 
         else runs.push(run);
         gap = null;
       });
-      // a stretch from above that stops short of this line's first word takes the line break before it
-      if (!runs.length && !(from <= pos && shown?.includes(true))) return;
+      // a stretch that stops short of this line's first word takes the line break before it, and one that starts past its last word the one after
+      if (!runs.length && !(shown?.includes(true) && (from <= pos || to >= pos + para.nodeSize))) return;
       // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
       // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
       if (flow && prev?.flow) { if (runs.length) glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
@@ -71,7 +71,7 @@ function readParas(doc: PMNode, spans: readonly Span[], file = false): PMNode[] 
           if (table.keepParas) flush(); // each row is a line of its own then
           row.forEach((cell, cellAt, c) => cell.forEach((para, paraAt, k) => {
             const read = table.rows[r].cells[c].paras[k], at = pos + rowAt + cellAt + paraAt + 3;
-            if (read && at < to) add(para, at, read.heading ? null : read.shown, para.attrs.style === 'normal');
+            if (read && at < to && from < at + para.nodeSize) add(para, at, read.heading ? null : read.shown, para.attrs.style === 'normal');
           }));
         });
       } else if (heading) {
@@ -99,14 +99,21 @@ function drawn(content: Fragment): Fragment {
 /** What copying these stretches takes in read mode. */
 export const readCopy = (doc: PMNode, spans: readonly Span[]) => drawn(Fragment.from(readParas(doc, spans)));
 
-/** What a copy takes in read mode: the part of the selection it shows. Where that's all of it, it's any other copy. */
+/** What a copy takes in read mode: the part of the selection it shows, or nothing if none of it does. Where all of it shows, it's any other copy. */
 export function readSlice({ doc, selection }: EditorState): Slice {
-  const all = selection.content(), view = readView(doc);
-  if (selection.ranges.every(({ $from, $to }) => view.slice($from.index(0), $to.indexAfter(0)).every((p) => p.heading && !p.table))) return new Slice(drawn(all.content), all.openStart, all.openEnd);
-  const paras = readCopy(doc, selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
+  const all = selection.content(), view = readView(doc), { ranges, $to } = selection;
+  const whole = ranges.every((r) => view.slice(r.$from.index(0), r.$to.indexAfter(0)).every((p) => p.heading && !p.table));
+  let took = whole ? drawn(all.content) : readCopy(doc, ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
+  let shows = false; // words or a table, not just the empty lines a hidden picture or a line's end leaves
+  took.descendants((n) => { shows ||= n.isLeaf || n.type === schema.nodes.table; return !shows; });
+  if (!shows) return Slice.empty;
+  if (whole) return new Slice(took, all.openStart, all.openEnd);
+  // a tag (or another line with its own look) is a whole line once the selection runs on past it, even into text that isn't on the page
+  const last = took.lastChild!;
+  if (all.openEnd && last.isTextblock && last.attrs.style !== 'normal' && !readCopy(doc, [{ from: $to.before(), to: $to.after() }]).size) took = took.addToEnd(schema.node('paragraph'));
   // open at its ends if the selection was, so a few words still paste into a line
   const open = (n: PMNode | null, depth: number) => (n?.isTextblock ? Math.min(depth, 1) : 0);
-  return new Slice(paras, open(paras.firstChild, all.openStart), open(paras.lastChild, all.openEnd));
+  return new Slice(took, open(took.firstChild, all.openStart), open(took.lastChild, all.openEnd));
 }
 
 /** Red as marking counts it: #FF0000, or the marker color Settings picks. */
