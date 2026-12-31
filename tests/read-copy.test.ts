@@ -302,11 +302,12 @@ describe('copying in Read mode', () => {
       }));
     });
     // jsdom has no document.execCommand: here it copies the way the browser's does, with a copy event on the editor
-    let got: ReturnType<typeof copy> = null;
+    let got: ReturnType<typeof copy> = null, title = '';
     Object.assign(document, { execCommand: () => { got = copy(v); return true; } });
     const fromOutline = async () => {
       const row = [...document.querySelectorAll('.sb-row.ol')].find((r) => r.textContent!.includes('Heat kills'))!;
       await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })); });
+      title = document.querySelector('.ol-menu .mn-h')!.textContent!;
       await act(async () => { [...document.querySelectorAll<HTMLElement>('.ol-menu [role="menuitem"]')].find((b) => b.textContent === 'Copy')!.click(); });
       return got!.text;
     };
@@ -318,11 +319,13 @@ describe('copying in Read mode', () => {
     try {
       const whole = cards().content.content.slice(1, 6).map((n) => n.textContent).join('\n').replace('Smith 24', 'Smith\n24');
       expect(await fromOutline()).toBe(whole);
+      expect(title).toBe('Heading, with everything under it');
       expect(flash).toHaveBeenLastCalledWith('Copied the heading and everything under it');
       expect(fromCommands()).toBe(whole);
       toggleRead(v.state, v.dispatch, v);
       const read = 'Heat kills\nSmith\n24\ntwo percent will vanish everyone dies';
       expect(await fromOutline()).toBe(read);
+      expect(title).toBe('Heading');
       expect(flash).toHaveBeenLastCalledWith("Copied the heading and what's read under it");
       expect(fromCommands()).toBe(read);
     } finally {
