@@ -75,9 +75,16 @@ const elsewhere = async (name) => {
 await page.keyboard.press(`${MOD}+a`); await page.keyboard.press(`${MOD}+c`);
 const usual = await elsewhere('ordinary-copy');
 
+const reading = async () => { await page.click('.tools [aria-label="Read mode"]'); await page.waitForSelector('.ProseMirror.f-read'); };
+const apart = async () => (await spot('finds this line')).x - (await spot('Temperatures rose', true)).x - 2;
+await reading();
+f.want(await picture.count() === 1 && !(await picture.isVisible()) && await apart() > 2, 'Read mode hides the picture between two highlighted runs and leaves a space there');
+// and one no browser can draw, as old Word files have (set up here: the seed has none)
 await page.click('.tools [aria-label="Read mode"]');
-await page.waitForSelector('.ProseMirror.f-read');
-f.want(await picture.count() === 1 && !(await picture.isVisible()), 'Read mode hides the picture between two highlighted runs');
+await page.evaluate(() => { const v = window.__falconView; v.state.doc.descendants((n, pos) => { if (n.type.name === 'image') v.dispatch(v.state.tr.setNodeAttribute(pos, 'src', 'data:image/x-emf;base64,AQAAAA==')); }); });
+await page.waitForSelector('.f-img-broken');
+await reading();
+f.want(!(await picture.isVisible()) && await apart() > 2, "the same for a picture that can't be drawn");
 await drag('Growth is slowing', 'finds this line');
 await f.shot('selected-in-read-mode');
 await page.keyboard.press(`${MOD}+c`);

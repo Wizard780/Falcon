@@ -42,6 +42,7 @@
 .f-read .f-img { display: none; }
 /* between two read runs its wrapper is the space that keeps them apart (.f-read-gap), so only what's in it hides */
 .f-read .f-img.f-read-gap > * { display: none; }
+.f-read .f-img.f-read-gap::after { position: static; display: inline; } /* takes up room, on a picture that can't be drawn too */
 
 /* ---------- footnotes ---------- */
 .f-footnote { padding: 0 1px; font-size: .68em; line-height: 0; vertical-align: super; color: #1f5fbf; cursor: pointer; }
