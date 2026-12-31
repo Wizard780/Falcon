@@ -500,14 +500,14 @@ const OutlineRows = memo(function OutlineRows({ items, depth, relevel, cur, hits
       apply(v, tr);
     }
     else if (what === 'copy' || what === 'cut') {
-      const doc = v.state.doc;
-      const ok = await copySlice(sectionsSlice(doc, heads));
+      const doc = v.state.doc, reading = isReading(v.state);
+      const ok = await copySlice(sectionsSlice(doc, heads, reading));
       if (!ok) { flash("Couldn't copy to the clipboard"); return; }
       // cut removes the headings only once the copy has landed, and only if nothing changed meanwhile
       if (what === 'cut' && v.state.doc === doc) apply(v, deleteSections(v.state, heads));
       else v.focus();
-      const n = topSections(doc, heads).length;
-      flash(`${what === 'cut' ? 'Cut' : 'Copied'} ${n === 1 ? 'the heading and everything under it' : `${n} headings and everything under them`}`);
+      const n = topSections(doc, heads).length, took = reading ? "what's read" : 'everything';
+      flash(`${what === 'cut' ? 'Cut' : 'Copied'} ${n === 1 ? `the heading and ${took} under it` : `${n} headings and ${took} under them`}`);
     }
   };
 

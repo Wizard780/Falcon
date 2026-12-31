@@ -5,6 +5,7 @@ import { levelOf, schema, type ParaStyle } from '../schema';
 import { cardAround } from '../commands';
 import { blockRect, startsOf, topIndex } from '../window';
 import { MultiSelection } from '../multi';
+import { readParas } from '../save-modes';
 
 /**
  * A heading section: the heading paragraph and everything under it, up to the next heading at its
@@ -67,7 +68,11 @@ function sectionNodes(doc: PMNode, s: Section) {
 export function sectionsContent(doc: PMNode, secs: Section[]): Fragment {
   return Fragment.from(secs.flatMap(s => sectionNodes(doc, s)));
 }
-export const sectionsSlice = (doc: PMNode, heads: number[]) => new Slice(sectionsContent(doc, topSections(doc, heads)), 0, 0);
+/** What copying these headings takes: everything under them, or when `reading`, what read mode shows of it. */
+export const sectionsSlice = (doc: PMNode, heads: number[], reading = false) => {
+  const secs = topSections(doc, heads);
+  return new Slice(reading ? Fragment.from(readParas(doc, secs)) : sectionsContent(doc, secs), 0, 0);
+};
 
 /** Cut adjacent sections in a single native delete, working backwards. Never cut
  *  across the gap where a move has just inserted the selected sections. */

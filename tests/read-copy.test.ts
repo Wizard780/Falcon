@@ -1,14 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { act } from 'preact/test-utils';
+import { createRoot } from 'react-dom/client';
 import * as pmView from 'prosemirror-view';
 import type { Mark, Node as PMNode, ResolvedPos, Slice } from 'prosemirror-model';
 import { AllSelection, TextSelection, type Selection } from 'prosemirror-state';
 import { CellSelection } from 'prosemirror-tables';
 import { createState, createView, markMap } from '../src/editor/editor';
+import { commandOf } from '../src/editor/keymap';
 import { MultiSelection } from '../src/editor/multi';
+import { outlineOf } from '../src/editor/outline';
 import { P, setPref } from '../src/editor/prefs';
 import { toggleRead } from '../src/editor/read';
 import { readDoc } from '../src/editor/save-modes';
 import { schema, type ParaStyle } from '../src/editor/schema';
+import { OutlinePane } from '../src/ui/Outline';
 
 type View = pmView.EditorView;
 // ProseMirror's own paste parser (exported for tests, not typed), so a paste here goes the way a real one does
@@ -199,5 +205,48 @@ describe('copying in Read mode', () => {
     toggleRead(v.state, v.dispatch, v);
     drag(v, 'arming', 'Heat');
     expect(copy(v)).toEqual(usual());
+  });
+
+  it("goes for copying a heading too, from the outline's menu or the command center", async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true })); // jsdom has none, nor scrolling
+    Element.prototype.scrollTo ??= (() => {}) as typeof Element.prototype.scrollTo;
+    const v = open(cards(), false), flash = vi.fn();
+    const outline = createRoot(document.body.appendChild(document.createElement('div')));
+    const none = () => {};
+    await act(async () => {
+      outline.render(createElement(OutlinePane, {
+        active: 1, sections: null, shown: true, items: outlineOf(v.state.doc), depth: 4, cur: 1, numbers: [], getView: () => v,
+        onDepth: none, onJump: none, onPeek: none, flash,
+      }));
+    });
+    // jsdom has no document.execCommand: here it copies the way the browser's does, with a copy event on the editor
+    let got: ReturnType<typeof copy> = null;
+    Object.assign(document, { execCommand: () => { got = copy(v); return true; } });
+    const fromOutline = async () => {
+      const row = [...document.querySelectorAll('.sb-row.ol')].find((r) => r.textContent!.includes('Heat kills'))!;
+      await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })); });
+      await act(async () => { [...document.querySelectorAll<HTMLElement>('.ol-menu [role="menuitem"]')].find((b) => b.textContent === 'Copy')!.click(); });
+      return got!.text;
+    };
+    const fromCommands = () => {
+      choose(v, TextSelection.create(v.state.doc, at(v, 'Heat kills')));
+      commandOf('copySection')!(v.state, v.dispatch, v);
+      return got!.text;
+    };
+    try {
+      const whole = cards().content.content.slice(1, 6).map((n) => n.textContent).join('\n');
+      expect(await fromOutline()).toBe(whole);
+      expect(flash).toHaveBeenLastCalledWith('Copied the heading and everything under it');
+      expect(fromCommands()).toBe(whole);
+      toggleRead(v.state, v.dispatch, v);
+      const read = 'Heat kills\nSmith 24\ntwo percent will vanish everyone dies';
+      expect(await fromOutline()).toBe(read);
+      expect(flash).toHaveBeenLastCalledWith("Copied the heading and what's read under it");
+      expect(fromCommands()).toBe(read);
+    } finally {
+      await act(async () => { outline.unmount(); });
+      Reflect.deleteProperty(document, 'execCommand');
+      vi.unstubAllGlobals();
+    }
   });
 });
