@@ -205,16 +205,17 @@ describe('copying in Read mode', () => {
     expect(copy(v)!.text).toBe('flies 0.07');
     drag(v, 'lies', '0.0');
     expect(copy(v)!.text).toBe('lies 0.0');
-    // cells selected before Read mode came on, a hidden one among them, or with the last one listed first
-    for (const [from, to, want] of [['unread', 'Black soldier', 'flies\n\n0.07\n\nPigs'], ['Black soldier', '0.07', 'flies\n\n0.07']]) {
-      choose(v, CellSelection.create(v.state.doc, at(v, from) - 2, at(v, to) - 2));
-      expect(copy(v)!.text, from).toBe(want);
-    }
+    // a drag from one cell to another selects cells: next to each other they run on, as on the page, whichever is listed first
+    const cells = (from: string, to: string) => { choose(v, CellSelection.create(v.state.doc, at(v, from) - 2, at(v, to) - 2)); return copy(v)!.text; };
+    expect(cells('unread', 'Black soldier')).toBe('flies 0.07 Pigs');
+    expect(cells('Black soldier', '0.07')).toBe('flies 0.07');
+    expect(cells('Black soldier', 'Pigs'), 'a column: the page has other words between these').toBe('flies\n\nPigs');
     choose(v, CellSelection.create(v.state.doc, at(v, 'Year') - 2, at(v, 'Deaths') - 2));
     expect(copy(v)!.html).toBe(v.serializeForClipboard(v.state.selection.content()).dom.innerHTML);
     setPref(P.readParas, true);
     choose(v, new AllSelection(v.state.doc));
     expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nPigs\n\nmany die$/);
+    expect(cells('Black soldier', 'unread')).toBe('flies 0.07\n\nPigs');
   });
 
   it('takes a table with no words in it along with the words by it, and no line for the hidden text after one', () => {
@@ -244,8 +245,9 @@ describe('copying in Read mode', () => {
     choose(v, new AllSelection(v.state.doc));
     const hled = (...words: string[]) => `normal: ${words.map((w) => `[${w}]{highlight:yellow}`).join(' ')}`;
     expect(pasted(copy(v)!.html).split('\n')).toEqual(['tag: Heat kills', 'normal: [Smith 24]{cite}', hled('one', 'two'), 'tag: Cell tag', 'undertag: my note', hled('three', 'four')]);
-    choose(v, CellSelection.create(v.state.doc, at(v, 'unread') - 2, at(v, 'three') - 2)); // just the last row
-    expect(copy(v)!.text).toBe('three');
+    const cells = (from: string, to: string) => { choose(v, CellSelection.create(v.state.doc, at(v, from) - 2, at(v, to) - 2)); return copy(v)!.text; };
+    expect(cells('unread', 'three')).toBe('three'); // just the last row
+    expect(cells('Cell tag', 'unread'), 'no blank line for the unread cell after a tag').toBe('Cell tag');
   });
 
   it('keeps a line break the page shows between two read runs, in the plain text too', () => {
@@ -292,6 +294,10 @@ describe('copying in Read mode', () => {
     const span = (a: string, b = a) => ({ from: at(v, a), to: at(v, b, b.length) });
     choose(v, MultiSelection.create(v.state.doc, [span('And so', ' dies'), span('Heat'), span('two percent of the growth')]));
     expect(copy(v)!.text).toBe('Heat\n\ntwo percent\n\neveryone dies');
+    // no blank line or empty tag from the line a stretch starts at the end of, or stops at the start of, as in any other copy
+    const upTo = (a: string, b: string, off: number) => ({ from: at(v, a, a.length), to: at(v, b, off) });
+    choose(v, MultiSelection.create(v.state.doc, [upTo('Heat kills', 'The report', 3), upTo('Next card', 'Lee 25', 6)]));
+    expect(copy(v)!.text).toBe('Smith 24\n\nLee 25');
   });
 
   it('ends with a line break when the selection ends where the next line on the page starts', () => {

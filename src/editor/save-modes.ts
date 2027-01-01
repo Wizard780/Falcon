@@ -1,9 +1,10 @@
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import type { EditorState } from 'prosemirror-state';
 import { lookupsFor } from './locate';
-import type { Span } from './multi';
+import { normalize, type Span } from './multi';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { isMarker, readView } from './read';
+import { CellSelection } from './tables';
 
 /** The four ways Save As can write the doc. Only As-Is is the document itself; the rest are copies. */
 export type SaveMode = 'asis' | 'send' | 'read' | 'marked';
@@ -103,12 +104,15 @@ export const readCopy = (doc: PMNode, spans: readonly Span[]) => drawn(Fragment.
 export function readSlice({ doc, selection }: EditorState): Slice {
   const all = selection.content(), view = readView(doc), { ranges, $to } = selection;
   const whole = ranges.every((r) => view.slice(r.$from.index(0), r.$to.indexAfter(0)).every((p) => p.heading && !p.table));
-  let took = whole ? drawn(all.content) : readCopy(doc, ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
+  const cells = selection instanceof CellSelection, edge = cells ? 2 : 0; // a cell's edge and its row's: cells next to each other are one stretch, as on the page
+  const spans = normalize(ranges.map((r) => ({ from: r.$from.pos - edge, to: r.$to.pos + edge })), doc.content.size);
+  let took = whole ? drawn(all.content) : readCopy(doc, spans);
+  if (spans.length > 1) took = Fragment.from(took.content.filter((n) => n.content.size)); // only lines with something selected, like any copy of several stretches
   if (!took.textBetween(0, took.size)) return Slice.empty; // no words, just the empty lines a hidden picture or a line's end leaves
   if (whole) return new Slice(took, all.openStart, all.openEnd);
-  // a tag (or another line with its own look) is a whole line once the selection runs on past it, even into text that isn't on the page
+  // a tag (or another line with its own look) is a whole line once selected text, not cells, runs on past it, even into text that isn't on the page
   const last = took.lastChild!;
-  if (all.openEnd && last.isTextblock && last.attrs.style !== 'normal' && !readCopy(doc, [{ from: $to.before(), to: $to.after() }]).size) took = took.addToEnd(schema.node('paragraph'));
+  if (!cells && all.openEnd && last.isTextblock && last.attrs.style !== 'normal' && !readCopy(doc, [{ from: $to.before(), to: $to.after() }]).size) took = took.addToEnd(schema.node('paragraph'));
   // open at its ends if the selection was, so a few words still paste into a line
   const open = (n: PMNode | null, depth: number) => (n?.isTextblock ? Math.min(depth, 1) : 0);
   return new Slice(took, open(took.firstChild, all.openStart), open(took.lastChild, all.openEnd));
