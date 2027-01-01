@@ -142,8 +142,8 @@ export function useEsc(open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      // a Confirm over the panel (New code…) answers its own Esc, and so does a box being typed in (data-draft)
-      if (e.key !== 'Escape' || document.querySelector('.cf[role="alertdialog"]') || (e.target as HTMLElement | null)?.closest?.('[data-draft]')) return;
+      // a box being typed in (data-draft) answers its own Esc
+      if (e.key !== 'Escape' || (e.target as HTMLElement | null)?.closest?.('[data-draft]')) return;
       e.preventDefault(); e.stopPropagation(); close();
     };
     addEventListener('keydown', onKey, true);

@@ -24,4 +24,9 @@ describe('the toast layer', () => {
   it('draws over every one of them', () => {
     for (const l of layers) expect(toastZ, `${l.sel} (${l.z}) covers the toast (${toastZ})`).toBeGreaterThan(l.z);
   });
+  it('draws over the question Quit asks, which draws over all the rest', () => {
+    const ask = Number(/\.cf-ask\s*\{[^}]*z-index:\s*(\d+)/.exec(css)?.[1]);
+    expect(toastZ).toBeGreaterThan(ask);
+    for (const l of layers) expect(ask, `${l.sel} (${l.z}) covers the question (${ask})`).toBeGreaterThan(l.z);
+  });
 });

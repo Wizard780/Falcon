@@ -2056,6 +2056,17 @@ export function App() {
       // Quit, Hide and Minimize always work: no dialog, and not read mode's keyboard lock, gets to see them
       // (while Settings listens for a new shortcut it does, to say they're taken)
       if (isSystemKey(e) && !isRecording()) { e.stopPropagation(); return; }
+      // a warning is up: Esc, Tab between its two buttons, Enter on one. A key pressed while the focus is somewhere else
+      // (a notification, a dialog drawn outside the page) only brings it back, and nothing the warning came up over hears any
+      if (askRef.current) {
+        e.stopImmediatePropagation();
+        const [no, yes] = document.querySelectorAll<HTMLElement>('.cf-ask button'), at = document.activeElement;
+        if (e.key === 'Escape') { e.preventDefault(); askRef.current.done(false); }
+        else if (at !== no && at !== yes) { e.preventDefault(); no.focus(); }
+        else if (e.ctrlKey || e.metaKey) e.preventDefault(); // Ctrl-Tab as well: it switches files, so it mustn't go to the button that loses work
+        else if (e.key === 'Tab') { e.preventDefault(); (at === no ? yes : no).focus(); }
+        return;
+      }
       // the tutorial is up: Esc, its card's keys and the step's own shortcut, nothing else
       if (tourGate.current && !tourGate.current(e)) { e.preventDefault(); e.stopPropagation(); return; }
       // Settings is listening for a new shortcut: every key goes to it
@@ -2071,8 +2082,6 @@ export function App() {
         else if (e.key === 'Enter') endSw(true);
         return;
       }
-      // a warning is up: its own keys (Tab, Enter, Esc) and nothing else
-      if (askRef.current) { if (e.ctrlKey || e.metaKey) e.preventDefault(); return; }
       // Version history is modal: its own fields keep text editing keys, nothing reaches the app
       if (historyRef.current) { if ((e.ctrlKey || e.metaKey) && !/^[acvxz]$/i.test(e.key)) e.preventDefault(); return; }
       // Save As is up: its name field keeps text editing keys, nothing else
@@ -2154,7 +2163,14 @@ export function App() {
   ccRef.current = ccOpen;
   const historyRef = useRef(historyOpen);
   historyRef.current = historyOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
+  const asked = useRef(false);
+  useLayoutEffect(() => {
+    const answered = asked.current && !ask;
+    asked.current = !!ask;
+    // a warning that was just answered gave the keyboard back to what it came up over: a dialog or a box like Find's keeps it
+    if (answered && (document.querySelector('.cf-back') || document.activeElement?.matches('input, textarea'))) return;
+    if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus();
+  }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
   // these read viewRef, as `view` read in here would keep a closed pane's editor in every old render (see docsRef)
   const sel = useMemo(() => { const v = viewRef.current; return v ? selectionState(v.state) : null; }, [view, tick]);
