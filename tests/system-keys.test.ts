@@ -92,15 +92,38 @@ it('the question Quit asks has the keyboard to itself, then gives it back to the
     removeEventListener('keydown', heard, true);
     expect(up()).toEqual([name]);
     expect(document.activeElement, 'the dialog has the keyboard, not the file behind it').toBe(field);
+    const button = document.querySelector<HTMLElement>('.cf button')!; // the same for what isn't a box to type in
+    button.focus();
     await quit();
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); // on the backdrop
     await app.act(() => { document.querySelector('.cf-ask')!.dispatchEvent(press); });
     expect(up()).toEqual([name]);
     expect(press.defaultPrevented, 'left to the browser, the press takes the focus away again').toBe(true);
+    expect(document.activeElement).toBe(button);
     await kept(app, 'Escape', { metaKey: false });
     expect(up()).toEqual([]);
   }
   expect(heard).not.toHaveBeenCalled();
+});
+
+it("the question Quit asks gives the keyboard back to Find, not to the match that's selected in the file", async () => {
+  const { app, quit } = await quitting();
+  await app.press('f', { metaKey: true });
+  const find = document.querySelector<HTMLInputElement>('.findbar input')!;
+  find.focus();
+  await quit();
+  await kept(app, 'Escape', { metaKey: false });
+  expect(document.activeElement).toBe(find);
+});
+
+it('the file has the keyboard once Settings closes, with the relay guide open too', async () => {
+  const app = await mountApp();
+  await app.press(',', { metaKey: true });
+  await app.click([...document.querySelectorAll('[aria-label="Settings sections"] button')].find((b) => b.textContent === 'Sharing') ?? null);
+  await app.click(document.querySelector('[aria-label="How to set up a relay"]'));
+  expect(document.querySelector('.cf.rg')).not.toBeNull();
+  await app.press(',', { metaKey: true });
+  expect(document.activeElement).toBe(app.view().dom);
 });
 
 it('the question Quit asks can be answered from the keyboard during the tutorial', async () => {

@@ -2163,7 +2163,14 @@ export function App() {
   ccRef.current = ccOpen;
   const historyRef = useRef(historyOpen);
   historyRef.current = historyOpen;
-  useLayoutEffect(() => { if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current && !document.querySelector('.cf-back')) viewRef.current?.focus(); }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
+  const asked = useRef(false);
+  useLayoutEffect(() => {
+    const answered = asked.current && !ask;
+    asked.current = !!ask;
+    // a warning that was just answered gave the keyboard back to what it came up over: a dialog or a box like Find's keeps it
+    if (answered && (document.querySelector('.cf-back') || document.activeElement?.matches('input, textarea'))) return;
+    if (!settingsOpen && !historyOpen && !ask && saveAsName === null && !speechAsk && !newAsk && !paletteOpen && !ccOpen && !qcManage && !qcAdd && !homeRef.current) viewRef.current?.focus();
+  }, [settingsOpen, historyOpen, ask, saveAsName, speechAsk, newAsk, paletteOpen, ccOpen, qcManage, qcAdd]);
 
   // these read viewRef, as `view` read in here would keep a closed pane's editor in every old render (see docsRef)
   const sel = useMemo(() => { const v = viewRef.current; return v ? selectionState(v.state) : null; }, [view, tick]);
