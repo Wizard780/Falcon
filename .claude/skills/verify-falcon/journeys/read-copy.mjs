@@ -124,6 +124,22 @@ await page.waitForTimeout(150);
 f.want((await clip()).text === 'Warming Block\nWarming is real\nTemperatures rose finds this line', "the outline's Copy takes what's read under the heading");
 await f.shot('outline-copy');
 
+// several words picked with Cmd-click: each one is added, and a second Cmd-click on one drops it
+const first = await spot('Growth is slowing');
+await page.mouse.dblclick(first.x + 10, first.y);
+await page.keyboard.down(MOD);
+for (const t of ['percent', 'rose', 'finds', 'rose']) {
+  await page.waitForTimeout(500); // apart from the click before, or it counts as a double-click
+  const b = await spot(t);
+  await page.mouse.click(b.x + 8, b.y);
+}
+await page.keyboard.up(MOD);
+await f.shot('picked-with-cmd-click');
+await page.keyboard.press(`${MOD}+c`);
+console.log((await clip()).text);
+f.want((await clip()).text.replace(/ +$/gm, '') === 'Growth\n\npercent\n\nfinds', 'Cmd-click adds a word and drops one again, and the copy takes those');
+await page.mouse.click(first.x, first.y); // nothing selected again
+
 // back into Falcon: a real paste into a new document
 await drag('Growth is slowing', 'finds this line');
 await page.keyboard.press(`${MOD}+c`);
