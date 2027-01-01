@@ -90,6 +90,11 @@ it('the question Quit asks has the keyboard to itself, then gives it back to the
     removeEventListener('keydown', heard, true);
     expect(up()).toEqual([name]);
     expect(document.activeElement, 'the dialog has the keyboard, not the file behind it').toBe(field);
+    await quit();
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); // on the backdrop
+    await app.act(() => { document.querySelector('.cf-ask')!.dispatchEvent(press); });
+    expect(up()).toEqual([name]);
+    expect(press.defaultPrevented, 'left to the browser, the press takes the focus away again').toBe(true);
     await kept(app, 'Escape', { metaKey: false });
     expect(up()).toEqual([]);
   }

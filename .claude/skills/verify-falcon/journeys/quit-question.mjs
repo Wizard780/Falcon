@@ -52,11 +52,18 @@ for (const [what, sel, open] of [
   await page.waitForTimeout(100);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(250);
-  const left = await question.count() === 0 && await page.locator(sel).count() === 1;
-  if (what !== 'the tutorial') want(await page.evaluate(() => window.__at !== document.body && document.activeElement === window.__at), `${what} has the keyboard back where it was`);
+  const closed = async () => await question.count() === 0 && await page.locator(sel).count() === 1;
+  const back = () => page.evaluate(() => window.__at !== document.body && document.activeElement === window.__at);
+  let left = await closed(), at = await back();
+  await quit(); // and answered with a click outside it
+  await question.waitFor();
+  await page.mouse.click(8, 450);
+  await page.waitForTimeout(250);
+  left &&= await closed(); at &&= await back();
+  if (what !== 'the tutorial') want(at, `${what} has the keyboard back where it was`);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
-  want(left && await page.locator(sel).count() === 0, `Esc answers the question, and the next Esc closes ${what}`);
+  want(left && await page.locator(sel).count() === 0, `Esc or a click outside answers the question, and the next Esc closes ${what}`);
   if (what === 'the relay guide') { await page.keyboard.press('Escape'); await page.waitForTimeout(300); } // Settings, under it
 }
 await f.done();

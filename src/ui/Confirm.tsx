@@ -14,7 +14,8 @@ export function Confirm({ ask }: { ask: Ask | null }) {
   useLayoutEffect(() => { cancelRef.current?.focus(); }, [ask]); // each question starts on Cancel
   if (!ask) return null;
   return (
-    <div className="cf-back cf-ask" onMouseDown={(e) => { if (e.target === e.currentTarget) ask.done(false); }}>
+    // (left to the browser, a press out here takes the focus from what just got it back)
+    <div className="cf-back cf-ask" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); ask.done(false); } }}>
       <div className="cf" role="alertdialog" aria-modal="true" aria-labelledby="cf-t" aria-describedby="cf-b">
         <h2 id="cf-t">{ask.title}</h2>
         <p id="cf-b">{ask.body}</p>
