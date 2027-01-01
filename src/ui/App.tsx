@@ -2062,8 +2062,9 @@ export function App() {
         e.stopImmediatePropagation();
         const [no, yes] = document.querySelectorAll<HTMLElement>('.cf-ask button'), at = document.activeElement;
         if (e.key === 'Escape') { e.preventDefault(); askRef.current.done(false); }
-        else if (e.key === 'Tab' || (at !== no && at !== yes)) { e.preventDefault(); (at === no ? yes : no).focus(); }
-        else if (e.ctrlKey || e.metaKey) e.preventDefault();
+        else if (at !== no && at !== yes) { e.preventDefault(); no.focus(); }
+        else if (e.ctrlKey || e.metaKey) e.preventDefault(); // Ctrl-Tab as well: it switches files, so it mustn't go to the button that loses work
+        else if (e.key === 'Tab') { e.preventDefault(); (at === no ? yes : no).focus(); }
         return;
       }
       // the tutorial is up: Esc, its card's keys and the step's own shortcut, nothing else

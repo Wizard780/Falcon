@@ -81,6 +81,8 @@ it('the question Quit asks has the keyboard to itself, then gives it back to the
     for (const [shift, next] of [[false, 'Quit Without Saving'], [false, 'Cancel'], [true, 'Quit Without Saving']] as const) { await tab(shift); expect(on(), 'Tab goes round the question').toBe(next); }
     await quit(); // asked again: the same question, from the start
     expect(on()).toBe('Cancel');
+    await kept(app, 'Tab', { metaKey: false, ctrlKey: true });
+    expect(on(), "Ctrl-Tab switches files: it doesn't go to the button that loses work").toBe('Cancel');
     field.focus(); // a click on a notification, or a dialog that was still opening, can take the focus
     expect(await kept(app, 'Enter', { metaKey: false }), "a key for something else isn't pressed").toBe(true);
     expect(on()).toBe('Cancel');
