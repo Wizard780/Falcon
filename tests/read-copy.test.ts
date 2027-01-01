@@ -7,7 +7,7 @@ import type { Mark, Node as PMNode, ResolvedPos, Slice } from 'prosemirror-model
 import { AllSelection, NodeSelection, TextSelection, type Selection } from 'prosemirror-state';
 import { CellSelection } from 'prosemirror-tables';
 import { createState, createView, markMap } from '../src/editor/editor';
-import { IS_MAC } from '../src/editor/keybinds';
+import { IS_MAC, resetKey, setKey } from '../src/editor/keybinds';
 import { commandOf } from '../src/editor/keymap';
 import { MultiSelection } from '../src/editor/multi';
 import { outlineOf } from '../src/editor/outline';
@@ -405,6 +405,11 @@ describe('copying in Read mode', () => {
       got = null;
       press('ç', 67); // Option-C on a Mac
       expect(got!.text, 'its key works too').toBe(read);
+      got = null;
+      setKey('copySection', 'Alt-Enter');
+      press('Enter', 13);
+      resetKey('copySection');
+      expect(got!.text, 'at the key Settings has, even one with Enter, which drops a marker by itself').toBe(read);
       choose(v, TextSelection.create(v.state.doc, at(v, 'two percent')));
       press('å', 65); // Option-A selects the card, for Cmd-C
       expect(copy(v)!.text).toBe(read.replace('kills\n', 'kills\n\n').replace('24\n', '24\n\n'));

@@ -420,8 +420,8 @@ export const readPlugin = new Plugin<ReadState>({
     handleKeyDown(view, ev) {
       if (!readKey.getState(view.state)?.on) return false;
       const mod = ev.metaKey || ev.ctrlKey;
-      if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
       if (pressedId(ev, ['read', 'marker', 'selectSection', 'copySection'])) return false; // read mode, marker, and select or copy this card, at the keys Settings has: handled by the keymap
+      if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
       if (pressed(ev, keyOf('cardUp')) || pressed(ev, keyOf('cardDown'))) return true; // Move card is an arrow key, but it edits
       if (/^(Arrow|Page|Home|End|Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
       if (mod && /^[ac]$/i.test(ev.key)) return false; // select all, copy (Find is the app's: it never gets here)
