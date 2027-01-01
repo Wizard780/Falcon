@@ -7,11 +7,12 @@ import type { Mark, Node as PMNode, ResolvedPos, Slice } from 'prosemirror-model
 import { AllSelection, NodeSelection, TextSelection, type Selection } from 'prosemirror-state';
 import { CellSelection } from 'prosemirror-tables';
 import { createState, createView, markMap } from '../src/editor/editor';
+import { IS_MAC } from '../src/editor/keybinds';
 import { commandOf } from '../src/editor/keymap';
 import { MultiSelection } from '../src/editor/multi';
 import { outlineOf } from '../src/editor/outline';
 import { P, setPref } from '../src/editor/prefs';
-import { toggleRead } from '../src/editor/read';
+import { isReading, toggleRead } from '../src/editor/read';
 import { readDoc } from '../src/editor/save-modes';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import { OutlinePane } from '../src/ui/Outline';
@@ -400,6 +401,19 @@ describe('copying in Read mode', () => {
       expect(title).toBe('Heading');
       expect(flash).toHaveBeenLastCalledWith("Copied the heading and what's read under it");
       expect(fromCommands()).toBe(read);
+      const press = (key: string, keyCode: number) => v.dom.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, altKey: true, bubbles: true, cancelable: true }));
+      got = null;
+      press('ç', 67); // Option-C on a Mac
+      expect(got!.text, 'its key works too').toBe(read);
+      choose(v, TextSelection.create(v.state.doc, at(v, 'two percent')));
+      press('å', 65); // Option-A selects the card, for Cmd-C
+      expect(copy(v)!.text).toBe(read.replace('kills\n', 'kills\n\n').replace('24\n', '24\n\n'));
+      v.setProps({ handleScrollToSelection: () => true }); // the marker scrolls into view, and jsdom has no layout
+      const mod = (key: string) => v.dom.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: key.charCodeAt(0), ctrlKey: !IS_MAC, metaKey: IS_MAC, shiftKey: true, bubbles: true, cancelable: true }));
+      mod('D');
+      expect(markMap(v.state.doc), 'the marker and Read mode keep their keys').toContain('Marked ');
+      mod('R');
+      expect(isReading(v.state)).toBe(false);
       const w = open(schema.node('doc', null, [p('block'), p('normal', 'nobody reads this')]));
       const empty = () => { got = null; commandOf('copySection')!(w.state, w.dispatch, w); return got; };
       choose(w, TextSelection.create(w.state.doc, 1));
