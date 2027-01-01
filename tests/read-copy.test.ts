@@ -12,6 +12,7 @@ import { MultiSelection } from '../src/editor/multi';
 import { outlineOf } from '../src/editor/outline';
 import { P, setPref } from '../src/editor/prefs';
 import { toggleRead } from '../src/editor/read';
+import { readDoc } from '../src/editor/save-modes';
 import { schema, type ParaStyle } from '../src/editor/schema';
 import { OutlinePane } from '../src/ui/Outline';
 
@@ -262,6 +263,7 @@ describe('copying in Read mode', () => {
     const got = copy(v)!;
     expect(got.text).toBe('Heat kills\n\nSmith 24\nLee 25\n\none two three');
     expect(got.html.match(/<br/g)).toHaveLength(1);
+    expect(readDoc(v.state.doc)!.child(1).textContent, 'Read Doc has a space there, as it always did').toBe('Smith 24 Lee 25');
     drag(v, 'Lee 25');
     expect(copy(v)!.html).not.toContain('<br');
   });
