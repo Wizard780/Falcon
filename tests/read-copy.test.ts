@@ -154,8 +154,11 @@ describe('copying in Read mode', () => {
     expect(copy(v)).toBeNull();
     const picture = schema.node('image', { src: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }), note = schema.node('footnote', { content: [{ type: 'text', text: 'private' }] });
     const tag = (...content: PMNode[]) => schema.node('paragraph', { style: 'tag' }, content);
-    const w = open(schema.node('doc', null, [tag(schema.text('First'), picture), tag(note, schema.text('Second')), p('normal', 'unread'), p('tag', 'Third')]));
-    for (const [from, to] of [[at(w, 'First', 5), at(w, 'Second')], [at(w, 'unread'), at(w, 'Third')]]) {
+    const w = open(schema.node('doc', null, [
+      tag(schema.text('First'), picture), tag(note, schema.text('Second')), p('normal', 'unread'), p('tag', 'Third'), tag(schema.text('Two'), schema.node('hard_break'), schema.text('lines')),
+      p('block', 'Data'), p('normal', 'nobody reads this'), table([schema.node('paragraph', null, [note, schema.text('9,000')])]),
+    ]));
+    for (const [from, to] of [[at(w, 'First', 5), at(w, 'Second')], [at(w, 'unread'), at(w, 'Third')], [at(w, 'Two', 3), at(w, 'lines')], [at(w, 'reads this'), at(w, '9,000')]]) {
       choose(w, TextSelection.create(w.state.doc, from, to));
       expect(copy(w)).toBeNull();
     }
@@ -214,12 +217,12 @@ describe('copying in Read mode', () => {
     expect(copy(v)!.text).toMatch(/Smith 24\n\nflies 0\.07\n\nPigs\n\nmany die$/);
   });
 
-  it('takes a whole table with no words in it, and no line for the hidden text after one', () => {
+  it('takes a table with no words in it along with the words by it, and no line for the hidden text after one', () => {
     const v = open(schema.node('doc', null, [p('block', 'Data'), table([p('normal')], [p('normal')]), p('normal', 'unread')]));
     choose(v, TextSelection.create(v.state.doc, at(v, 'Data'), at(v, 'read')));
     expect(copy(v)!.html).toMatch(/Data<\/h3><table.*<\/table>$/);
     choose(v, NodeSelection.create(v.state.doc, v.state.doc.child(0).nodeSize));
-    expect(copy(v)!.html).toMatch(/^<table/);
+    expect(copy(v)).toBeNull();
   });
 
   it("keeps the style of a tag, analytic or undertag in a card's table, and has no blank line for an empty one", () => {

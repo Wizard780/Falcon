@@ -99,14 +99,12 @@ function drawn(content: Fragment): Fragment {
 /** What copying these stretches takes in read mode. */
 export const readCopy = (doc: PMNode, spans: readonly Span[]) => drawn(Fragment.from(readParas(doc, spans)));
 
-/** What a copy takes in read mode: the part of the selection it shows, or nothing if none of it does. Where all of it shows, it's any other copy. */
+/** What a copy takes in read mode: the part of the selection it shows, or nothing if there are no words in that. Where all of it shows, it's any other copy. */
 export function readSlice({ doc, selection }: EditorState): Slice {
   const all = selection.content(), view = readView(doc), { ranges, $to } = selection;
   const whole = ranges.every((r) => view.slice(r.$from.index(0), r.$to.indexAfter(0)).every((p) => p.heading && !p.table));
   let took = whole ? drawn(all.content) : readCopy(doc, ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos })).sort((a, b) => a.from - b.from));
-  let shows = false; // words or a table, not just the empty lines a hidden picture or a line's end leaves
-  took.descendants((n) => { shows ||= n.isLeaf || n.type === schema.nodes.table; return !shows; });
-  if (!shows) return Slice.empty;
+  if (!took.textBetween(0, took.size)) return Slice.empty; // no words, just the empty lines a hidden picture or a line's end leaves
   if (whole) return new Slice(took, all.openStart, all.openEnd);
   // a tag (or another line with its own look) is a whole line once the selection runs on past it, even into text that isn't on the page
   const last = took.lastChild!;
