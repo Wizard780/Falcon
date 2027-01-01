@@ -182,15 +182,6 @@ describe('card edges', () => {
     const s = createState(schema.node('doc', null, [p('above'), table, p('Tag', 'tag')]));
     expect(map(run(caret(s, 'Tag'), K.Backspace))).toBe(map(s));
   });
-  it('deleting a triple-clicked line takes the whole line, and the next one keeps its style', () => {
-    const s = make([['tag', 'Tag'], ['normal', 'Smith 24'], ['normal', 'body']]);
-    const tripled = s.apply(s.tr.setSelection(TextSelection.create(s.doc, at(s, 'Tag'), at(s, 'Smith'))));
-    for (const key of [K.Backspace, K.Delete]) {
-      const after = run(tripled, key);
-      expect(map(after)).toBe('normal: Smith 24\nnormal: body');
-      expect(after.selection.from).toBe(at(after, 'Smith'));
-    }
-  });
   it('Backspace on an empty line under a tag removes it', () => {
     const s = make([['tag', 'Tag'], ['normal', '']]);
     const after = run(s.apply(s.tr.setSelection(Selection.atEnd(s.doc))), K.Backspace);

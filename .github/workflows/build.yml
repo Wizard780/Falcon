@@ -29,6 +29,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npx tsc
+        if: matrix.shard == 2 # every shard typechecks the same files
       - run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # The card relay (relay/): its Worker under wrangler dev, driven by the app's own client crypto
@@ -47,7 +48,7 @@ jobs:
       - run: npm test
         working-directory: relay
 
-  # The installer and the packaged app's smoke test, then the editing mechanics compared with CardMirror's recorded
+  # The installer and the packaged app's smoke test alongside editing mechanics compared with CardMirror's recorded
   # behavior (tests/cardmirror), on each OS. One job, not two: each macOS job waits its own turn for a scarce runner.
   package:
     strategy:
@@ -95,6 +96,7 @@ jobs:
       # build is never released, so it skips that; builds of main, which releases come from, keep their timestamps.
       - run: npx electron-builder --dir --publish never ${MAC_IDENTITY:+"-c.mac.identity=$MAC_IDENTITY"} ${NO_TIMESTAMP:+"-c.mac.timestamp=none"}
         shell: bash
+        id: unpack
         env:
           NO_TIMESTAMP: ${{ github.event_name == 'pull_request' && '1' || '' }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -103,28 +105,44 @@ jobs:
           CSC_FOR_PULL_REQUEST: true
       # an unsealed signature makes macOS call the downloaded app "damaged"
       - name: Verify the Mac signature
+        id: signature
         if: runner.os == 'macOS'
         run: |
           codesign --verify --deep --strict --verbose=2 release/mac*/Falcon.app
           codesign -d -r- release/mac*/Falcon.app 2>&1 | tail -1
           # signed with the certificate: the keychain knows the app by it, not by this build's hash
           if [ -n "$MAC_IDENTITY" ]; then codesign -d -r- release/mac*/Falcon.app 2>&1 | grep -q 'certificate leaf'; fi
-      # Launch the packaged app (hidden window), type and format a card with the real keys, and check it, while the
-      # installer is made from that same app. Both only read it. Each keeps its own log, and either one failing fails the step.
-      - name: Smoke test the packaged app, and make its installer
+      # The browser download is keyed on Playwright's own version, so other package updates don't store another 0.3 GB copy
+      - uses: actions/cache@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          path: .playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/package.json') }}
+      # Parity only needs the web build. Run it even if packaging failed, and keep a good installer if parity fails.
+      - name: Packaged app smoke test, installer and browser parity
+        id: checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         env:
+          APP_READY: ${{ steps.unpack.outcome == 'success' && (runner.os != 'macOS' || steps.signature.outcome == 'success') }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: |
-          # a PR's installer is never released, so it skips the slow, tightest compression that main's gets
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then export ELECTRON_BUILDER_COMPRESSION_LEVEL=1; fi
-          if [ "$RUNNER_OS" = "Windows" ]; then app="release/win-unpacked"; exe="$app/Falcon.exe"; else app="$(ls -d release/mac*/Falcon.app)"; exe="$app/Contents/MacOS/Falcon"; fi
-          npx electron-builder --prepackaged "$app" --publish never > "$RUNNER_TEMP/installer.log" 2>&1 & installer=$!
-          smoke=0; FALCON_EXE="$exe" node scripts/electron-smoke.mjs || smoke=$?
-          made=0; wait "$installer" || made=$?
-          cat "$RUNNER_TEMP/installer.log"
-          echo "smoke test exit $smoke, installer exit $made"
-          [ "$smoke" -eq 0 ] && [ "$made" -eq 0 ]
+          (npx playwright install --only-shell chromium && node scripts/ci-parity.mjs) > "$RUNNER_TEMP/parity.log" 2>&1 & parity=$!
+          if [ "$APP_READY" = true ]; then
+            # Both processes only read the packaged app. Main keeps release compression.
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then export ELECTRON_BUILDER_COMPRESSION_LEVEL=1; fi
+            if [ "$RUNNER_OS" = Windows ]; then app="release/win-unpacked"; exe="$app/Falcon.exe"; else app="$(ls -d release/mac*/Falcon.app)"; exe="$app/Contents/MacOS/Falcon"; fi
+            npx electron-builder --prepackaged "$app" --publish never > "$RUNNER_TEMP/installer.log" 2>&1 & installer=$!
+            smoke=0; FALCON_EXE="$exe" node scripts/electron-smoke.mjs || smoke=$?
+            made=0; wait "$installer" || made=$?
+            cat "$RUNNER_TEMP/installer.log"
+            echo "smoke test exit $smoke, installer exit $made"
+            if (( smoke == 0 && made == 0 )); then echo "installer=ready" >> "$GITHUB_OUTPUT"; fi
+          fi
+          web=0; wait "$parity" || web=$?
+          cat "$RUNNER_TEMP/parity.log"
+          echo "browser parity exit $web"
+          [ "$APP_READY" = true ] && (( smoke == 0 && made == 0 && web == 0 ))
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -132,6 +150,7 @@ jobs:
           path: shots/electron-*.png
           retention-days: ${{ github.event_name == 'pull_request' && 14 || 90 }}
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.checks.outputs.installer == 'ready' }}
         with:
           name: falcon-${{ matrix.os }}
           compression-level: 0 # installers are already compressed
@@ -140,30 +159,3 @@ jobs:
             release/*.dmg
             release/*.exe
           if-no-files-found: error
-      # Last, so the installers are kept whatever it finds, and it runs even when the smoke test failed.
-      # The browser download is keyed on Playwright's own version, so other package updates don't store another 0.3 GB copy
-      - uses: actions/cache@v4
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        with:
-          path: .playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('node_modules/playwright-core/package.json') }}
-      - run: npx playwright install --only-shell chromium # headless is all these scripts launch
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-      - name: Keyboard and mouse parity with CardMirror
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: bash
-        run: |
-          # its own log, not this step's: the runner waits 5 s on a step whose output something still holds open
-          npx vite preview --port 5173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
-          npx wait-on tcp:5173
-          # side by side, each in its own browser; any one failing fails the step
-          node scripts/mouse.mjs falcon > "$RUNNER_TEMP/mouse.log" 2>&1 & mouse=$!
-          node scripts/paste-word.mjs > "$RUNNER_TEMP/paste.log" 2>&1 & paste=$!
-          node scripts/ime-link.mjs > "$RUNNER_TEMP/ime.log" 2>&1 & ime=$!
-          failed=0
-          node scripts/probe.mjs falcon | tail -40 || failed=1
-          wait "$mouse" || failed=1
-          wait "$paste" || failed=1
-          wait "$ime" || failed=1
-          cat "$RUNNER_TEMP/mouse.log" "$RUNNER_TEMP/paste.log" "$RUNNER_TEMP/ime.log"
-          exit "$failed"

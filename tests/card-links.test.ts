@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EditorState, TextSelection } from 'prosemirror-state';
 import { createState } from '../src/editor/editor';
 import { schema, type ParaStyle } from '../src/editor/schema';
@@ -99,17 +99,19 @@ describe('card links', () => {
     expect(refsIn(s.doc, para, s.doc.child(0).nodeSize + s.doc.child(1).nodeSize + 1)).toHaveLength(2);
   });
 
-  it('indexes a 15k-paragraph file fast enough to rebuild after an edit', () => {
-    const word = (n: number) => 'N' + [...String(n)].map((d) => 'abcdefghij'[+d]).join('');
-    const big: [ParaStyle, string][] = [];
-    for (let i = 0; i < 5000; i++) big.push(['tag', `Tag ${i}`], ['normal', `[[${word(i % 700)} ${10 + (i % 15)}]] (cite)`], ['normal', 'Body text that is read aloud.']);
-    const s = doc(big);
-    cardIndex(s.doc);
-    const edited = s.apply(s.tr.insertText('x', 3)).doc; // a new doc: paragraphs keep their nodes
-    const t0 = performance.now();
-    const idx = cardIndex(edited);
-    const ms = performance.now() - t0;
-    expect(idx.cards.size).toBe(2100); // 700 names × 15 years, as lcm(700, 15) pairs
-    expect(ms).toBeLessThan(25);
+  it('reuses unchanged citations and the name pattern when two cards switch places', () => {
+    const { doc: original } = doc([
+      ['tag', 'First'], ['normal', '[[Clare 23]]'],
+      ['tag', 'Second'], ['normal', '[[Smith 22]]'],
+    ]);
+    const before = cardIndex(original);
+    const read = vi.spyOn(original.child(1), 'forEach');
+    const moved = schema.node('doc', null, [2, 3, 0, 1].map((i) => original.child(i)));
+    const after = cardIndex(moved);
+
+    expect(after.cards.get('smith 22')?.[0].pos).toBe(0);
+    expect(after.cards.get('clare 23')?.[0].pos).toBeGreaterThan(0);
+    expect(read).not.toHaveBeenCalled();
+    expect(after.re).toBe(before.re);
   });
 });

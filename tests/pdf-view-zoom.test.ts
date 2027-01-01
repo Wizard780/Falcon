@@ -132,13 +132,17 @@ describe('PdfView zoom', () => {
   it('random zooms, scrolls and Finds: page boxes always at the zoom showing, as before; text too, near the window', async () => {
     let seed = 7;
     const rnd = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
-    for (let run = 0; run < 8; run++) {
+    const { LAZY_PAGES } = await import('../src/ui/PdfView');
+    pdf.n = N = LAZY_PAGES * 3;
+    const actions = new Set<number>();
+    for (let run = 0; run < 3; run++) {
       const v = await mount();
       await v.click('Find');
       const input = document.querySelector<HTMLInputElement>('.pv-find input')!;
       const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
       for (let step = 0; step < 14; step++) {
         const k = rnd(7);
+        actions.add(k);
         let found = 0;
         if (k === 0 || k === 1) await v.click('Zoom in');
         else if (k === 2) await v.click('Zoom out');
@@ -166,6 +170,7 @@ describe('PdfView zoom', () => {
       await cleanup();
       cleanup = async () => {};
     }
+    expect(actions.size).toBe(7);
   }, 30000);
 
   it('a short PDF stays on the old way: the column carries the zoom, no page has its own, nothing left for later', async () => {

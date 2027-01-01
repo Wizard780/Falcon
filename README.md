@@ -16,7 +16,7 @@ npm run dist             # build the installer for this OS (.dmg on Mac, .exe on
 In another git worktree, run `node scripts/worktree-deps.mjs` instead of `npm install`: on a Mac it copies the packages from a
 worktree that already has them, in seconds and without using the disk space again.
 
-CI (`.github/workflows/build.yml`) runs the tests, then builds the `.dmg` on macOS and the `.exe` on Windows.
+CI (`.github/workflows/build.yml`) runs the tests and builds the `.dmg` on macOS and the `.exe` on Windows.
 
 ## Install on a Mac
 
@@ -52,10 +52,14 @@ to whole words once it leaves the first word. Shift-click extends by the last un
 
 ## Tests and parity checks
 
+See [good tests and replaying seeds](tests/README.md) for regression examples and longer runs.
+
 ```sh
-npm test                                   # unit tests (formatting keys, card edges, docx round trip)
+npm test                                   # all Vitest files
+npm test --prefix relay                    # Worker integration tests, after npm ci --prefix relay
 FALCON_DOCX="a.docx:b.docx" npm test       # also round-trip real Verbatim files
-node scripts/probe.mjs falcon              # editing cases, diffed against CardMirror (needs its web build on :5301)
+node scripts/ci-parity.mjs                 # after npm run build and npx playwright install --only-shell chromium
+node scripts/probe.mjs falcon              # compare a running Falcon to recorded CardMirror results
 node scripts/mouse.mjs falcon              # mouse gestures (compare with `cm`)
 node scripts/side-by-side.mjs file.docx    # same file screenshotted in both apps
 node scripts/bigdoc.mjs file.docx          # open time and typing latency

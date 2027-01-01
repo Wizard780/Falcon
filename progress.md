@@ -27,14 +27,14 @@ CM is a reference only. Read its manual and run its behavior, but write Falcon's
 - Default body font is Calibri (Verbatim default), falling back to Carlito and Arial.
 
 ## Known differences from CM
-- F5 (Hat) and Alt-F8 (copy previous cite): CM's web build can't use these keys in the browser, so the probe
-  shows a difference. Falcon does what CM's manual describes.
+- CM's web build can't receive F5 (Hat) or Alt-F8 (copy previous cite). Falcon checks these shortcuts
+  directly in the browser probe and in `tests/commands.test.ts` and `tests/settings.test.ts`.
 - Card numbering, comments, multi-doc workspace, collab, AI, and installer signing aren't built yet.
 - Native drag-and-drop of selected text is off (CM's page drag also needs Mod-Shift-Alt).
 
 ## Stages (results)
 - [x] scaffold: Vite + React + ProseMirror + Electron
-- [x] schema + commands + keymap: probe 48/50 cases match CM (the 2 left are the CM web-key limits above)
+- [x] schema + commands + keymap: all 51 comparable probes match CM
 - [x] chrome: two-row toolbar with style previews, docked outline (levels 1–4, counts), status bar with read times
 - [x] mouse selection: all 8 gestures in scripts/mouse.mjs match CM exactly
 - [x] docx import/export: 6 real Verbatim files (up to 17 MB, 10.8k paragraphs) round-trip exactly; python-docx reads the export

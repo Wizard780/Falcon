@@ -310,11 +310,8 @@ describe('DH-5 & DH-9: HistoryManager base invalidation, rekey alignment, and cl
     mgr.flushJournal(1);
     expect(journalCalls.some((c) => c.docKey === newKey)).toBe(false);
 
-    // Let rekey finish and idle callback complete
     rekeyGate.resolve({ ok: true, merged: 1 });
-    await tick(80);
-
-    expect(mgr.getDocKey(1, savedInfo)).toBe(newKey);
+    await expect.poll(() => mgr.getDocKey(1, savedInfo)).toBe(newKey);
     const listed = await store.list(newKey);
     expect(listed.versions.length).toBeGreaterThanOrEqual(1);
   });

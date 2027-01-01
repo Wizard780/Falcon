@@ -250,9 +250,8 @@ describe('UI-7: CommandCenter blocks aria-disabled entries and Read mode disallo
 
     // Open Command Center and try blocked app command "New Document"
     await app.press(' ', { ctrlKey: true, shiftKey: true }, 50);
-    await app.fill(document.querySelector('.cc-input'), 'c New Document', 50);
-    const row = document.querySelector<HTMLElement>('.cc-row[aria-selected="true"]');
-    expect(row?.getAttribute('aria-disabled')).toBe('true');
+    await app.fill(document.querySelector('.cc-input'), 'c New Document', 0);
+    await expect.poll(() => document.querySelector('.cc-row[aria-selected="true"]')?.getAttribute('aria-disabled')).toBe('true');
 
     const tabsBefore = app.tabs();
     await app.act(() => {

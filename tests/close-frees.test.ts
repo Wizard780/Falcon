@@ -20,7 +20,7 @@ it('closed files let go of their documents without another file being opened', a
   const app = await mountApp({ openFile: async () => { const i = next++; return { name: `${names[i]}.docx`, path: `/${names[i]}.docx`, data: bytes[i] }; } });
   const held: WeakRef<object>[] = [];
   for (const n of names) {
-    await app.menu('open', 200);
+    await app.menu('open');
     expect(app.text()).toBe(`${n} tag`);
     held.push(new WeakRef(app.view().state.doc)); // the tab list keeps this once another file is in front
   }
@@ -39,7 +39,7 @@ it('the editor lets go of the document it was made with once that file is gone',
   const bytes = await docxBytes('One tag');
   const app = await mountApp({ openFile: async () => ({ name: 'One.docx', path: '/One.docx', data: bytes }) });
   const blank = new WeakRef(app.view().state); // the state the editor was made with
-  await app.menu('open', 200);
+  await app.menu('open');
   expect([app.tabs(), app.text()]).toEqual([['One'], 'One tag']);
   expect(await collected(blank)).toBe(true);
 });
@@ -64,7 +64,7 @@ const shiftClick = (app: App, name: string) => app.act(() => { app.tab(name)!.di
 
 it('closing the last file lets go of it', async () => {
   const app = await mountApp(await opener(['One']));
-  await app.menu('open', 200);
+  await app.menu('open');
   const one = new WeakRef(app.view().state.doc);
   await app.menu('close');
   expect([app.tabs(), app.text()]).toEqual([['Untitled'], '']);
@@ -73,8 +73,8 @@ it('closing the last file lets go of it', async () => {
 
 it('an edited file closed without saving lets go of its document, undo history and find', async () => {
   const app = await mountApp(await opener(['One', 'Two']));
-  await app.menu('open', 200);
-  await app.menu('open', 200);
+  await app.menu('open');
+  await app.menu('open');
   await app.type('x');
   await app.act(() => { dispatchEvent(new Event('falcon-find')); });
   await app.fill(app.el.querySelector('.findbar input'), 'tag', 300);
@@ -89,7 +89,7 @@ it('an edited file closed without saving lets go of its document, undo history a
 
 it('a joined file that closes lets go of its document and its editor', async () => {
   const app = await mountApp(await opener(['One', 'Two', 'Three']));
-  for (let i = 0; i < 3; i++) await app.menu('open', 200);
+  for (let i = 0; i < 3; i++) await app.menu('open');
   await shiftClick(app, 'One');
   expect(app.el.querySelectorAll('.split .pane').length).toBe(2);
   expect(app.text()).toBe('One tag'); // the file shift-clicked in has focus
@@ -105,11 +105,11 @@ it('a joined file that closes lets go of its document and its editor', async () 
 it('a big file the desktop app backed up to its recovery file lets go of it, and of its backup bytes, once closed', async () => {
   const big = Array.from({ length: 450 }, (_, i) => `Card ${i} ${'warrant '.repeat(125)}`); // past browser storage: the recovery file holds it
   const app = await mountApp(await opener(['Big', 'Two'], big));
-  await app.menu('open', 300);
+  await app.menu('open');
   await app.type('EDIT ');
   await app.act(() => {}, 1200); // the backup runs 800 ms after typing stops
   const doc = new WeakRef(app.view().state.doc), block = new WeakRef(app.view().state.doc.child(5));
-  await app.menu('open', 200);
+  await app.menu('open');
   await app.click(app.tab('Big'));
   await app.menu('close');
   await app.click(closeAnyway());
@@ -122,11 +122,11 @@ it('a big file the desktop app backed up to its recovery file lets go of it, and
 it('a closed file opened again comes back whole, as a tab of its own', async () => {
   const bytes = await docxBytes('One tag', 'Second line');
   const app = await mountApp({ openFile: async () => ({ name: 'One.docx', path: '/One.docx', data: bytes }) });
-  await app.menu('open', 200);
+  await app.menu('open');
   await app.menu('new');
   await app.click(app.tab('One'));
   await app.menu('close');
   expect(app.tabs()).toEqual(['Untitled']);
-  await app.menu('open', 200);
+  await app.menu('open');
   expect([app.tabs(), app.text()]).toEqual([['One'], 'One tagSecond line']); // the untouched blank makes way, as on any open
 });

@@ -5,9 +5,12 @@ const url = which === 'cm' ? 'http://localhost:5301/' : (process.env.FALCON_URL 
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const b = await chromium.launch();
 const p = await b.newPage({ viewport: { width: 1400, height: 900 } });
-await p.goto(url); await p.waitForTimeout(1500);
-if (which === 'cm') { await p.keyboard.press('Escape'); await p.getByText('New document', { exact: true }).first().click(); await p.waitForTimeout(1000); }
-else { await p.keyboard.press('Escape'); await p.waitForTimeout(400); } // close Home
+await p.goto(url);
+if (which === 'cm') { await p.waitForTimeout(1500); await p.keyboard.press('Escape'); await p.getByText('New document', { exact: true }).first().click(); await p.waitForTimeout(1000); }
+else {
+  await p.waitForSelector('.ProseMirror', { state: 'attached' });
+  await p.keyboard.press('Escape');
+}
 await p.locator('.ProseMirror').first().click();
 await p.keyboard.press(`${MOD}+a`); await p.keyboard.press('Backspace');
 await p.keyboard.type('The rapid expansion of artificial intelligence workloads has pushed utilities to their limits.');
@@ -60,11 +63,11 @@ console.log(JSON.stringify(out, null, 1));
 if (which !== 'cm') {
   const fs = await import('node:fs');
   const cm = JSON.parse(fs.readFileSync('tests/cardmirror/mouse.json', 'utf8'));
-  const diffs = Object.keys(cm).filter((k) => cm[k] !== out[k]);
+  const keys = new Set([...Object.keys(cm), ...Object.keys(out)]);
+  const diffs = [...keys].filter((k) => cm[k] !== out[k]);
   console.log(diffs.length ? `MOUSE DIFFERS from CardMirror: ${diffs.join(', ')}` : `mouse: all ${Object.keys(cm).length} gestures match CardMirror`);
   if (diffs.length) process.exitCode = 1;
 }
-// Printed last: CI shows only the final line.
 const bad = Object.entries(edge).filter(([, [got, want]]) => got !== want).map(([k, [got, want]]) => `${k} got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 console.log(bad.length ? `MOUSE EDGE WRONG: ${bad.join('; ')}` : `mouse edge: all ${Object.keys(edge).length} edge gestures ok`);
 if (bad.length) process.exitCode = 1;

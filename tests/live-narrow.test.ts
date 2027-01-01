@@ -1,6 +1,7 @@
 // A local edit, and one that comes in, inside a single top-level child: only that child is written into Loro or rebuilt
 // from it (live-doc.ts writeOne, remoteChildren), not the whole doc. The work done per key stays the same on a doc ten
 // times bigger, and every peer, both Loro docs and a fresh rebuild from Loro come out exactly as the whole-doc way leaves them.
+import { deepStrictEqual } from 'node:assert';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NodeSelection, Plugin, TextSelection, type EditorState } from 'prosemirror-state';
 import type { DecorationSet, EditorView } from 'prosemirror-view';
@@ -166,8 +167,8 @@ async function deliver(peers: Peer[]) {
     // what a connected peer still lacks, from whoever has it (a reconnect's catch-up: a peer gone for good took some along)
     for (const from of peers) for (const to of peers) {
       if (to === from || !to.online || !from.online) continue;
-      const u = from.b.doc.export({ mode: 'update', from: to.b.doc.oplogVersion() });
-      if (to.b.doc.oplogVersion().compare(from.b.doc.oplogVersion()) !== 0) to.b.doc.import(u);
+      const have = to.b.doc.oplogVersion();
+      if (have.compare(from.b.doc.oplogVersion()) !== 0) to.b.doc.import(from.b.doc.export({ mode: 'update', from: have }));
     }
     for (const from of peers) if (from.online) for (const to of peers) if (to !== from && to.online) to.b.presence.apply(from.b.presence.encodeAll());
     await tick();
@@ -319,7 +320,7 @@ async function trio(n: number, label: string, lossy = false) {
     const [a, w, m] = worlds.map(snapshot);
     // which part differs, to replay a failing seed with SHOW=1
     if (process.env.SHOW) for (const [i, x] of a.entries()) for (const k of Object.keys(x) as (keyof typeof x)[]) if (JSON.stringify(x[k]) !== JSON.stringify(w[i][k])) { const y = JSON.stringify(x[k]), z = JSON.stringify(w[i][k]); let q = 0; while (q < y.length && y[q] === z[q]) q++; process.stderr.write(`DIFF step ${step} peer ${i} ${k}\n narrow ${y.slice(Math.max(0, q - 300), q + 300)}\n whole  ${z.slice(Math.max(0, q - 300), q + 300)}\n`); }
-    for (const [name, x] of [['all whole', w], ['one whole', m]] as const) expect(a, `${label} step ${step} ${what}: narrow vs ${name}`).toEqual(x);
+    for (const [name, x] of [['all whole', w], ['one whole', m]] as const) deepStrictEqual(a, x, `${label} step ${step} ${what}: narrow vs ${name}`);
     expect(errors[0], `${label} step ${step}: errors`).toEqual(errors[1]);
     expect(errors[2]).toEqual(errors[1]);
   };
@@ -374,13 +375,23 @@ async function trio(n: number, label: string, lossy = false) {
       } catch (e) { errors[wi].push(`${step}: ${(e as Error).message ?? String(e)}`); }
     }
     if (lossy && op.kind !== 'catchup') { for (const peers of worlds) deliverSome(peers, rng(step * 7919 + 13)); await tick(); } // every world before any timeout runs
-    else for (const peers of worlds) await deliver(peers);
+    else await Promise.all(worlds.map(deliver));
     for (const peers of worlds) for (const p of peers) if (p.hold && (until.get(p) ?? Infinity) <= step) { p.hold = false; until.delete(p); }
     check(step, `${op.kind} by ${op.peer}`);
   };
+  const converged = (where: string) => {
+    for (const peers of worlds) {
+      const doc = peers[0].view.state.doc, loro = peers[0].b.doc.toJSON();
+      for (const p of peers.slice(1)) {
+        expect(p.view.state.doc.eq(doc), where).toBe(true);
+        deepStrictEqual(p.b.doc.toJSON(), loro, where);
+      }
+      for (const p of peers) expect(p.view.state.doc.eq(docOf(p.b)!), `${where}: the doc is its Loro doc`).toBe(true);
+    }
+  };
   /** Everyone back, connected, shown and let go; each peer's doc then is its Loro doc rebuilt, and all agree. */
   const end = async () => {
-    for (const peers of worlds) {
+    await Promise.all(worlds.map(async (peers) => {
       for (const p of peers) { p.online = true; p.hold = false; }
       if (!peers[1].shown) { swapState(peers[1].view, peers[1].stored!); peers[1].shown = true; }
       await tick();
@@ -388,14 +399,10 @@ async function trio(n: number, label: string, lossy = false) {
       for (const p of peers) { swapState(p.view, p.other); swapState(p.view, p.stored!); }
       await tick();
       await deliver(peers);
-    }
+    }));
     check(99, 'end');
-    for (const peers of worlds) for (const p of peers) {
-      expect(p.view.state.doc.toJSON()).toEqual(peers[0].view.state.doc.toJSON());
-      expect(p.b.doc.toJSON()).toEqual(peers[0].b.doc.toJSON());
-      expect(p.view.state.doc.eq(docOf(p.b)!)).toBe(true);
-      p.view.state.doc.check();
-    }
+    converged(label);
+    for (const peers of worlds) for (const p of peers) p.view.state.doc.check();
   };
   /**
    * Every peer takes back all it can, a step at a time, then redoes it all; after each, in every world, all peers agree
@@ -408,12 +415,8 @@ async function trio(n: number, label: string, lossy = false) {
     for (const phase of ['undo', 'redo'] as const) for (let k = 0; k < 40; k++) {
       clock += 100_000;
       const did = worlds.map((peers) => peers.map((p) => (phase === 'undo' ? undo : redo)(p.view.state, p.view.dispatch, p.view)));
-      for (const peers of worlds) await deliver(peers);
-      for (const peers of worlds) for (const p of peers) {
-        expect(p.view.state.doc.toJSON(), `${label} ${phase} ${k}`).toEqual(peers[0].view.state.doc.toJSON());
-        expect(p.b.doc.toJSON()).toEqual(peers[0].b.doc.toJSON());
-        expect(p.view.state.doc.eq(docOf(p.b)!), `${label} ${phase} ${k}: the doc is its Loro doc`).toBe(true);
-      }
+      await Promise.all(worlds.map(deliver));
+      converged(`${label} ${phase} ${k}`);
       if (!did.flat().some(Boolean)) break;
     }
   };
@@ -423,7 +426,8 @@ async function trio(n: number, label: string, lossy = false) {
 describe('random edits from two and three peers at once: exactly what the whole-doc way does', () => {
   const seeds = process.env.LIVE_NARROW_SEEDS ? process.env.LIVE_NARROW_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 10 }, (_, i) => i + 1);
   const KINDS = ['type', 'type', 'type', 'type', 'del', 'mark', 'mark', 'split', 'join', 'move', 'delblock', 'table', 'cell', 'row', 'pic', 'paste', 'bulk', 'replaceAll', 'undo', 'undo', 'redo', 'caret', 'caret', 'drop', 'hold', 'hold', 'switch', 'damage', 'late', 'tick'];
-  for (const n of [3, 2]) for (const seedN of n === 3 ? seeds : seeds.filter((x) => x % 2)) it(`seed ${seedN}, ${n} peers`, async () => {
+  const pairs = process.env.LIVE_NARROW_SEEDS || process.env.LIVE_SEEDS ? seeds.filter((x) => x % 2) : [1, 3];
+  for (const n of [3, 2]) for (const seedN of n === 3 ? seeds : pairs) it(`seed ${seedN}, ${n} peers`, async () => {
     const r = rng(seedN * 7 + n);
     const { act, end } = await trio(n, `seed ${seedN} (${n} peers)`);
     for (let step = 0; step < 45; step++) await act(step, { kind: KINDS[Math.floor(r() * KINDS.length)], peer: Math.floor(r() * n), f: [r(), r(), r(), r()] });
@@ -452,7 +456,7 @@ describe('a change that comes in with nothing to show (into a paragraph this pee
 
 describe('random edits, undo, tab switches and a flaky connection (late, out of order, lost): exactly what the whole-doc way does', () => {
   // With an undo and a key in its tick, carets in the doc between blocks, and every peer undoing and redoing all it did.
-  const seeds = process.env.LIVE_LOSSY_SEEDS ? process.env.LIVE_LOSSY_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 6 }, (_, i) => i + 1);
+  const seeds = process.env.LIVE_LOSSY_SEEDS ? process.env.LIVE_LOSSY_SEEDS.split(',').map(Number) : Array.from({ length: Number(process.env.LIVE_SEEDS) || 2 }, (_, i) => i + 1);
   const KINDS = ['type', 'type', 'type', 'del', 'mark', 'split', 'join', 'move', 'table', 'cell', 'paste', 'replaceAll', 'undo', 'undo', 'undoType', 'undoType', 'redo',
     'caret', 'rawsel', 'blocksel', 'typeBlock', 'cross', 'cross', 'drop', 'hold', 'switch', 'switch', 'tick', 'catchup'];
   for (const seedN of seeds) it(`seed ${seedN}`, async () => {

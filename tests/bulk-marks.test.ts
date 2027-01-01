@@ -371,7 +371,8 @@ describe('every converted command does what it did on the library\'s steps', () 
 
   it('random docs, whole and split selections, with each formatting setting both ways', () => {
     let fewer = 0;
-    for (let seed = 1; seed <= 60; seed++) {
+    // The three preference cycles below repeat every 30 seeds (2 × 3 × 5).
+    for (let seed = 1; seed <= 30; seed++) {
       const r = rng(seed * 7919), doc = randomDoc(r, 12 + r(12)), size = doc.content.size;
       const near = (p: number) => { const $p = doc.resolve(p); return $p.parent.isTextblock ? p : TextSelection.near($p).from; };
       const kind = r(3);

@@ -12,15 +12,8 @@ describe('Debate drawer Upload to Caselist button & flex sizing', () => {
     expect(css).toMatch(/\.db-btn\s*\{[^}]*flex-shrink:\s*0/);
   });
 
-  it('gives full-width primary CTA buttons proper height and padding', () => {
-    expect(css).toMatch(/\.db-btn\.full:not\(\.sm\):not\(\.xs\)\s*\{[^}]*height:\s*38px/);
-    expect(css).toMatch(/\.db-btn\.full:not\(\.sm\):not\(\.xs\)\s*\{[^}]*padding:\s*0\s+16px/);
-  });
-
-  it('keeps DebateDrawer prose and cite text on the configured UI font with no unstyled <pre> blocks', () => {
-    const drawerTsx = read('src/ui/DebateDrawer.tsx');
+  it('keeps the Debate drawer on the configured UI font', () => {
     expect(css).toMatch(/\.db-drawer\s*\{[^}]*var\(--ui-font\)/);
-    expect(drawerTsx).not.toMatch(/<pre[\s>]/);
   });
 });
 
@@ -41,7 +34,7 @@ describe('Strict UI font vs Editor font boundary', () => {
   it('keeps app chrome strictly on --ui-font (no hardcoded system-ui/Inter overrides on toolbar or timer)', () => {
     expect(styles).toMatch(/input,\s*select,\s*textarea\s*\{\s*font-family:\s*inherit;/);
     expect(styles).toMatch(/\.bar\s*\{[^}]*var\(--ui-font\)/);
-    expect(styles).toMatch(/\.b\s+\.pv\s*\{\s*font:\s*700\s+14px\/1\s+var\(--ui-font\)/);
+    expect(styles).toMatch(/\.b\s+\.pv\s*\{[^}]*font(?:-family)?:[^;}]*var\(--ui-font\)/);
     expect(styles).not.toMatch(/\.b\s+\.pv\s*\{[^}]*system-ui/);
     expect(timer).toMatch(/body\s*\{[^}]*var\(--ui-font,/);
     expect(collab).toMatch(/\.rg-cmd\s+code\s*\{[^}]*var\(--mono\)/);

@@ -2,7 +2,7 @@
 // WebSocket by Falcon's real client crypto (src/collab). Run: npm test (from relay/).
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,24 +15,29 @@ const servers = [];
 
 async function startRelay(vars = {}, cwd = here) {
   const persist = mkdtempSync(join(tmpdir(), 'falcon-relay-'));
-  const port = 18000 + Math.floor(Math.random() * 2000);
-  // inspector port 0: any free one. Two relays starting together would both pick the default, and one would exit
-  const args = ['wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0', '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
+  // Let the OS assign both ports. Only this child can announce which relay is ready.
+  const args = ['dev', '--ip', '127.0.0.1', '--port', '0', '--inspector-port', '0', '--persist-to', persist, '--log-level', 'warn', '--show-interactive-dev-session=false',
     ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
-  const proc = spawn('npx', args, { cwd, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const proc = fork(new URL(import.meta.resolve('wrangler')), args, {
+    cwd, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, silent: true, detached: true,
+  });
+  servers.push({ persist, proc });
   let log = '';
   proc.stdout.on('data', (d) => { log += d; });
   proc.stderr.on('data', (d) => { log += d; });
-  const url = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 120; i++) {
-    try { const r = await fetch(`${url}/nope`); if (r.status === 404) break; } catch { /* not up yet */ }
-    if (proc.exitCode !== null) throw new Error(`wrangler dev exited:\n${log}`);
-    await new Promise((r) => setTimeout(r, 500));
-    if (i === 119) throw new Error(`wrangler dev never came up:\n${log}`);
-  }
-  const s = { url, persist, proc, log: () => log };
-  servers.push(s);
-  return s;
+  const port = await new Promise((resolve, reject) => {
+    const fail = (reason) => { clearTimeout(timer); reject(new Error(`wrangler dev ${reason}:\n${log}`)); };
+    const timer = setTimeout(() => fail('never came up'), 60_000);
+    proc.once('error', fail);
+    proc.once('exit', (code) => fail(`exited (${code})`));
+    proc.on('message', (msg) => {
+      const info = JSON.parse(msg);
+      if (info.event !== 'DEV_SERVER_READY') return;
+      clearTimeout(timer);
+      resolve(info.port);
+    });
+  });
+  return { url: `http://127.0.0.1:${port}`, persist };
 }
 /** Folders a test made for a relay to run from: removed only once that relay is stopped (wrangler run from a folder that's gone doesn't stop). */
 const dirs = [];
@@ -392,7 +397,12 @@ const delta = (a, b) => Object.fromEntries(['requests', 'objects', 'rows', 'msgs
 
 describe('usage', { concurrency: 1 }, () => {
   let metered;
-  before(async () => { metered = await startRelay({ METER_TEST: 'on' }); });
+  before(async () => {
+    // A day's counters reset at UTC midnight. The hibernation check alone spans 20 seconds.
+    const untilMidnight = 86_400_000 - Date.now() % 86_400_000;
+    if (untilMidnight < 60_000) await wait(untilMidnight);
+    metered = await startRelay({ METER_TEST: 'on' });
+  });
 
   test('GET /v1/usage answers the raw tallies for today (UTC), and nothing else', async () => {
     const u = await usage(metered.url);

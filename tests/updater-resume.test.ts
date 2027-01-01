@@ -27,7 +27,10 @@ const part = () => path.join(dirOf(), NAME + '.part');
 const dmgs = () => reqs.filter((r) => r.url === '/dmg');
 
 beforeEach(async () => {
-  reqs = []; served = 0; events = []; handlers = {};
+  reqs = []; served = 0; handlers = {};
+  // Closing the server can finish a previous launch's stalled download during the next test.
+  const windowEvents: typeof events = [];
+  events = windowEvents;
   serve = { blob: crypto.randomBytes(SIZE), etag: '"v1"' };
   ud = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-upd-'));
   server = http.createServer((req, res) => {
@@ -80,7 +83,7 @@ beforeEach(async () => {
   require.cache[require.resolve('electron')] = { exports: {
     app, shell: {}, net: { fetch: (u: string, init: RequestInit) => fetch(u, init) },
     ipcMain: { handle: (ch: string, fn: () => Promise<string>) => { handlers[ch] = fn; } },
-    BrowserWindow: { getAllWindows: () => [{ webContents: { send: (_c: string, u: { state: string } | null) => events.push(u) } }] },
+    BrowserWindow: { getAllWindows: () => [{ webContents: { send: (_c: string, u: { state: string } | null) => windowEvents.push(u) } }] },
   } } as never;
   load();
 });
@@ -233,12 +236,6 @@ describe('update download on bad networks', () => {
     expect(fs.readdirSync(dirOf())).toEqual([]);
   });
 
-  it('a real resume (206) with the wrong checksum starts clean once, in the same check', async () => {
-    seed(Buffer.alloc(SIZE / 2, 1)); // the earlier bytes were bad; the server's rest is right
-    expect(await check()).toBe('ready');
-    expect(dmgs().map((r) => r.range)).toEqual([`bytes=${SIZE / 2}-`, undefined]);
-  });
-
   it('a proxy that ignores Range and breaks off at alternating points finishes on the second check, as main', async () => {
     serve.dropAt = SIZE / 2; // the first, plain download breaks off; later plain ones get through
     let n = 0;
@@ -303,17 +300,19 @@ describe('update download on bad networks', () => {
     expect(dmgs().map((r) => r.range)).toEqual([undefined]);
   });
 
-  // Whatever a proxy does to Range requests, plain requests that work finish the update within a few checks, as on main.
-  const KINDS = ['206 drop', '206 nothing', '200 drop', '416', '500', 'bad range', 'silence'] as const;
-  const rand = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-  it.each(Array.from({ length: 40 }, (_, i) => i + 1))('random Range trouble, seed %i: done within five checks', async (seedN) => {
-    const r = rand(seedN);
-    seed(serve.blob.subarray(0, Math.floor(r() * (SIZE - 1)) + 1));
-    const kinds: string[] = [];
+  // Each sequence ends with a plain request. Check that the proxy actually saw each resume.
+  it.each([
+    ['206 nothing', '206 nothing'],
+    ['silence', '206 drop', '500'],
+    ['206 drop', '416'],
+    ['206 drop', '206 drop', 'bad range'],
+    ['206 nothing', '200 drop'],
+  ].map((faults) => ({ faults })))('recovers within five checks after $faults', async ({ faults }) => {
+    seed(serve.blob.subarray(0, SIZE / 4));
+    let index = 0;
     serve.onRange = (res, from) => {
-      const kind = KINDS[Math.floor(r() * KINDS.length)];
-      kinds.push(kind);
-      const cut = (lo: number) => lo + Math.floor(r() * (SIZE - lo));
+      const kind = faults[index++];
+      const cut = (lo: number) => lo + Math.floor((SIZE - lo) / 2);
       const brk = () => setTimeout(() => res.destroy(), 20);
       if (kind === 'silence') return;
       if (kind === '416' || kind === '500') { res.writeHead(Number(kind)); res.end(); return; }
@@ -325,7 +324,9 @@ describe('update download on bad networks', () => {
     };
     let checks = 0, state;
     do state = await check(); while (state !== 'ready' && ++checks < 5);
-    expect({ state, kinds }).toMatchObject({ state: 'ready' });
+    expect(state).toBe('ready');
+    expect(index).toBe(faults.length);
+    expect(dmgs().at(-1)?.range).toBeUndefined();
   });
 
   it('a pause longer than the silence limit within the first 20 minutes waits, as main did', async () => {

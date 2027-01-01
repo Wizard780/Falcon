@@ -1,6 +1,6 @@
 // Search blocks: a file row's Enter asks open or search its blocks; inside, the file's headings insert into the open doc.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { freshStorage, mountApp, tick, unmountAll } from './app-harness';
+import { freshStorage, mountApp, unmountAll } from './app-harness';
 import type { ParaStyle } from '../src/editor/schema';
 
 const FILE = '/Users/me/Debate/K Backfile.docx';
@@ -71,6 +71,7 @@ describe('Search blocks', () => {
     await openCc(app, 'f backfile');
     await key(app, 'Enter');
     await key(app, 'Enter');
+    await expect.poll(current).toBe('Pluralism');
     await app.fill(input(), 's subs');
     expect(current()).toBe('Subs tag');
     await key(app, 'Enter');
@@ -105,16 +106,15 @@ describe('Search blocks', () => {
     const app = await mountApp(bridge());
     await openCc(app, 'f backfile');
     await key(app, 'Enter', { ctrlKey: true });
-    await tick(100);
+    await expect.poll(app.tabs).toContain('K Backfile');
     expect(cc()).toBeNull();
-    expect(app.tabs()).toContain('K Backfile');
   });
 
   it('reads an open file from its tab, unsaved edits and all', async () => {
     const app = await mountApp(bridge());
     await openCc(app, 'f backfile');
     await key(app, 'Enter', { ctrlKey: true });
-    await tick(100);
+    await expect.poll(app.tabs).toContain('K Backfile');
     reads.length = 0;
     await app.type('Edited ');
     await app.menu('new');
