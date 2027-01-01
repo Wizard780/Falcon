@@ -6,6 +6,7 @@ import { clipboardHTML, clipboardText } from '../clipboard-styles';
  * Resolves true once the copy has landed, so Cut can remove the original only then.
  */
 export async function copySlice(slice: Slice): Promise<boolean> {
+  if (!slice.size) return false; // the clipboard keeps what it had
   const html = clipboardHTML(slice.content);
   const text = clipboardText(slice.content, '\n');
   // a copy event we fill ourselves: works from any key or click, with no permission prompt

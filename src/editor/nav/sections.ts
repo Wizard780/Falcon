@@ -68,10 +68,10 @@ function sectionNodes(doc: PMNode, s: Section) {
 export function sectionsContent(doc: PMNode, secs: Section[]): Fragment {
   return Fragment.from(secs.flatMap(s => sectionNodes(doc, s)));
 }
-/** What copying these headings takes: everything under them, or when `reading`, what read mode shows of it. */
+/** What copying these headings takes: everything under them, or when `reading`, what read mode shows of it (nothing, if that has no words). */
 export const sectionsSlice = (doc: PMNode, heads: number[], reading = false) => {
-  const secs = topSections(doc, heads);
-  return new Slice(reading ? readCopy(doc, secs) : sectionsContent(doc, secs), 0, 0);
+  const secs = topSections(doc, heads), took = reading ? readCopy(doc, secs) : sectionsContent(doc, secs);
+  return reading && !took.textBetween(0, took.size) ? Slice.empty : new Slice(took, 0, 0);
 };
 
 /** Cut adjacent sections in a single native delete, working backwards. Never cut

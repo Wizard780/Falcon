@@ -388,6 +388,13 @@ describe('copying in Read mode', () => {
       expect(title).toBe('Heading');
       expect(flash).toHaveBeenLastCalledWith("Copied the heading and what's read under it");
       expect(fromCommands()).toBe(read);
+      const w = open(schema.node('doc', null, [p('block'), p('normal', 'nobody reads this')]));
+      const empty = () => { got = null; commandOf('copySection')!(w.state, w.dispatch, w); return got; };
+      choose(w, TextSelection.create(w.state.doc, 1));
+      expect(empty(), 'no words read there: the clipboard keeps what it had').toBeNull();
+      toggleRead(w.state, w.dispatch, w);
+      w.dispatch(w.state.tr.delete(2, w.state.doc.content.size));
+      expect(empty(), 'outside Read mode an empty heading copies as ever, so Cut can take it').not.toBeNull();
     } finally {
       await act(async () => { outline.unmount(); });
       Reflect.deleteProperty(document, 'execCommand');
