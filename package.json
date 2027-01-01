@@ -1,6 +1,6 @@
 {
   "name": "falcon",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "description": "Falcon: a debate evidence editor",
   "main": "electron/main.cjs",
   "scripts": {
@@ -73,7 +73,13 @@
       "!node_modules/@anthropic-ai/sdk/**/*.mjs"
     ],
     "extraResources": [
-      { "from": "node_modules", "to": "font-licenses", "filter": ["@fontsource*/*/LICENSE"] }
+      {
+        "from": "node_modules",
+        "to": "font-licenses",
+        "filter": [
+          "@fontsource*/*/LICENSE"
+        ]
+      }
     ],
     "directories": {
       "output": "release"
