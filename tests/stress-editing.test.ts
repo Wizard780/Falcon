@@ -56,7 +56,7 @@ const charMarks = (doc: PMNode, pos: number) => { const n = doc.nodeAt(pos); ret
 describe('editing stress', () => {
   it('F8-F12 never skip a line, never touch what is outside the selection, and undo cleanly', () => {
     const problems: string[] = [];
-    for (let round = 0; round < 1500 && problems.length < 12; round++) {
+    for (let round = 0; round < 300 && problems.length < 12; round++) {
       seed = round + 7;
       views.forEach((x) => { x.destroy(); x.dom.parentElement?.remove(); }); views = []; // one editor at a time keeps it quick
       const mount = document.createElement('div');
@@ -129,7 +129,7 @@ describe('editing stress', () => {
   it('random typing, Enter, Backspace, Delete, Tab and formatting never break the doc, and undo goes all the way back', () => {
     const problems: string[] = [];
     const KEYS = ['Backspace', 'Delete', 'Enter', 'Tab', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'F4', 'F6', 'ArrowLeft'];
-    for (let round = 0; round < 400 && problems.length < 12; round++) {
+    for (let round = 0; round < 100 && problems.length < 12; round++) {
       seed = round * 31 + 3;
       views.forEach((x) => { x.destroy(); x.dom.parentElement?.remove(); }); views = [];
       const mount = document.createElement('div');

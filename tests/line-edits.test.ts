@@ -57,8 +57,9 @@ describe('typing over whole lines', () => {
 describe('deleting whole lines', () => {
   it('Backspace and Delete take the line, not just its text', () => {
     const s = card();
-    for (const k of [K.Backspace, K.Delete]) {
-      const after = run(pick(s, at(s, 'Tag'), at(s, 'Tag', 3)), k);
+    // Either the tag's text alone or a triple-click selection ending at the next line.
+    for (const to of [at(s, 'Tag', 3), at(s, 'Smith')]) for (const k of [K.Backspace, K.Delete]) {
+      const after = run(pick(s, at(s, 'Tag'), to), k);
       expect(map(after)).toBe('normal: Smith 24\nnormal: body');
       expect(after.selection.from).toBe(at(after, 'Smith'));
     }

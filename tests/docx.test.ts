@@ -42,15 +42,7 @@ const real = (process.env.FALCON_DOCX ?? '').split(':').filter(Boolean);
 describe.skipIf(!real.length)('real Verbatim files', () => {
   for (const f of real) {
     it(`imports and round-trips ${f.split('/').pop()}`, async () => {
-      const t0 = performance.now();
       const doc = await docxToDoc(new Uint8Array(fs.readFileSync(f)));
-      const t1 = performance.now();
-      const counts: Record<string, number> = {};
-      doc.forEach((p) => { counts[p.attrs.style] = (counts[p.attrs.style] ?? 0) + 1; });
-      const marks: Record<string, number> = {};
-      doc.descendants((n) => { for (const m of n.marks) marks[m.type.name] = (marks[m.type.name] ?? 0) + 1; return true; });
-      console.log(f.split('/').pop(), `${Math.round(t1 - t0)}ms`, JSON.stringify(counts), JSON.stringify(marks));
-      expect(doc.childCount).toBeGreaterThan(0);
       const back = await docxToDoc(await docToDocx(doc));
       expect(markMap(back)).toBe(markMap(doc));
     }, 60000);

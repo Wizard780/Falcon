@@ -311,9 +311,7 @@ describe('EC-4: flushOpens does not call focusWin when pendingOpens is empty', (
     const docPath = path.join(userData, 'Dropped.docx');
     fs.writeFileSync(docPath, 'bytes');
     h.appEvents.emit('open-file', { preventDefault: () => {} }, docPath);
-    await new Promise((r) => setTimeout(r, 30));
-
-    expect(win.shown).toBe(1);
+    await expect.poll(() => win.shown).toBe(1);
     expect(win.focused).toBe(1);
     const openMsgs = win.webContents.sent.filter((m) => m.channel === 'falcon:open-paths');
     expect(openMsgs).toHaveLength(1);

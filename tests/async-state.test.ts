@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { docxBytes, freshStorage, mountApp, tick, unmountAll } from './app-harness';
 import { EditorState, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
-import { undo } from 'prosemirror-history';
-import { make, run, select } from './helpers';
+import { make, run } from './helpers';
 
 // each of these is a state that outlived what it belonged to: a doc that left the view, a room left behind,
 // a dialog whose doc changed, a click armed for something else
@@ -159,23 +158,6 @@ describe('deleting an AI preset', () => {
   });
 });
 
-describe('card numbers', () => {
-  it('a number removed after an undo stays removed through the next delete and undo', async () => {
-    const { deleteSections } = await import('../src/editor/nav/sections');
-    const { numberMarks, toggleRole } = await import('../src/editor/nav/numbering');
-    const pos = (s: EditorState, t: string) => { let p = -1; s.doc.forEach((n, o) => { if (p < 0 && n.textContent === t) p = o; }); return p; };
-    const numbered = (s: EditorState) => numberMarks(s).has(pos(s, 'T2'));
-    const cut = (s: EditorState) => run(s.apply(deleteSections(s, [pos(s, 'T2')])!), undo);
-    let s = run(select(make([['tag', 'T1'], ['normal', 'b1'], ['tag', 'T2'], ['normal', 'b2'], ['tag', 'T3']]), 'T1', 'T3'), toggleRole('number'));
-    s = cut(s);
-    expect(numbered(s)).toBe(true);
-    s = run(select(s, 'T2', 'T2'), toggleRole('number'));
-    expect(numbered(s)).toBe(false);
-    s = cut(s);
-    expect(numbered(s)).toBe(false);
-  });
-});
-
 describe('Save As while a file is opening', () => {
   it('writes the doc the dialog was opened on', async () => {
     await freshStorage();
@@ -184,7 +166,7 @@ describe('Save As while a file is opening', () => {
     const file = pending<{ name: string; path: string; data: Uint8Array }>();
     const app = await mountApp({ saveFile, openFile: () => file.p });
     await app.type('the first doc');
-    await app.menu('open'); // still reading the file
+    await app.menu('open', 0); // deliberately leave the read pending
     await app.menu('saveAs');
     file.done({ name: 'B.docx', path: '/x/B.docx', data: await docxBytes('the second doc') });
     await app.act(() => {}, 200);

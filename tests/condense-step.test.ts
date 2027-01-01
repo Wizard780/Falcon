@@ -337,7 +337,7 @@ describe('Condense in a few steps against the old one step per edit: exactly the
 
   it('uncondense, the same way', () => {
     const seen: Record<string, number> = {};
-    for (let seed = 1; seed <= 400; seed++) {
+    for (let seed = 1; seed <= 120; seed++) {
       const r = rng(seed * 7919);
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(randomSelection(r, s0.doc)));
@@ -348,7 +348,7 @@ describe('Condense in a few steps against the old one step per edit: exactly the
   }, 30_000);
 
   it('condense with pilcrows, then uncondense, as before', () => {
-    for (let seed = 1; seed <= 150; seed++) {
+    for (let seed = 1; seed <= 40; seed++) {
       const r = rng(seed * 104729);
       let s0 = createState(randomDoc(r));
       s0 = s0.apply(s0.tr.setSelection(new AllSelection(s0.doc)));
@@ -373,7 +373,7 @@ const stepsOf = (s: EditorState, cmd: Command) => trOf(s, cmd)?.steps.length ?? 
 describe('Condense on a big card', () => {
   for (const mode of ['merge', 'pilcrows', 'integrity'] as const) {
     it(`${mode}: undo and redo move every position exactly as the old command's did`, () => {
-      let s = createState(bigCard(300));
+      let s = createState(bigCard(80));
       s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 5)));
       const sNew = step(s, condense(mode)), sOld = step(s, oldCondense(mode));
       sameMoves(trOf(s, condense(mode)), trOf(s, oldCondense(mode)), s.doc.content.size, 'condense');

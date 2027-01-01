@@ -132,8 +132,8 @@ describe('card sharing in the app', { timeout: 30_000 }, () => {
     await app.act(() => v.dispatch(v.state.tr.replaceWith(0, v.state.doc.content.size, formattedCard())));
     await app.press('F1', { ctrlKey: true, shiftKey: true }, 100);
     expect($('#co-st')?.textContent).toBe('Send “Warming causes resource wars” to…');
-    await app.click($('.co-pk'), 300);
-    expect(app.toast()).toBe('Sent “Warming causes resource wars” to Pat');
+    await app.click($('.co-pk'), 0);
+    await expect.poll(app.toast, { timeout: 3000 }).toBe('Sent “Warming causes resource wars” to Pat');
 
     expect(relay.posted).toHaveLength(1);
     const { inbox, data, headers } = relay.posted[0];
@@ -165,8 +165,8 @@ describe('card sharing in the app', { timeout: 30_000 }, () => {
     const v = app.view();
     await app.act(() => v.dispatch(v.state.tr.replaceWith(0, v.state.doc.content.size, formattedCard())));
     await app.press('F1', { ctrlKey: true, shiftKey: true }, 100);
-    await app.click($('.co-pk'), 200);
-    expect(app.toast()).toBe("No relay is set, so cards can't be sent yet. Add one in Settings > Sharing");
+    await app.click($('.co-pk'), 0);
+    await expect.poll(app.toast, { timeout: 3000 }).toBe("No relay is set, so cards can't be sent yet. Add one in Settings > Sharing");
     expect(relay.posted).toHaveLength(0);
     await app.type(' still types');
     expect(app.text()).toContain('still types');
@@ -344,16 +344,16 @@ describe('card sharing in the app', { timeout: 30_000 }, () => {
     expect($('.co-line')?.textContent).toMatch(/^Can't reach the relay: no connection, or it's over its daily limit until .+\. Trying again in under a minute$/);
     await app.click(button('Close'));
     await app.press('F1', { ctrlKey: true, shiftKey: true }, 100);
-    await app.click($('.co-pk'), 200);
-    expect(app.toast()).toBe("Couldn't reach the relay. Check the wifi, then send it again");
+    await app.click($('.co-pk'), 0);
+    await expect.poll(app.toast, { timeout: 3000 }).toBe("Couldn't reach the relay. Check the wifi, then send it again");
 
     relay.answer(429);
     // back up, but over the free plan's daily limit
     const r2 = fakeRelay(); r2.answer(429); r2.install();
     await app.press('F1', { ctrlKey: true, shiftKey: true }, 100);
-    await app.click($('.co-pk'), 200);
+    await app.click($('.co-pk'), 0);
     const until0 = new Date(nextUtcMidnight()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    expect(app.toast()).toBe(`Card sharing is paused until ${until0}, when the relay's daily limit resets. The card wasn't sent`);
+    await expect.poll(app.toast, { timeout: 3000 }).toBe(`Card sharing is paused until ${until0}, when the relay's daily limit resets. The card wasn't sent`);
     expect(new Date(nextUtcMidnight()).getUTCHours()).toBe(0);
     expect(nextUtcMidnight() - Date.now()).toBeLessThanOrEqual(24 * 3600_000);
     await app.type(' and more');

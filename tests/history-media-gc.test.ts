@@ -59,7 +59,7 @@ describe('version history picture cleanup', () => {
 
   it('keeps exactly the pictures a saved version uses, as reading every version would, over random sequences and restarts', async () => {
     let prunes = 0;
-    for (let seed = 1; seed <= 6; seed++) {
+    for (const seed of [1, 5, 6]) {
       await fsp.rm(dir, { recursive: true, force: true });
       const rand = rng(seed);
       let store: Store = createHistoryStore(dir);

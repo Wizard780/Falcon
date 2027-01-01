@@ -85,9 +85,11 @@ it('compresses ahead, so the save after it has nothing left to compress', async 
   await docToDocx(doc);
   expect(big()).toBe(0);
   const other = sample();
+  deflate.mockClear();
   let turns = 0;
   await warmDocx(other, () => ++turns > 1);
-  expect(deflate.mock.calls.length).toBeLessThan(4);
+  expect(turns).toBe(2);
+  expect(deflate).toHaveBeenCalledTimes(2);
 });
 
 it('still saves when the desktop app fails to compress', async () => {

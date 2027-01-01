@@ -52,8 +52,8 @@ describe('crash recovery for a file too big for browser storage', () => {
   it('keeps it in the desktop app\'s recovery file and brings the edit back after a crash', async () => {
     const big = { name: 'AT Neg.docx', data: await docxBytes(...BIG) };
     const app = await mountApp(desktop([big]));
-    await app.menu('open', 300);
-    expect(app.toast()).toBe('Opened AT Neg'); // no "too big for crash recovery"
+    await app.menu('open');
+    await expect.poll(app.toast).toBe('Opened AT Neg'); // no "too big for crash recovery"
     await typeAndBackUp(app, 'EDIT ');
     expect(disk).toContain('EDIT ');
     await app.unmount(); // the crash
@@ -67,7 +67,7 @@ describe('crash recovery for a file too big for browser storage', () => {
   it('keeps the rail\'s order when small and big files come back from different stores', async () => {
     const files = [{ name: 'Speech.docx', data: await docxBytes('speech') }, { name: 'AT Aff.docx', data: await docxBytes(...BIG) }, { name: 'Notes.docx', data: await docxBytes('notes') }];
     const app = await mountApp(desktop(files));
-    for (const f of files) { await app.menu('open', 200); await typeAndBackUp(app, `${f.name} edit `); }
+    for (const f of files) { await app.menu('open'); await typeAndBackUp(app, `${f.name} edit `); }
     await app.unmount();
     const back = await mountApp(desktop([]));
     expect(back.tabs()).toEqual(['Speech', 'AT Aff', 'Notes']);
@@ -75,7 +75,7 @@ describe('crash recovery for a file too big for browser storage', () => {
 
   it('empties the file once the big doc is saved and closed', async () => {
     const app = await mountApp(desktop([{ name: 'AT Neg.docx', data: await docxBytes(...BIG) }]));
-    await app.menu('open', 300);
+    await app.menu('open');
     await typeAndBackUp(app, 'EDIT ');
     expect(disk).not.toBe('');
     await app.menu('save', 300);
@@ -85,7 +85,7 @@ describe('crash recovery for a file too big for browser storage', () => {
 
   it('still warns on the web, which has no recovery file', async () => {
     const app = await mountApp({ saveFile, openFile: async () => ({ name: 'AT Neg.docx', path: '/x/AT Neg.docx', data: await docxBytes(...BIG) }) });
-    await app.menu('open', 300);
-    expect(app.toast()).toMatch(/too big for crash recovery/);
+    await app.menu('open');
+    await expect.poll(app.toast).toMatch(/too big for crash recovery/);
   });
 });
