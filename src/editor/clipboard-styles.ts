@@ -101,3 +101,7 @@ export function clipboardHTML(fragment: Fragment): string {
   div.appendChild(clipboardSerializer.serializeFragment(fragment));
   return div.innerHTML;
 }
+
+/** Plain text for a fragment, the way the clipboard gets it: a line break in a paragraph is a new line, not two words run together. */
+export const clipboardText = (fragment: Fragment, between: string) =>
+  fragment.textBetween(0, fragment.size, between, (n) => (n.type === schema.nodes.hard_break ? '\n' : n.type.spec.leafText?.(n) ?? ''));

@@ -21,10 +21,11 @@ import { footnoteText, levelOf, schema } from './schema';
 import { P, PREFS_META, onPrefs, pref } from './prefs';
 import { cleanPastedHTML } from './paste';
 import { liveHooks } from './live-hooks';
-import { clipboardSerializer } from './clipboard-styles';
+import { clipboardSerializer, clipboardText } from './clipboard-styles';
 import { findPlugin } from './find';
 import { multiSelectionPlugin } from './multi';
 import { isReading, moveReadCaret, readPlugin } from './read';
+import { readSlice } from './save-modes';
 import { docToolPlugins } from './doc-tools';
 import { tablePlugins } from './tables';
 import { imagePlugin } from './images';
@@ -160,6 +161,20 @@ function fillsLine({ $from, $to }: EditorState['selection']) {
 const pastePlugin = new Plugin({
   props: {
     clipboardSerializer,
+    clipboardTextSerializer: (slice) => clipboardText(slice.content, '\n\n'),
+    // in Read mode a copy is the words on the page, formatted as ever, and none of the hidden ones
+    handleDOMEvents: {
+      copy: (view, ev) => {
+        if (view.state.selection.empty || !isReading(view.state)) return false;
+        ev.preventDefault();
+        const slice = readSlice(view.state);
+        if (!slice.size) return true; // nothing selected is showing: the clipboard keeps what it had
+        const { dom, text } = view.serializeForClipboard(slice);
+        ev.clipboardData?.setData('text/html', dom.innerHTML);
+        ev.clipboardData?.setData('text/plain', text);
+        return true;
+      },
+    },
     transformPastedHTML: (html) => cleanPastedHTML(html),
     transformPastedText: (text) => repairedText(text), // plain text (a PDF's): its line hyphens, ligatures, headers and page numbers
     // one line pasted into a line with words goes right in it, like typing (a few words of a tag too: they

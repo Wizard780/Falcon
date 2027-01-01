@@ -5,7 +5,7 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { LEVEL, levelOf, schema, type ParaStyle } from './schema';
 import { cardAt } from './commands';
 import { P, PREFS_META, pref } from './prefs';
-import { keyOf, pressed } from './keybinds';
+import { keyOf, pressed, pressedId } from './keybinds';
 import { blockRect, drawNear, drawnBlocks, startsOf, topKids, topSet, windowKey, type BlockHighlights } from './window';
 
 /**
@@ -383,6 +383,9 @@ function setReadCss(on: boolean) {
   }
 }
 
+/** For what the browser would do to the page or the selection by itself: not while reading. */
+const stopped = (view: EditorView, ev: Event) => { if (!isReading(view.state)) return false; ev.preventDefault(); return true; };
+
 export const readPlugin = new Plugin<ReadState>({
   key: readKey,
   state: {
@@ -417,8 +420,8 @@ export const readPlugin = new Plugin<ReadState>({
     handleKeyDown(view, ev) {
       if (!readKey.getState(view.state)?.on) return false;
       const mod = ev.metaKey || ev.ctrlKey;
+      if (pressedId(ev, ['read', 'marker', 'selectSection', 'copySection'])) return false; // read mode, marker, and select or copy this card, at the keys Settings has: handled by the keymap
       if (ev.key === ' ' || ev.key === 'Enter') { toggleMarker(view.state, view.dispatch); return true; }
-      if (pressed(ev, keyOf('read')) || pressed(ev, keyOf('marker'))) return false; // read mode and marker, at the keys Settings has: handled by the keymap
       if (pressed(ev, keyOf('cardUp')) || pressed(ev, keyOf('cardDown'))) return true; // Move card is an arrow key, but it edits
       if (/^(Arrow|Page|Home|End|Escape|Shift|Control|Alt|Meta)/.test(ev.key)) return false;
       if (mod && /^[ac]$/i.test(ev.key)) return false; // select all, copy (Find is the app's: it never gets here)
@@ -427,8 +430,9 @@ export const readPlugin = new Plugin<ReadState>({
     handleTextInput: (view) => !!readKey.getState(view.state)?.on,
     handlePaste: (view) => !!readKey.getState(view.state)?.on,
     handleDrop: (view) => !!readKey.getState(view.state)?.on,
-    // Cut from the right-click menu skips the keyboard lock; stop it before the browser deletes the text
-    handleDOMEvents: { cut: (view, ev) => { if (!readKey.getState(view.state)?.on) return false; ev.preventDefault(); return true; } },
+    // Cut from the right-click menu skips the keyboard lock; stop it before the browser deletes the text.
+    // Dragging the selection out (Option-drag, the one press mouse.ts lets through) would take the hidden words along.
+    handleDOMEvents: { cut: stopped, dragstart: stopped },
   },
 });
 

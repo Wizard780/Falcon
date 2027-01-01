@@ -21,7 +21,8 @@ const copyCurrentHeading: Command = (state, dispatch) => {
   const h = headAtCursor(state);
   if (h === null) return false;
   // the same words as the outline's Copy
-  if (dispatch) void copySlice(sectionsSlice(state.doc, [h])).then((ok) => (ok ? toast.success('Copied the heading and everything under it') : toast.error("Couldn't copy to the clipboard")));
+  const reading = isReading(state);
+  if (dispatch) void copySlice(sectionsSlice(state.doc, [h], reading)).then((ok) => (ok ? toast.success(`Copied the heading and ${reading ? "what's read" : 'everything'} under it`) : toast.error("Couldn't copy to the clipboard")));
   return true;
 };
 const deleteCurrentHeading: Command = (state, dispatch) => {

@@ -33,8 +33,8 @@ export function wordSelection() {
       if (!page) return {};
       const onDown = (e: MouseEvent) => {
         if (e.button !== 0 || !e.isTrusted) return;
-        const t = e.target as HTMLElement;
-        if (view.dom.contains(t) || t.closest?.('.f-grip')) return;
+        // the path, not where the target is now: the editor may already have redrawn the word that was pressed
+        if (e.composedPath().includes(view.dom) || (e.target as HTMLElement).closest?.('.f-grip')) return;
         const r = view.dom.getBoundingClientRect();
         if (e.clientY < r.top || e.clientY > r.bottom) return;
         const x = Math.max(r.left + 2, Math.min(r.right - 2, e.clientX));
