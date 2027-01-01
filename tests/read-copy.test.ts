@@ -324,6 +324,10 @@ describe('copying in Read mode', () => {
     expect(copy(v)!.text).toBe('\n\ntwo percent');
     after('will vanish', ' dies'); // runs on in the same line of the page
     expect(copy(v)!.text).toBe('everyone dies');
+    const w = open(schema.node('doc', null, [p('tag', 'Heat kills'), table([p('undertag'), p('block', 'In a cell')]), p('tag', 'Next card')]));
+    choose(w, TextSelection.create(w.state.doc, at(w, 'In a cell', 9), at(w, 'Next card', 9)));
+    expect(copy(w)!.text).toBe('\n\nNext card');
+    expect(pastedInLine(copy(w)!.html, 13)).toBe('normal: existing line\nblock: \ntag: Next card');
   });
 
   it('takes a tag as a whole line when the selection runs on past it, whatever is hidden there', () => {

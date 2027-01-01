@@ -57,7 +57,7 @@ function readParas(doc: PMNode, spans: readonly Span[], file = false): PMNode[] 
         gap = null;
       });
       // a stretch that stops short of this line's first word takes the line break before it, and one that starts past its last word the one after
-      if (!runs.length && !(shown?.includes(true) && (from <= pos || to >= pos + para.nodeSize))) return;
+      if (!runs.length && !((shown ? shown.includes(true) : para.content.content.some((n) => n.isText)) && (from <= pos || to >= pos + para.nodeSize))) return;
       // on screen a flowing paragraph is inline: it starts a new line after the cite, and the next ones join it
       // only the paragraph boundary gets a space: runs within the paragraph already carry their own spacing
       if (flow && prev?.flow) { if (runs.length) glue(prev.content, runs[0]); prev.content.push(...runs.slice(1)); return; }
