@@ -384,6 +384,6 @@ describe('second review fixes', () => {
   it('a Word table whose lines are set on its cells keeps them', async () => {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const bytes = zipSync({ 'word/document.xml': strToU8(`<w:document ${W}><w:body><w:tbl><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>`) });
-    expect(markMap(await docxToDoc(bytes)).split('\n')[0]).toBe('table 1 rows');
+    expect((await docxToDoc(bytes)).firstChild?.attrs.borders).toBe(true);
   });
 });

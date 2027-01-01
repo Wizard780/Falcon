@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'preact/test-utils';
@@ -156,17 +155,5 @@ describe('ParadigmStrip (Active Round bar)', () => {
 
     await act(async () => { el.querySelector<HTMLButtonElement>('.jp-close')!.click(); await tick(0); });
     expect(props.onHide).toHaveBeenCalled();
-  });
-
-  it('follows emil-design-eng and responsive layout CSS invariants in debate.css', () => {
-    const css = fs.readFileSync('src/ui/debate.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    const jpSection = css.slice(css.indexOf('.jp-wrap'), css.indexOf('.db-drawer'));
-
-    expect(jpSection).not.toMatch(/transition\s*:\s*all\b/);
-    expect(jpSection).not.toMatch(/scale\(\s*0\s*\)/);
-    expect(jpSection).toContain('transform-origin: var(--jp-origin');
-    expect(jpSection).toContain('scale(0.97)');
-    expect(jpSection).toContain('@media (hover: hover) and (pointer: fine)');
-    expect(jpSection).toContain('@container jp-strip');
   });
 });

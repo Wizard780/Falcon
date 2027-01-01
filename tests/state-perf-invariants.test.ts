@@ -186,8 +186,8 @@ describe('state-machine & performance invariants', () => {
     // Path A: among multiple numbered cards (non-empty marks remap + revive)
     let s = make([
       ['block', 'B1'],
-      ['tag', 'T1'],
-      ['tag', 'T2'],
+      ['tag', 'T1'], ['normal', 'body one'],
+      ['tag', 'T2'], ['normal', 'body two'],
       ['tag', 'T3'],
     ]);
     s = run(select(s, 'T1', 'T3'), toggleRole('number'));
@@ -200,7 +200,7 @@ describe('state-machine & performance invariants', () => {
     expect(labels(s)).toBe(',1.,2.,3.');
 
     // Remove the revived number from T2, delete T2 again, and undo
-    s = run(caret(s, 'T2'), toggleRole('number'));
+    s = run(select(s, 'T2'), toggleRole('number'));
     expect(labels(s)).toBe(',1.,,2.');
 
     s = s.apply(deleteSections(s, [paraPos(s, 'T2')])!);

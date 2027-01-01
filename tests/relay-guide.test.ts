@@ -161,7 +161,6 @@ describe('in the desktop app, Falcon sets the relay up itself', () => {
     expect(seen.length).toBe(1);
     expect(seen[0].length).toBe(2);
     expect(Object.keys(seen[0][0] as object).every((k) => k.startsWith('--') || k === 'font')).toBe(true);
-    expect(typeof seen[0][1]).toBe('function');
     expect(document.activeElement).toBe(document.querySelector('.rg')); // the button went away; focus stays in the dialog
     expect(rows()).toEqual(['done Getting the token', 'done Finding your Cloudflare account', 'done Uploading the relay', 'done Turning on its address', 'now Checking it works']);
     expect(note()).toBe(WAITING);

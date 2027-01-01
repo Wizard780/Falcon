@@ -141,19 +141,19 @@ describe('Recipients', () => {
     expect(picker()).toEqual(['Lee', 'Kim']);
     await again.click(button('Cancel'));
     // Send Card to starred: straight to Lee, no list
-    await again.press('F3', { ctrlKey: true, shiftKey: true }, 300);
+    await again.press('F3', { ctrlKey: true, shiftKey: true }, 0);
     expect($('.co-send')).toBeNull();
-    expect(again.toast()).toBe('Sent “Trade solves war” to Lee');
+    await expect.poll(again.toast, { timeout: 3000 }).toBe('Sent “Trade solves war” to Lee');
     expect(relay.posted.map((p) => p.inbox)).toEqual([await inboxId(keys.lee)]);
     // a hidden one still gets it when starred
     await collab.starContact(pat, true);
-    await again.press('F3', { ctrlKey: true, shiftKey: true }, 300);
-    expect(again.toast()).toBe('Sent “Trade solves war” to Pat');
+    await again.press('F3', { ctrlKey: true, shiftKey: true }, 0);
+    await expect.poll(again.toast, { timeout: 3000 }).toBe('Sent “Trade solves war” to Pat');
     expect(relay.posted.at(-1)!.inbox).toBe(await inboxId(keys.pat));
     // nobody starred: it says where to star someone, and sends nothing
     await collab.starContact(pat, false);
-    await again.press('F3', { ctrlKey: true, shiftKey: true }, 300);
-    expect(again.toast()).toBe('No one is starred. Star a recipient in Settings > Sharing first.');
+    await again.press('F3', { ctrlKey: true, shiftKey: true }, 0);
+    await expect.poll(again.toast, { timeout: 3000 }).toBe('No one is starred. Star a recipient in Settings > Sharing first.');
     expect(relay.posted).toHaveLength(2);
     // everyone hidden: the list says so instead of looking empty
     await collab.hideContact(lee, true);
@@ -178,14 +178,15 @@ describe('Recipients', () => {
     const { pat } = await people();
     await collab.addContact(pat, 'Pat');
     const st = await sharing(app);
-    let done = () => {};
+    let done!: () => void;
     vi.spyOn(store, 'updateContacts').mockImplementationOnce((f) => new Promise((r) => { done = () => r(f(collab.current().contacts)); }));
     const nm = $('.rcp-nm', st) as HTMLInputElement;
     await app.fill(nm, 'Patricia');
-    await app.act(() => { nm.dispatchEvent(new FocusEvent('blur')); nm.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); }, 200);
+    await app.act(() => { nm.dispatchEvent(new FocusEvent('blur')); nm.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); }, 0);
+    await until(() => !!done, 'the rename to start saving');
     expect(($('[aria-label="Hide Pat from Send Card"]', st) as HTMLButtonElement).disabled).toBe(false); // the save is still going
-    await app.act(() => done(), 50);
-    expect(collab.current().contacts[0].name).toBe('Patricia');
+    await app.act(done, 0);
+    await expect.poll(() => collab.current().contacts[0].name).toBe('Patricia');
 
     // Esc on the add row's Cancel button: the row shuts, Settings stays
     await app.click(button('Add recipient', st));

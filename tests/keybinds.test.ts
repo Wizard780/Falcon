@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { commandOf, falconKeys, liveKeys } from '../src/editor/keymap';
-import { BINDINGS, IS_MAC, keyOf, keyText, pressed, pressedId, recordKey, refusal, resetKey, setKey } from '../src/editor/keybinds';
+import { BINDINGS, IS_MAC, isSystemKey, keyOf, keyText, pressed, pressedId, recordKey, refusal, resetKey, setKey } from '../src/editor/keybinds';
 import { resetPrefs } from '../src/editor/prefs';
 
 afterEach(() => resetPrefs());
@@ -64,6 +64,13 @@ describe('keybindings', () => {
     expect(refusal('tag', 'Alt-Dead')).toMatch(/accent/);
     expect(refusal('find', 'Mod-Alt-k')).toMatch(/AltGr/); // jsdom isn't a Mac
     expect(refusal('tag', 'Mod-Alt-k')).toBe(null); // the editor's keymap still takes Ctrl+Alt
+  });
+
+  it('leaves Alt+F4 to Windows, which closes the window with it (the Mac keys are in system-keys.test.ts)', () => {
+    expect(isSystemKey(ev('F4', 115, { altKey: true }))).toBe(true);
+    expect(isSystemKey(ev('F4', 115))).toBe(false); // Pocket
+    expect(isSystemKey(ev('q', 81, { ctrlKey: true }))).toBe(false);
+    expect(refusal('tag', 'Alt-F4')).toBe('Alt+F4 is kept for Close the window');
   });
 
   it('a new key replaces the old one in the live keymap, and reset puts it back', () => {

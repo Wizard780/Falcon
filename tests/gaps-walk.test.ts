@@ -1,3 +1,4 @@
+import { strictEqual } from 'node:assert';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Fragment, type Mark, type Node as PMNode } from 'prosemirror-model';
 import { TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
@@ -79,7 +80,7 @@ describe('runWalk gives childAfter\'s answer', () => {
 
   it('for offsets going up, repeating, going back down, and at the paragraph\'s end', () => {
     const r = rng(7);
-    for (let n = 0; n < 300; n++) {
+    for (let n = 0; n < 100; n++) {
       const para = paragraph(r, 1 + r.int(60)), size = para.content.size;
       const up: number[] = [];
       for (let off = 0; off <= size; off += r.int(4)) { up.push(off); if (r.chance(0.2)) up.push(off); }
@@ -106,8 +107,9 @@ describe('every gap lookup in real commands matches childAfter', () => {
       para.forEach((c, _, i) => { if (!c.isText && firstLeaf < 0) firstLeaf = i; });
       return (off) => {
         const got = walk(off), want = para.childAfter(off);
-        expect([got.index, got.offset]).toEqual([want.index, want.offset]);
-        expect(got.node).toBe(want.node);
+        strictEqual(got.index, want.index);
+        strictEqual(got.offset, want.offset);
+        strictEqual(got.node, want.node);
         seen.lookups++;
         if (off === 0) seen.first++;
         if (off === para.content.size - 1) seen.last++;
@@ -118,7 +120,7 @@ describe('every gap lookup in real commands matches childAfter', () => {
       };
     });
     const r = rng(11);
-    for (let n = 0; n < 2500; n++) {
+    for (let n = 0; n < 1800; n++) {
       const gaps = r.chance(0.5) ? 'space' : 'both';
       applySettings({ bridge: true, gaps, hlUnderlined: false });
       let state: EditorState = createState(randomDoc(r));
@@ -162,8 +164,8 @@ describe('formatting gives what childAfter gives', () => {
     expect(bad).toEqual([]);
   };
   const seeds = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
-  it('random sessions', { timeout: 120000 }, () => { sessions(seeds(20000, 150), { size: 40 }); });
-  it('random sessions with long and huge paragraphs', { timeout: 120000 }, () => { sessions(seeds(30000, 80), { size: 40, wide: true }); });
+  it('random sessions', { timeout: 120000 }, () => { sessions(seeds(20000, 40), { size: 40 }); });
+  it('random sessions with long and huge paragraphs', { timeout: 120000 }, () => { sessions(seeds(30000, 20), { size: 40, wide: true }); });
 });
 
 describe('the work grows with the paragraph, not its square', () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'preact/test-utils';
@@ -236,17 +236,25 @@ describe('find while editing', () => {
     }
   });
 
-  it('typing and stepping through matches stay fast in a long document', () => {
+  it('reuses untouched lines when typing and keeps the match list and order when stepping', () => {
     const BODY = 'The rapid expansion of the grid has pushed the utilities to their limits and the rest of the text here. ';
     const paras: [ParaStyle, string][] = Array.from({ length: 2000 }, (_, i) => (i % 10 ? ['normal', BODY.repeat(3)] : ['tag', `Tag ${i}`]));
     const v = viewOf(paras);
     setQuery(v, 'the');
-    const ms = (f: () => void) => { const t = performance.now(); for (let i = 0; i < 10; i++) f(); return (performance.now() - t) / 10; };
-    const typing = ms(() => v.dispatch(v.state.tr.insertText('x', 3)));
-    const stepping = ms(() => step(v, 1));
-    expect(findInfo(v.state)!.matches).toHaveLength(1800 * 18);
-    expect(typing).toBeLessThan(30);
-    expect(stepping).toBeLessThan(30);
+    const start = findInfo(v.state)!.matches[0].from;
+    const read = vi.spyOn(v.state.doc.lastChild!, 'textBetween');
+    v.dispatch(v.state.tr.insertText('x', 3));
+    const edited = findInfo(v.state)!;
+    expect(edited.matches).toHaveLength(1800 * 18);
+    expect(edited.matches[0].from).toBe(start + 1);
+    expect(read).not.toHaveBeenCalled();
+
+    step(v, 1);
+    const next = findInfo(v.state)!;
+    expect(next.index).toBe(edited.index + 1);
+    expect(next.matches).toBe(edited.matches);
+    expect(next.order).toBe(edited.order);
+    v.destroy();
   });
 });
 

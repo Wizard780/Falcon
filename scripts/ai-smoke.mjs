@@ -83,7 +83,6 @@ await kw.fill('#v', 'test-key-for-the-stand-in');
 await kw.screenshot({ path: 'shots/ai-key-window.png' });
 await kw.press('#v', 'Enter').catch(() => {}); // the window closes itself on save; Remove key below proves it saved
 await win.waitForSelector('text=Remove key');
-want(true, 'a key typed in the key window saves, and Settings shows Remove key');
 await win.screenshot({ path: 'shots/ai-settings.png' });
 want(!(await win.evaluate(() => JSON.stringify(localStorage))).includes('test-key-for-the-stand-in'), 'the key is not in localStorage, so settings files never hold it');
 const insideCard = () => win.evaluate(() => {
@@ -153,8 +152,9 @@ await win.keyboard.press('F8');
 await win.keyboard.press('End');
 const before = seen.length;
 await win.keyboard.press(`${MOD}+Shift+Space`);
+await win.waitForFunction(() => document.activeElement?.classList.contains('cc-input'));
 await win.keyboard.type('reformat every cite');
-await win.waitForTimeout(300);
+await win.waitForSelector('.cc-row:has-text("Reformat every cite with AI")');
 await win.keyboard.press('Enter');
 await win.waitForSelector('.cf');
 want((await win.textContent('.cf')).includes('2 cites go'), 'it says how many requests before it starts');
@@ -187,7 +187,6 @@ want(seen.at(-1).body.model === 'vendor/some-model:v2', `the pasted model goes o
 want(seen.at(-1).body.fallbacks === undefined, 'no fallbacks on a model that may not take them');
 want(!(await win.textContent(editor)).includes('jane doe 2020'), 'a plain answer replaces the selection');
 await win.waitForFunction(() => { const t = document.querySelector('[data-sonner-toast]:not([data-removed="true"])'); return (t?.querySelector('[data-msg]')?.dataset.msg ?? t?.querySelector('[data-title]')?.textContent ?? '').includes('F8'); }, null, { timeout: 3000 });
-want(true, 'it says the name and date still need marking');
 
 // four or more authors: one line each, in one paragraph; cite mark on the lead, plain bold on the co-authors
 await win.click('.fstrip [aria-label="Settings"]');

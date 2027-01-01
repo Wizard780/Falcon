@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'preact/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Node as PMNode } from 'prosemirror-model';
 import { resetPrefs } from '../src/editor/prefs';
 import { schema } from '../src/editor/schema';
@@ -56,18 +56,15 @@ describe('Version history', () => {
       open, initialNameMode: open, onClose: () => {}, docId: 7, docName: 'Aff', docPath: '/x/Aff.docx', dirty: true,
       getCurrentDoc: () => current, onRestore: () => {}, onCopyToTab: () => {}, flash: () => {},
     });
-    const settle = async () => { for (let i = 0; i < 3; i++) await act(async () => { await tick(); }); };
+    const loaded = () => !host.querySelector('.vh-loading');
 
     for (let i = 0; i < 8; i++) {
       current = current.copy(current.content.addToEnd(schema.node('paragraph', { style: 'tag' }, [schema.text(`Edit ${i} `.repeat(100))])));
       await act(async () => { root.render(createElement(VersionHistory, props(true))); });
-      await settle();
-      const form = host.querySelector('.vh-name-bar');
-      expect(form).not.toBeNull();
-      await act(async () => { form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-      await settle();
+      const form = await vi.waitUntil(() => host.querySelector('.vh-name-bar'), { interval: 10 });
+      await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+      await vi.waitUntil(() => host.querySelectorAll('.vh-row').length === i + 2 && loaded(), { interval: 10 });
       await act(async () => { root.render(createElement(VersionHistory, props(false))); });
-      await settle();
     }
     for (let i = 0; i < 3; i++) { gc(); await tick(10); }
     expect(docs.length).toBeGreaterThan(8);

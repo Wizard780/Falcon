@@ -121,7 +121,7 @@ describe('far paragraphs are empty placeholders', () => {
       else if (op === 5) tr.replaceWith(at[i], at[i + 1], table('cell'));
       else tr.addMark(at[i], at[j], schema.marks.underline.create());
       v.dispatch(tr);
-      if (k % 6) continue;
+      if ((k + 1) % 12) continue; // compare each batch, including the final edit
       const fresh = view(v.state.doc), { from, to } = windowKey.getState(v.state)!;
       fresh.dispatch(fresh.state.tr.setSelection(TextSelection.create(fresh.state.doc, v.state.selection.anchor)).setMeta(windowKey, { from, to }));
       expect(tops(v), `after ${k}`).toEqual(tops(fresh));
