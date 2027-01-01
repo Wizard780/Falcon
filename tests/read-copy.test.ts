@@ -225,6 +225,14 @@ describe('copying in Read mode', () => {
     expect(copy(v)).toBeNull();
   });
 
+  it("isn't got round by dragging the selection out with Option held", () => {
+    const v = open(cards()), drags = () => v.dom.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true })); // false when it's stopped
+    choose(v, new AllSelection(v.state.doc));
+    expect(drags()).toBe(false);
+    toggleRead(v.state, v.dispatch, v);
+    expect(drags()).toBe(true);
+  });
+
   it("keeps the style of a tag, analytic or undertag in a card's table, and has no blank line for an empty one", () => {
     setPref(P.readUndertags, true);
     const picture = schema.node('paragraph', { style: 'tag' }, [schema.node('image', { src: 'data:image/png;base64,iVBORw0KGgo=' })]);

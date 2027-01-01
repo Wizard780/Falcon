@@ -105,6 +105,18 @@ await f.select('Global growth');
 await page.keyboard.press(`${MOD}+c`);
 f.want((await clip()).text === got.text, 'copying hidden text leaves the clipboard alone');
 
+// Option-drag is the one press on selected text that Falcon leaves to the browser. The drag would take the hidden words
+// along, so none starts: the browser asks (dragstart), is told no, and there's no dragend
+await page.evaluate(() => { window.__drag = []; for (const t of ['dragstart', 'dragend', 'mouseup']) addEventListener(t, (e) => window.__drag.push(e.defaultPrevented ? `${t} stopped` : t)); });
+await page.keyboard.press(`${MOD}+a`);
+const grip = await spot('Growth is slowing'), away = await spot('Warming is real');
+await page.keyboard.down('Alt'); await page.mouse.move(grip.x + 20, grip.y); await page.mouse.down();
+await page.waitForTimeout(400); // on a Mac, text drags only if the button is held still first
+await page.mouse.move(away.x, away.y, { steps: 8 }); await page.mouse.up(); await page.keyboard.up('Alt');
+const dragged = await page.evaluate(() => window.__drag);
+console.log(dragged);
+f.want(dragged.join() === 'dragstart stopped,mouseup', "an Option-drag doesn't take the hidden words out");
+
 // the outline's Copy goes the same way
 await page.click('.sb-row.ol:has-text("Warming Block")', { button: 'right' });
 await page.click('.ol-menu span:text-is("Copy")');

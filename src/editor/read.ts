@@ -383,6 +383,9 @@ function setReadCss(on: boolean) {
   }
 }
 
+/** For what the browser would do to the page or the selection by itself: not while reading. */
+const stopped = (view: EditorView, ev: Event) => { if (!isReading(view.state)) return false; ev.preventDefault(); return true; };
+
 export const readPlugin = new Plugin<ReadState>({
   key: readKey,
   state: {
@@ -427,8 +430,9 @@ export const readPlugin = new Plugin<ReadState>({
     handleTextInput: (view) => !!readKey.getState(view.state)?.on,
     handlePaste: (view) => !!readKey.getState(view.state)?.on,
     handleDrop: (view) => !!readKey.getState(view.state)?.on,
-    // Cut from the right-click menu skips the keyboard lock; stop it before the browser deletes the text
-    handleDOMEvents: { cut: (view, ev) => { if (!readKey.getState(view.state)?.on) return false; ev.preventDefault(); return true; } },
+    // Cut from the right-click menu skips the keyboard lock; stop it before the browser deletes the text.
+    // Dragging the selection out (Option-drag, the one press mouse.ts lets through) would take the hidden words along.
+    handleDOMEvents: { cut: stopped, dragstart: stopped },
   },
 });
 
