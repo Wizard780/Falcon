@@ -3,15 +3,15 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 /** A question for the user. `done` gets true for the `ok` button, false for Cancel, Esc or a backdrop click. */
 export type Ask = { title: string; body: string; ok: string; done: (yes: boolean) => void };
 
-/** Falcon's own warning dialog, in place of the OS alert. Cancel has focus, so Enter never loses work. App.tsx's key handler takes Esc. */
+/** Falcon's own warning dialog, in place of the OS alert. Cancel has focus, so Enter never loses work. App.tsx's key handler has its keys. */
 export function Confirm({ ask }: { ask: Ask | null }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null), up = !!ask;
   useLayoutEffect(() => {
-    if (!ask) return;
+    if (!up) return;
     const at = document.activeElement as HTMLElement | null;
-    cancelRef.current?.focus();
-    return () => at?.focus({ preventScroll: true }); // a dialog under this one gets the keyboard back
-  }, [ask]);
+    return () => at?.focus({ preventScroll: true }); // what it came up over gets the keyboard back
+  }, [up]);
+  useLayoutEffect(() => { cancelRef.current?.focus(); }, [ask]); // each question starts on Cancel
   if (!ask) return null;
   return (
     <div className="cf-back cf-ask" onMouseDown={(e) => { if (e.target === e.currentTarget) ask.done(false); }}>

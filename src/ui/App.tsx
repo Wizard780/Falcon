@@ -2056,10 +2056,13 @@ export function App() {
       // Quit, Hide and Minimize always work: no dialog, and not read mode's keyboard lock, gets to see them
       // (while Settings listens for a new shortcut it does, to say they're taken)
       if (isSystemKey(e) && !isRecording()) { e.stopPropagation(); return; }
-      // a warning is up: its own keys (Tab, Enter, Esc), and nothing it came up over hears any
+      // a warning is up: Esc, Tab between its two buttons, Enter on one. A key pressed while the focus is somewhere else
+      // (a notification, a dialog drawn outside the page) only brings it back, and nothing the warning came up over hears any
       if (askRef.current) {
         e.stopImmediatePropagation();
+        const [no, yes] = document.querySelectorAll<HTMLElement>('.cf-ask button'), at = document.activeElement;
         if (e.key === 'Escape') { e.preventDefault(); askRef.current.done(false); }
+        else if (e.key === 'Tab' || (at !== no && at !== yes)) { e.preventDefault(); (at === no ? yes : no).focus(); }
         else if (e.ctrlKey || e.metaKey) e.preventDefault();
         return;
       }
@@ -2640,19 +2643,19 @@ export function App() {
         getCurrentDoc={getCurrentDoc} initialVersionId={historyInit.versionId} initialNameMode={historyInit.nameNow}
         onRestore={handleRestoreVersion} onCopyToTab={handleCopyVersionToTab} flash={flash} />
       <AddQuickCard req={qcAdd} source={meta.path || meta.name !== 'Untitled' ? `${meta.name}.docx` : ''} onClose={closeQcAdd} flash={flash} />
+      </div>
       <SharingPanel tab={shareTab} onTab={setShareTab} onClose={closeSharing} flash={flash} confirm={confirmAsk} onInsert={insertReceived} onCopy={copyReceived} docName={name} />
       <SendCard label={sendLabel} onClose={closeSendCard} onSend={(c) => void sendCardTo(c)} onManage={() => { closeSendCard(); setShareTab('cards'); }} />
+      <Confirm ask={ask} />
       {slotAsk && <SlotAsk name={tidy(slotAsk.name)} done={slotAsk.done}
         slots={slots.map((x) => ({ top: x.length ? tidy(docsRef.current.find((d) => d.id === x[0])?.meta.name || 'Untitled') : null, under: Math.max(0, x.length - 1) }))} />}
       <SaveAs name={saveAsName} onSave={saveCopy} onClose={closeSaveAs} />
       <ComparePanel open={compareWith} onClose={closeCompare} readSelection={readSelection} />
       <NewSpeech open={speechAsk} onMake={makeSpeech} onClose={closeNewSpeech} />
-      </div>
-      <Confirm ask={ask} />
       <Toaster />
       <DropZone onFiles={dropOpen} />
       <Tips />
-      <div className="covered" inert={!!ask}><Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} /></div>
+      <Tutorial on={touring} ctx={tourCtx} gate={tourGate} onEnd={endTour} />
     </div>
   );
 }

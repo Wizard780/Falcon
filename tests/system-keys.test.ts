@@ -67,20 +67,29 @@ it('the question Quit asks has the keyboard to itself, then gives it back to the
     ['New Speech Doc', () => app.menu('newSpeech')],
     ['Compare Text', () => app.act(() => { dispatchEvent(new CustomEvent('falcon-compare', { detail: 'unsaved' })); })],
   ];
-  const heard = vi.fn(); // a dialog's own listener: they are added after the app's
+  const on = () => document.activeElement?.textContent, tab = (shiftKey: boolean) => kept(app, 'Tab', { metaKey: false, shiftKey });
+  const heard = vi.fn(); // a dialog's own listener, there since it opened
   for (const [name, open] of over) {
     await open();
+    await new Promise((done) => setTimeout(done, 80)); // Compare Text takes the focus again 60 ms after it opens
     const field = document.querySelector<HTMLElement>('.cf input, .cf textarea')!;
     field.focus();
+    addEventListener('keydown', heard, true);
     await quit();
     expect(up()).toEqual([name, QUIT].sort());
-    expect(field.closest('[inert]'), 'Tab and clicks stay in the question').not.toBeNull();
-    addEventListener('keydown', heard, true);
-    await kept(app, 'ArrowDown', { metaKey: false });
+    expect(on()).toBe('Cancel');
+    for (const [shift, next] of [[false, 'Quit Without Saving'], [false, 'Cancel'], [true, 'Quit Without Saving']] as const) { await tab(shift); expect(on(), 'Tab goes round the question').toBe(next); }
+    await quit(); // asked again: the same question, from the start
+    expect(on()).toBe('Cancel');
+    field.focus(); // a click on a notification, or a dialog that was still opening, can take the focus
+    expect(await kept(app, 'Enter', { metaKey: false }), "a key for something else isn't pressed").toBe(true);
+    expect(on()).toBe('Cancel');
+    expect(await kept(app, 'Enter', { metaKey: false }), 'Enter presses the button').toBe(false);
+    expect(await kept(app, 's'), 'no shortcut gets through').toBe(true);
     await kept(app, 'Escape', { metaKey: false });
     removeEventListener('keydown', heard, true);
     expect(up()).toEqual([name]);
-    expect(document.activeElement?.closest('.cf')?.querySelector('h2')?.textContent, 'the dialog has the keyboard, not the file behind it').toBe(name);
+    expect(document.activeElement, 'the dialog has the keyboard, not the file behind it').toBe(field);
     await kept(app, 'Escape', { metaKey: false });
     expect(up()).toEqual([]);
   }
@@ -94,7 +103,9 @@ it('the question Quit asks can be answered from the keyboard during the tutorial
   await vi.waitFor(() => { expect(document.querySelector('.tour-card')).not.toBeNull(); });
   await quit();
   expect(document.querySelector('#cf-t')?.textContent).toBe(QUIT);
-  for (const key of ['Tab', 'Enter']) expect(await kept(app, key, { metaKey: false }), `${key} works in the question`).toBe(false);
+  expect(await kept(app, 'Enter', { metaKey: false }), 'Enter presses Cancel').toBe(false);
+  await kept(app, 'Tab', { metaKey: false });
+  expect(document.activeElement?.textContent).toBe('Quit Without Saving');
   await kept(app, 'Escape', { metaKey: false });
   expect(document.querySelector('#cf-t')).toBeNull();
   expect(document.querySelector('.tour-card'), 'the tutorial is still up').not.toBeNull();
